@@ -234,12 +234,13 @@ You can also put the whole object inline: `"personality": { "name": "...", ... }
 **How long it may think** (`loop.thinking`):
 
 ```json
-"loop": { "thinking": { "enabled": true, "quickMs": 1500, "fullMs": 12000 } }
+"loop": { "thinking": { "enabled": true, "quickMs": 1500, "fullMs": 12000, "calmQuick": "auto", "fastEnoughMs": 3000, "fullEverySeconds": 90 } }
 ```
 
 - In danger with an urgent option, or when there's only one sensible thing to do: no model, it acts at once.
 - Something urgent with a choice: the small model picks an option number with a tiny prompt, within `quickMs` (0 = never ask, take the best option).
-- Calm: the full decision; after `fullMs` the best option goes ahead and the answer is used right after it (0 = always wait).
+- Calm and nothing new: a quick pick from the options (`calmQuick`). `"auto"` does this only when full decisions on your PC take longer than `fastEnoughMs`; `true` always; `false` never. The model can answer "think it over" to get a full decision.
+- Calm with something new (chat, a changed goal, failures, a task, or `fullEverySeconds` since the last one): the full decision; after `fullMs` the best option goes ahead and the answer is used right after it (0 = always wait).
 - `enabled: false` = always the full decision, no deadline (the old behaviour).
 
 **Voice** (`voice`; the page is `/voice` on the viewer):

@@ -139,7 +139,11 @@ const TUNING = [
 
 /** Offer Ollama's memory-saving settings. Returns true if Ollama needs a restart to use them. */
 async function ollamaSettings (ask, twoModels) {
-  const wanted = [...TUNING, ...(twoModels ? [['OLLAMA_MAX_LOADED_MODELS', '2', 'keeps the decision model and the chat model loaded together']] : [])]
+  const wanted = [...TUNING, ...(twoModels
+    ? [['OLLAMA_MAX_LOADED_MODELS', '2', 'keeps the decision model and the chat model loaded together']]
+    // One model for everything: two memory slots, so chat replies and quick picks don't wipe what it already read
+    // of the long decision prompt (Ollama answers each request from the slot that holds most of it).
+    : [['OLLAMA_NUM_PARALLEL', '2', "gives the model two working memories, so a chat reply doesn't make it re-read the long decision rules"]])]
   const current = (name) => process.env[name] || winUserEnv(name)
   const missing = wanted.filter(([name, value]) => current(name) !== value)
   console.log('\nOllama settings that help a 6 GB graphics card:')

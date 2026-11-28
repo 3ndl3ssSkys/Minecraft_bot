@@ -65,6 +65,7 @@ function compact (s, opt = {}) {
   const goal = opt.goal ?? s.status?.goal
   const step = opt.step ?? s.status?.goals?.current?.steps?.[s.status.goals.current.now]
   if (goal) out.push(`Goal: ${goal}${step ? ` (now: ${typeof step === 'string' ? step : step.text || ''})` : ''}.`)
+  if (s.places?.length) out.push(`Places: ${s.places.slice(0, 6).join('; ')}.`) // home, bed, things it remembers seeing
   const task = s.status?.task
   if (task?.what) out.push(`Task: ${task.what}${task.from ? ` for ${task.from}` : ''}${task.progress ? ` (${task.progress})` : ''}.`)
   const chat = (s.recentChat || []).slice(-3)

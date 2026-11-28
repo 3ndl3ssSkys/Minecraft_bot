@@ -419,7 +419,7 @@
     "minLlmIntervalMs": 1000,
     "postActionDelayMs": 150,
     "prethink": true,
-    "thinking": { "enabled": true, "quickMs": 1500, "fullMs": 12000 },
+    "thinking": { "enabled": true, "quickMs": 1500, "fullMs": 12000, "calmQuick": "auto", "fastEnoughMs": 3000, "fullEverySeconds": 90 },
     "maxActionMs": 180000,
     "errorBackoffMs": 3000,
     "maxErrorBackoffMs": 60000,

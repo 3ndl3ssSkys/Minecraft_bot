@@ -914,6 +914,42 @@ It also had a stray line that reset the autopilot after nearly every action. Tha
 
 **Not verified:** any real Andy model's output or scores; whether the Andy datasets convert cleanly to this bot's actions (not downloadable from here).
 
+## 37. Faster: think in full only when something is new
+
+**Asked:** "Continue making the most intelligent and realistic and fastest Minecraft bot you can, we won't use that other AI."
+
+**Measured first** (a live decision prompt): the system rules are ~3,300 tokens (compact) or ~6,000 (full), plus ~1,100 of state. The rules are re-read whenever a chat reply or another prompt pushes them out of Ollama's cache. A quick option pick reads about 300.
+
+**Built:**
+- `Brain.whyThinkFull`: when calm, a full decision only for something new:
+  - chat from someone since the last one;
+  - no goal, or a changed goal;
+  - two failures in a row;
+  - a new task;
+  - the quick pick before failed;
+  - every option on the menu failing;
+  - `fullEverySeconds` (90 s) since the last full decision.
+  
+  Otherwise a calm quick pick: the compact state and the options, with an extra last option, "none of these: think it over", which returns null and goes to the full decision.
+- `loop.thinking.calmQuick: 'auto'`: calm quick picks only when the measured average full decision (`fullMsAvg`, an EMA over real decisions) is slower than `fastEnoughMs` (3 s). A fast model always thinks in full.
+- **Options that keep failing:** `Brain.noteOption` / `optionFailedRecently`. `Agent.strategyOptions` moves failed options down and drops them after 3 failures in 5 minutes. obtainItem's option is judged when the job ends (obtainStep's `stop`), not when it starts.
+- Quick picks are recorded as training examples too (source `quick`).
+- `npm run setup` offers `OLLAMA_NUM_PARALLEL=2` when there's one model, so chat replies and quick picks don't evict the decision prompt (Ollama serves each request from the slot with the longest matching prefix).
+
+**Tested:**
+- `test/thinking.test.js`: the reasons, fast vs slow model, failing options, the way out of a calm pick.
+- Live with a 4 s mock on flying-squid: one full decision on joining, then quick picks; "the goal changed" brought a full one.
+
+- **Where it saw things** (`places.seen`):
+  - Every perception tick it notes the visible trees, ores, water, lava, sand, clay, animals and villages, merged within 24 blocks.
+  - When an obtainItem job can't find its block, or a search goes on, it goes back to the nearest remembered place 40+ blocks away before exploring: walking within 120 blocks, heading that way beyond.
+  - A place it reaches and finds empty is forgotten.
+  - "You remember seeing: …" is in state.places and in the compact state.
+  - **Why:** the earlier live log showed it exploring at random for wood again and again.
+  - **Tested:** `test/sightings.test.js`.
+
+**Not verified:** how well the real small model uses "think it over"; the real speed on the user's PC; going back to a remembered forest on a real world (flying-squid's flat world has nothing to remember).
+
 ## Where it stands now
 
 **Next for the user:**

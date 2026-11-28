@@ -18,7 +18,7 @@ A Minecraft Java Edition player that plays on its own and talks like a real pers
 - **Its own judgment about requests:** it weighs who's asking and what it would rather do. It may do part of a job, forget one, or say no like a person would. Owners can add obedience on top.
 - **Feelings, trust** (is this player safe?) and **liking** (do I enjoy them?), which change with what happens.
 - **Common sense:** it won't craft a fourth crafting table, downgrade its tools, eat when full, or retry the same failure forever. It also picks up its stations before it leaves.
-- **Memory:** long-term memories, chat history per player, lessons from mistakes, a mental map (home, bed, deaths, what it placed).
+- **Memory:** long-term memories, chat history per player, lessons from mistakes, a mental map (home, bed, deaths, what it placed, where it saw trees, ores, water, animals and villages).
 - **An intelligence level** from Beginner to Impossible. Beginners learn as they play and can end up better than a Master.
 - **Realistic senses:** it sees only what's in line of sight, hears footsteps and mining, gets suspicious and investigates. It needs F3 knowledge to use coordinates.
 - **Expert-only knowledge:** at the top levels it understands redstone (simulates, optimises, designs and builds circuits), recognises farms and other contraptions, and can read up online (wiki and guides) on minigames, designs and strategies.
@@ -348,6 +348,12 @@ The model is told why ("you already carry 3 crafting tables, and one is all anyo
 - runs back for its things after dying (not after lava or the void).
 
 **Mental map** (`places.js`, saved): home, its bed, where it died, and the blocks it placed. When it's about to leave an area (exploring, a long walk), it first goes back for the crafting table, furnace or bed it set down there, unless that's home or a furnace is still cooking. Whether it remembers each block depends on skill: a Beginner often forgets its crafting table, a Master never does. `pickUpBlock` does the same on request.
+
+It also remembers **where it saw useful things**: trees, each kind of ore, water, lava, sand, clay, gravel, obsidian, sugar cane, pumpkins, melons, cows, sheep, pigs, chickens and villages. Only what it really saw counts. Nearby sightings are merged into one place, and they fade after a few hours.
+- When it needs wood and none is in sight, it goes back to the forest it walked past before wandering off somewhere new. Within 120 blocks it walks there; further away, it heads that way.
+- A place it goes back to and finds empty is forgotten.
+- The same goes for searches ("find cows").
+- Its view of the moment lists them: "you remember seeing: trees 140 blocks north-east, 8 min ago; cows 60 blocks west, 3 min ago".
 
 **Moving and handling items like a player of its level:**
 - Experienced players (parkour level 3+) sprint-jump along straight, flat stretches; beginners just walk (`behavior.sprintJump`).
@@ -912,7 +918,8 @@ The bot knows Minecraft the way an experienced player does:
 - **As long as the moment allows** (`loop.thinking`):
   - **No time (code, instantly):** danger with an urgent option (a fight worth taking, running away, eating) or something urgent with only one sensible answer: done at once, no model.
   - **A split second (`quickMs`, 1.5 s by default):** something urgent with a real choice: the small model gets a tiny prompt (health, food, threats, the last thing that happened, the numbered options) and answers with one number; if it's late, the best option goes ahead.
-  - **Calm:** the full decision. Past `fullMs` (12 s) it stops waiting: the best option goes ahead, and the late answer is used right after it if nothing changed.
+  - **Calm:** the full decision when something is new (someone talked, the goal changed or ended, things keep failing, a task for someone, a quick pick went wrong, or 90 s since it last thought things over), or when the model is fast anyway (under `fastEnoughMs`, 3 s, measured on your PC). Otherwise a quick pick from the options with the short description of the moment, where the last choice, "none of these: think it over", sends it to the full decision. Past `fullMs` (12 s) a full decision stops holding things up: the best option goes ahead, and the late answer is used right after it if nothing changed.
+  - **Options that keep failing** (a wooden pickaxe with no trees anywhere) drop down the menu, and off it after 3 failures in 5 minutes.
   - While it thinks, a monster walking up or a player starting a fight is checked 5 times a second and answered by reflex right away.
 - **Fast to re-read:** the decision prompt puts what changes slowly first and what changes every second last, so Ollama reuses most of it from its cache. In a test, the reusable share of the state went from 8% to about half.
 

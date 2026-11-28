@@ -40,7 +40,7 @@ const F3_FACT = 'f3 coordinates debug screen' // knownFacts key (knowledge.js)
 const { judgeDrop } = require('./pickup')
 const { Vec3 } = require('vec3')
 const commonsense = require('./commonsense')
-const { Places } = require('./places')
+const { Places, kindFor: placesKind } = require('./places')
 const habits = require('./habits')
 const { Etiquette } = require('./etiquette')
 const mechanics = require('./mechanics')
@@ -484,7 +484,10 @@ const DEFAULT_CONFIG = {
     // How long a decision may take, by situation (Brain.thinkingBudget). Danger with one sensible answer: none (code).
     // Danger or something urgent with a choice: quickMs for the small model to pick an option number (0 = never ask).
     // Calm: a full decision; after fullMs the best option goes ahead and the answer is used right after (0 = wait).
-    thinking: { enabled: true, quickMs: 1500, fullMs: 12000 },
+    // calmQuick: when calm and nothing new happened, pick from the options quickly instead of a full decision ('auto':
+    // only if full decisions on this PC take longer than fastEnoughMs). A full one still comes when something changes
+    // and at least every fullEverySeconds.
+    thinking: { enabled: true, quickMs: 1500, fullMs: 12000, calmQuick: 'auto', fastEnoughMs: 3000, fullEverySeconds: 90 },
     maxActionMs: 180000, // hard safety timeout for any single action
     errorBackoffMs: 3000,
     maxErrorBackoffMs: 60000,
@@ -3349,7 +3352,18 @@ ${said ? `${name} just said: ${said}
           const budget = this.thinkingBudget()
           if (budget.mode === 'instant') decision = this.optionDecision(budget.options[0], `no time to think: ${budget.why}`)
           else if (budget.mode === 'quick') decision = await this.quickChoice(budget)
-          else { this.lastLlmAt = Date.now(); decision = await this.thinkWhileBusy(budget) }
+          if (!decision) { // full (or a quick pick where none of the options fit)
+            this.lastLlmAt = Date.now()
+            if (budget.why) log.debug(`thinking it through: ${budget.why}`)
+            const t0 = Date.now()
+            this.lastFull = { at: t0, chat: agent.memory.chat.length, goal: agent.memory.goal, task: Boolean(agent.tasks.active()) }
+            decision = await this.thinkWhileBusy(budget)
+            if (decision?.source === 'llm') { // how long this model takes on this PC, to choose how often to think in full
+              const ms = Date.now() - t0
+              this.fullMsAvg = this.fullMsAvg === undefined ? ms : this.fullMsAvg * 0.7 + ms * 0.3
+              this.lastFull.goal = agent.memory.goal
+            }
+          }
         }
 
         while (agent.reflexes?.busy && this.running) await this.idle(100) // a save in progress finishes first
@@ -3366,6 +3380,7 @@ ${said ? `${name} just said: ${said}
           this.trackPlan(decision, result)
           this.autopilot.onResult(decision, result)
           this.onObtainResult(decision, result)
+          if (!objection.soft) this.noteOption(decision.chosen, false)
           this.prethought = null
           await this.idle(config.loop.postActionDelayMs)
           continue
@@ -3376,7 +3391,7 @@ ${said ? `${name} just said: ${said}
         const stopWatching = name === 'attackTarget' ? this.watchFight(args, decision) : null
         // Good decisions the code makes itself (the early-game routine, obtainItem's steps, a finished search) are
         // examples for fine-tuning too: recorded with the prompt the model would have had (TRAINING.md).
-        const codeExample = config.logging.trainingData && ['auto', 'obtain', 'seek'].includes(decision.source) ? safe(() => this.decisionMessages({})) : null
+        const codeExample = config.logging.trainingData && ['auto', 'obtain', 'seek', 'quick'].includes(decision.source) ? safe(() => this.decisionMessages({})) : null
         const running = agent.executor.execute(name, args)
         this.prethink(decision)
         const result = await running
@@ -3391,6 +3406,10 @@ ${said ? `${name} just said: ${said}
         this.autopilot.onResult(decision, result)
         this.onObtainResult(decision, result)
         this.onSeekResult(decision, result)
+        // obtainItem only starts the job: its option is judged when the job ends (obtainStep's stop).
+        if (name === 'obtainItem' && result.ok && this.obtain && decision.chosen) this.obtain.option = decision.chosen
+        else this.noteOption(decision.chosen, result.ok)
+        this.lastSource = decision.source
         if (!result.ok) this.prethought = null // it was planned assuming this worked
         if (config.logging.trainingData && decision.source === 'llm') this.recordTraining(decision, result)
         if (codeExample && result.ok) this.recordCodeExample(codeExample, decision, result)
@@ -3706,6 +3725,26 @@ ${said ? `${name} just said: ${said}
     return target
   }
 
+  /**
+   * A step back to a remembered place of this kind (places.js), each place once per job (job.visited); a place it
+   * already went back to without finding anything is forgotten. Null when it remembers nowhere.
+   */
+  goBack (kind, job) {
+    const agent = this.agent
+    if (!kind || !agent.places || !agent.bot.entity) return null
+    const here = agent.bot.entity.position
+    const dim = String(agent.bot.game?.dimension)
+    job.visited ||= []
+    if (job.backTo && here.distanceTo(job.backTo) < 16) { agent.places.forgetSeen(job.backTo); job.backTo = null } // got there, nothing left
+    const spot = agent.places.nearestSeen(kind, here, dim, { minDist: 40, skip: job.visited })
+    if (!spot) return null
+    job.visited.push(`${spot.x},${spot.y},${spot.z}`)
+    job.backTo = spot
+    const step = agent.places.goBackStep(spot, here)
+    agent.log.info(`Remembered: ${step.why}.`)
+    return step
+  }
+
   mobsAround (s) {
     return (s?.nearbyEntities || []).filter((e) => e.id !== undefined && e.kind !== 'player' && !e.leaveAlone).map((e) => ({ id: e.id, name: e.name, distance: e.distance })) // not someone's pen or farm
   }
@@ -3720,8 +3759,9 @@ ${said ? `${name} just said: ${said}
     const { bot, memory, log, executor, recipes } = agent
     const inv = s.inventory.items
     const have = o.anyWood ? Object.entries(inv).filter(([n]) => /(_log|_stem)$/.test(n) && !n.startsWith('stripped_')).reduce((a, [, c]) => a + c, 0) : inv[o.item] || 0
-    const stop = (text) => { memory.addEvent('obtain', text); log.info(text); this.obtain = null; return null }
-    if (have >= o.count) return stop(`You got what you set out to get: ${have} ${o.item}.`)
+    // How it ended goes to the option it came from (noteOption), so a hopeless one drops off the menu.
+    const stop = (text, ok = false) => { memory.addEvent('obtain', text); log.info(text); this.noteOption(o.option, ok); this.obtain = null; return null }
+    if (have >= o.count) return stop(`You got what you set out to get: ${have} ${o.item}.`, true)
     if (o.steps >= 80 || Date.now() - o.at > 25 * 60000) return stop(`You gave up on getting ${o.item} for now: it was taking too long.`)
     const decide = (step) => {
       if (!executor.availableTools().includes(step.name)) return stop(`You can't get ${o.item} here (${step.name} isn't possible).`)
@@ -3732,6 +3772,9 @@ ${said ? `${name} just said: ${said}
     if (o.then) { const name = o.then; o.then = null; return decide({ name, args: { radius: 10 }, why: 'picking up what dropped' }) }
     if (o.fails >= 2) {
       o.fails = 0
+      // Like a player: first back to where it saw some (the forest it walked past), then a look somewhere new.
+      const back = this.goBack(placesKind(o.pending?.args?.blockType) || placesKind(o.item), o)
+      if (back) return decide(back)
       if (++o.explores > 3) return stop(`You couldn't get ${o.item}: ${o.lastError || 'nothing worked'}.`)
       return decide({ name: 'explore', args: { distance: 40 }, why: `looking somewhere else (for ${o.item})` })
     }
@@ -3830,6 +3873,9 @@ ${said ? `${name} just said: ${said}
       if (where) return end(`Found ${k.label}: ${where}.`)
     }
     if (k.fails >= 2) return end(`Gave up looking for ${k.label} for now: it kept not working.`)
+    // It saw some before: back there first.
+    const back = !k.item && this.goBack(k.label, k)
+    if (back) return { source: 'seek', thought: back.why, emotion: 'focused', emotionIntensity: 4, action: { name: back.name, args: back.args } }
     if (k.left-- <= 0) return end(`Didn't find ${k.label} yet, after a long look.`)
     return { source: 'seek', thought: k.item ? `still tunnelling for ${k.label}` : `still looking for ${k.label}`, emotion: 'focused', emotionIntensity: 4, action: k.action }
   }
@@ -3939,7 +3985,7 @@ ${said ? `${name} just said: ${said}
    */
   thinkingBudget () {
     const agent = this.agent
-    const t = { enabled: true, quickMs: 1500, fullMs: 12000, ...(agent.config.loop.thinking || {}) }
+    const t = { enabled: true, quickMs: 1500, fullMs: 12000, calmQuick: 'auto', fastEnoughMs: 3000, fullEverySeconds: 90, ...(agent.config.loop.thinking || {}) }
     if (!t.enabled) return { mode: 'full', ms: 0 }
     const danger = agent.dangerInfo()
     if (!agent.perception?.latest) safe(() => agent.perception.snapshot()) // the very first decision: look around first
@@ -3951,7 +3997,50 @@ ${said ? `${name} just said: ${said}
       if (options.length === 1 || !t.quickMs) return { mode: 'instant', options, why: danger.reason || options[0].why }
       return { mode: 'quick', ms: t.quickMs, options, why: danger.reason || urgent[0].why }
     }
-    return { mode: 'full', ms: t.fullMs || 0, options }
+    // Calm. A player doesn't deliberate over "keep getting wood" every time: they think it through when something
+    // is new. So a full decision only when something changed (see whyThinkFull) or the model is fast anyway;
+    // otherwise a quick pick from the options, where "none of these" sends it to the full decision.
+    const why = this.whyThinkFull(options, t)
+    const slow = (this.fullMsAvg ?? Infinity) > t.fastEnoughMs
+    const calmQuick = t.calmQuick === true || (t.calmQuick === 'auto' && slow)
+    if (why || !calmQuick || !options.length || !t.quickMs) return { mode: 'full', ms: t.fullMs || 0, options, why: why || '' }
+    return { mode: 'quick', calm: true, ms: Math.max(t.quickMs, 2500), options, why: '' }
+  }
+
+  /**
+   * Is there something new to think about properly? Returns the reason, or null. New chat, no goal or a finished one,
+   * failures in a row, a task for someone, a quick pick that went wrong, nothing useful on the menu, or simply a while
+   * since it last thought things over.
+   */
+  whyThinkFull (options, t) {
+    const agent = this.agent
+    const { memory } = agent
+    if (!this.lastFull) return 'time to think things over' // the first decision after joining
+    const last = this.lastFull
+    if (memory.chat.length !== last.chat && memory.chat.slice(last.chat).some((c) => !c.self)) return 'someone said something'
+    if (!memory.goal) return 'no goal yet'
+    if (memory.goal !== last.goal) return 'the goal changed'
+    if (memory.failureStreak() >= 2) return 'things keep failing'
+    if (agent.tasks.active() && !last.task) return 'a task for someone'
+    const prev = memory.actions.at(-1)
+    if (prev && !prev.ok && this.lastSource === 'quick') return 'the quick pick failed'
+    if (!options.some((o) => !this.optionFailedRecently(o.id))) return 'nothing on the menu works'
+    if (Date.now() - last.at > (t.fullEverySeconds || 90) * 1000) return 'time to think things over'
+    return null
+  }
+
+  /** Remember how an option went: options that keep failing drop down the menu for a while (Agent.strategyOptions). */
+  noteOption (id, ok) {
+    if (!id) return
+    this.optionFails ||= new Map()
+    if (ok) { this.optionFails.delete(id); return }
+    const now = Date.now()
+    this.optionFails.set(id, [...(this.optionFails.get(id) || []).filter((t) => now - t < 5 * 60000), now])
+  }
+
+  optionFailedRecently (id) {
+    const now = Date.now()
+    return (this.optionFails?.get(id) || []).filter((t) => now - t < 5 * 60000).length
   }
 
   /** An option from strategy.js as a decision. */
@@ -3973,25 +4062,34 @@ ${said ? `${name} just said: ${said}
     const ev = memory.events.at(-1)
     const last = ev && Date.now() - ev.at < 15000 ? ev.text : ''
     const level = agent.intelligence?.name || ''
-    const system = `You play Minecraft as ${bot.username}${level ? ` (${level} player)` : ''}. Something needs a decision right now. Pick the option a good player of your level would pick. Answer ONLY JSON: {"choose": <number>}`
-    const user = [
-      `Health ${Math.round(bot.health)}/20, food ${bot.food}/20.${budget.why ? ` ${budget.why}.` : ''}`,
-      th?.list?.length ? `Around you: ${(safe(() => threat.describe(th, 4)) || []).join('; ')}` : '',
-      last ? `Just now: ${String(last).slice(0, 160)}` : '',
-      `Options:\n${strategy.describe(opts).join('\n')}`
-    ].filter(Boolean).join('\n')
+    // Calm: the model may say none of these fits, and then it thinks it through (a full decision).
+    const escape = budget.calm ? opts.length + 1 : 0
+    const system = budget.calm
+      ? `You play Minecraft as ${bot.username}${level ? ` (${level} player)` : ''}. Pick what a good player of your level does next. If none of the options is right, pick ${escape} to think it over. Answer ONLY JSON: {"choose": <number>}`
+      : `You play Minecraft as ${bot.username}${level ? ` (${level} player)` : ''}. Something needs a decision right now. Pick the option a good player of your level would pick. Answer ONLY JSON: {"choose": <number>}`
+    const lines = strategy.describe(opts)
+    if (escape) lines.push(`${escape}. none of these: think it over`)
+    const user = budget.calm
+      ? `${safe(() => observe.compact(agent.perception.latest, { coords: agent.coordsKnown(), step: agent.goals?.current?.steps?.[agent.goals.current.now]?.text || null })) || ''}\nOptions:\n${lines.join('\n')}`
+      : [
+          `Health ${Math.round(bot.health)}/20, food ${bot.food}/20.${budget.why ? ` ${budget.why}.` : ''}`,
+          th?.list?.length ? `Around you: ${(safe(() => threat.describe(th, 4)) || []).join('; ')}` : '',
+          last ? `Just now: ${String(last).slice(0, 160)}` : '',
+          `Options:\n${lines.join('\n')}`
+        ].filter(Boolean).join('\n')
     const ctrl = new AbortController()
     const timer = setTimeout(() => ctrl.abort(), budget.ms)
     const interrupted = new Promise((resolve) => { this.interruptFn = resolve })
     try {
       const asked = agent.llm.chat([{ role: 'system', content: system }, { role: 'user', content: user }], {
-        schema: { type: 'object', properties: { choose: { type: 'integer', minimum: 1, maximum: opts.length } }, required: ['choose'] },
+        schema: { type: 'object', properties: { choose: { type: 'integer', minimum: 1, maximum: escape || opts.length } }, required: ['choose'] },
         priority: PRIORITY.reaction, fast: true, maxTokens: 12, temperature: 0.2, label: 'quick-choice', signal: ctrl.signal
       }).then((out) => ({ out }))
       asked.catch(() => {})
       const got = await Promise.race([asked, interrupted])
       if (got?.action) return got // a reflex took over
       const n = Number(got?.out?.choose)
+      if (escape && n === escape) { log.debug(`quick choice in ${Date.now() - started} ms: none fits, thinking it over`); return null }
       const opt = Number.isInteger(n) && opts[n - 1] ? opts[n - 1] : opts[0]
       log.debug(`quick choice in ${Date.now() - started} ms: ${opt.id}`)
       return this.optionDecision(opt, opt.why)
@@ -4472,6 +4570,13 @@ class Agent {
 
   dangerLevel () { return this.dangerInfo().level }
 
+  /** What it sees right now goes on its mental map: only what's really in sight, not remembered or heard. */
+  noteSightings (state) {
+    const dim = String(this.bot.game?.dimension)
+    for (const [name, b] of Object.entries(state.nearbyBlocks || {})) if (b?.nearest && b.visible !== false) this.places.onSeen(name, b.nearest, dim)
+    for (const e of state.nearbyEntities || []) if (e.position && !e.perceived && e.kind !== 'player' && e.kind !== 'item' && !e.leaveAlone) this.places.onSeen(e.name, e.position, dim, { entity: true })
+  }
+
   /** Finding what a Mindcraft command names (mindcraft.js): the nearest creature, player or block of that kind. */
   mindcraftLookup () {
     const bot = this.bot
@@ -4514,7 +4619,11 @@ class Agent {
       tools: new Set(this.executor.availableTools()),
       goalItem: goalItem && (s.inventory.items[goalItem.item] || 0) < goalItem.count ? goalItem : null
     }
-    return safe(() => strategy.options(view)) || []
+    const opts = safe(() => strategy.options(view)) || []
+    // Options that keep failing (no trees around for the wooden pickaxe...) drop down the menu, and out of it after
+    // three failures in five minutes, until something else has been tried.
+    const fails = (o) => this.brain?.optionFailedRecently?.(o.id) || 0
+    return opts.filter((o) => fails(o) < 3).map((o, i) => ({ o, i, f: fails(o) })).sort((a, b) => (a.f > 0) - (b.f > 0) || a.i - b.i).map((x) => x.o)
   }
 
   /**
@@ -5066,6 +5175,7 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
       if (!bot.entity || this.dead) return
       try {
         const state = this.perception.snapshot()
+        safe(() => this.noteSightings(state)) // trees, ores, water, animals, villages: where they were (places.js)
         if (Date.now() - (this.gameResearchAt || 0) > 20000) { this.gameResearchAt = Date.now(); safe(() => this.researchGame()) }
         if (Date.now() - (this.signRulesAt || 0) > 10000) { this.signRulesAt = Date.now(); safe(() => this.etiquette.readSigns(bot.entity.position)) } // "no griefing" signs become rules
         this.reactor.observe(state)

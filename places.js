@@ -8,6 +8,10 @@
  *            Whether it remembers is decided when it places the block, by skill: beginners often forget theirs.
  *   home     where it lives (its bed, or its base): things placed there stay.
  *   deaths   where it died, so it can run back for its things before they despawn (5 minutes).
+ *   seen     where it has seen useful things (trees, ores, water, sand, animals, villages): when it needs wood and
+ *            none is in sight, it heads back to the forest it walked past instead of wandering off at random.
+ *            Rough positions, merged within 24 blocks, the freshest kept, forgotten after a few hours or when it
+ *            gets there and finds nothing.
  *
  * Positions carry the dimension. Saved with the rest of the brain.
  */
@@ -18,6 +22,54 @@ const NEAR_FOR_RECLAIM = 24 // only things it is still close to: further away, i
 const LEAVING = 32 // an action that ends this far from the block takes it away
 
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z)
+
+// What's worth remembering, by block or creature name. The names match what routines.seekTarget looks for.
+const SIGHT_BLOCKS = [
+  [/(_log|_stem)$/, 'trees'], [/(^|_)diamond_ore$/, 'diamonds'], [/(^|_)iron_ore$/, 'iron ore'], [/(^|_)coal_ore$/, 'coal'],
+  [/(^|_)gold_ore$/, 'gold ore'], [/(^|_)redstone_ore$/, 'redstone'], [/(^|_)lapis_ore$/, 'lapis'], [/(^|_)copper_ore$/, 'copper ore'],
+  [/(^|_)emerald_ore$/, 'emeralds'], [/^ancient_debris$/, 'ancient debris'], [/^water$/, 'water'], [/^lava$/, 'lava'], [/^sand$/, 'sand'],
+  [/^clay$/, 'clay'], [/^gravel$/, 'gravel'], [/^obsidian$/, 'obsidian'], [/^bell$/, 'a village'], [/^sugar_cane$/, 'sugar cane'],
+  [/^pumpkin$/, 'pumpkins'], [/^melon$/, 'melons']
+]
+const SIGHT_MOBS = [[/^(cow|mooshroom)$/, 'cows'], [/^sheep$/, 'sheep'], [/^pig$/, 'pigs'], [/^chicken$/, 'chickens'], [/^villager$/, 'a village']]
+const MERGE = 24
+const PER_KIND = 6
+const MAX_AGE = 4 * 3600000
+
+function sightKind (name, entity = false) {
+  for (const [re, kind] of entity ? SIGHT_MOBS : SIGHT_BLOCKS) if (re.test(name)) return kind
+  return null
+}
+
+/** The kind of place to go back to for a block (or item) it's after: "oak_log" → trees, "raw_iron" → iron ore. */
+function kindFor (name) {
+  const n = String(name || '')
+  if (/^(log|wood|logs)$/.test(n) || /(_log|_planks|_wood|stick|crafting_table|_pickaxe|_axe|_shovel|_sword|_hoe)$/.test(n) && !/(iron|gold|diamond|netherite)_/.test(n)) return 'trees'
+  if (/^(raw_iron|iron_ingot)$/.test(n) || /^iron_/.test(n)) return 'iron ore'
+  if (/^(coal|torch)$/.test(n)) return 'coal'
+  if (/^(raw_gold|gold_ingot)$/.test(n)) return 'gold ore'
+  if (/^(raw_copper|copper_ingot)$/.test(n)) return 'copper ore'
+  if (/^diamond/.test(n)) return 'diamonds'
+  if (/^(redstone)$/.test(n)) return 'redstone'
+  if (/^lapis_lazuli$/.test(n)) return 'lapis'
+  if (/^(glass|sand)$/.test(n)) return 'sand'
+  if (/^(clay_ball|brick)$/.test(n)) return 'clay'
+  if (/^(beef|cooked_beef|leather)$/.test(n)) return 'cows'
+  if (/(^|_)wool$|^mutton$|^cooked_mutton$/.test(n)) return 'sheep'
+  if (/porkchop/.test(n)) return 'pigs'
+  if (/chicken|^feather$|^egg$/.test(n)) return 'chickens'
+  return sightKind(n)
+}
+
+const COMPASS = ['south', 'south-west', 'west', 'north-west', 'north', 'north-east', 'east', 'south-east']
+/** "140 blocks north-east" from here (Minecraft: +z is south, +x is east). */
+function bearing (from, to) {
+  const dx = to.x - from.x
+  const dz = to.z - from.z
+  const a = Math.atan2(-dx, dz) // 0 = south, clockwise toward west
+  const i = ((Math.round(a / (Math.PI / 4)) % 8) + 8) % 8
+  return { distance: Math.round(Math.hypot(dx, dz)), dir: COMPASS[i], cardinal: Math.abs(dx) > Math.abs(dz) ? (dx > 0 ? 'east' : 'west') : (dz > 0 ? 'south' : 'north') }
+}
 const key = (p) => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`
 
 class Places {
@@ -31,6 +83,7 @@ class Places {
     this.bed = data.bed || null
     this.deaths = data.deaths || [] // { x, y, z, dim, at, cause, recovered }
     this.sleptDay = data.sleptDay ?? null // the game day it last slept (phantoms come after three nights without)
+    this.seen = data.seen || [] // { kind, x, y, z, dim, at, n }
     this.rememberChance = rememberChance
   }
 
@@ -111,6 +164,42 @@ class Places {
     return false
   }
 
+  /** It sees something worth remembering (a block or creature name) at pos. */
+  onSeen (name, pos, dim, { entity = false, now = Date.now() } = {}) {
+    const kind = sightKind(name, entity)
+    if (!kind || !pos) return null
+    const near = this.seen.find((x) => x.kind === kind && x.dim === dim && dist(x, pos) < MERGE)
+    if (near) { near.at = now; near.n = (near.n || 1) + 1; return near }
+    const entry = { kind, x: Math.floor(pos.x), y: Math.floor(pos.y), z: Math.floor(pos.z), dim, at: now, n: 1 }
+    this.seen.push(entry)
+    const same = this.seen.filter((x) => x.kind === kind && x.dim === dim)
+    if (same.length > PER_KIND) { const oldest = same.sort((a, b) => a.at - b.at)[0]; this.seen.splice(this.seen.indexOf(oldest), 1) }
+    if (this.seen.length > 120) this.seen.splice(0, this.seen.length - 120)
+    return entry
+  }
+
+  /** The nearest remembered place of this kind, at least minDist away (closer ones would be in sight), not in skip. */
+  nearestSeen (kind, here, dim, { minDist = 0, skip = [], now = Date.now() } = {}) {
+    this.seen = this.seen.filter((x) => now - x.at < MAX_AGE)
+    return this.seen
+      .filter((x) => x.kind === kind && x.dim === dim && dist(x, here) >= minDist && !skip.includes(key(x)))
+      .sort((a, b) => dist(a, here) - dist(b, here))[0] || null
+  }
+
+  /** It went there and it's gone (all chopped, all mined): forget it. */
+  forgetSeen (entry) { this.seen = this.seen.filter((x) => x !== entry && !(x.kind === entry.kind && key(x) === key(entry))) }
+
+  /**
+   * The step that takes it back to a remembered place: walk there if it's near enough for the world around to be
+   * loaded, otherwise head that way.
+   */
+  goBackStep (entry, here) {
+    const b = bearing(here, entry)
+    const why = `heading back to the ${entry.kind} you saw ${b.distance} blocks ${b.dir}`
+    if (b.distance <= 120) return { name: 'moveToBlock', args: { x: entry.x, y: entry.y, z: entry.z, range: 6 }, why }
+    return { name: 'explore', args: { distance: 64, direction: b.cardinal }, why }
+  }
+
   /** Lines for the prompt: home, bed, a fresh death, stations it has left around. */
   forPrompt (here, dim, where) {
     const out = []
@@ -121,12 +210,30 @@ class Places {
     if (d) out.push(`you died ${Math.round((Date.now() - d.at) / 60000)} min ago ${at(d)}: your things are still there for a few minutes`)
     const stations = this.placed.filter((p) => p.dim === dim && p.kind === 'station' && p.remember && dist(p, here) <= 96).slice(-4)
     for (const s of stations) out.push(`your ${s.name.replace(/_/g, ' ')}: ${at(s)}`)
+    const remembered = this.rememberedLines(here, dim)
+    if (remembered.length) out.push(`you remember seeing: ${remembered.join('; ')}`)
     return out
   }
 
+  /** "trees 140 blocks north-east (8 min ago)": the nearest place of each kind, out of sight range (over 32 away). */
+  rememberedLines (here, dim, now = Date.now(), max = 6) {
+    const best = new Map()
+    for (const x of this.seen) {
+      if (x.dim !== dim || now - x.at > MAX_AGE) continue
+      const d = dist(x, here)
+      if (d < 32) continue
+      if (!best.has(x.kind) || d < dist(best.get(x.kind), here)) best.set(x.kind, x)
+    }
+    return [...best.values()].sort((a, b) => dist(a, here) - dist(b, here)).slice(0, max).map((x) => {
+      const b = bearing(here, x)
+      const dy = x.y - Math.floor(here.y)
+      return `${x.kind} ${b.distance} blocks ${b.dir}${Math.abs(dy) > 8 ? ` (${Math.abs(dy)} ${dy > 0 ? 'up' : 'down'})` : ''}, ${Math.max(1, Math.round((now - x.at) / 60000))} min ago`
+    })
+  }
+
   toJSON () {
-    return { placed: this.placed, home: this.home, bed: this.bed, deaths: this.deaths, sleptDay: this.sleptDay }
+    return { placed: this.placed, home: this.home, bed: this.bed, deaths: this.deaths, sleptDay: this.sleptDay, seen: this.seen }
   }
 }
 
-module.exports = { Places, STATION }
+module.exports = { Places, STATION, sightKind, kindFor, bearing }
