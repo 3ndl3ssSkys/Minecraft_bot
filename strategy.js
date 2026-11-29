@@ -27,6 +27,7 @@ const RAW = /^(beef|porkchop|mutton|chicken|rabbit|cod|salmon|potato)$/
  * @param {object} v
  *   inv {name: count}, equipped {head, torso, legs, feet, offHand}, health, food, time (ticks), dim, layout (text),
  *   tier (knowledge 0..7), freeSlots, bedKnown, homeKnown, chestKnown, threat {verdict, list}, task (bool),
+ *   farm? ({ crop, distance, sinceMin } its nearest field), breedable? (a kind of animal it could breed right now),
  *   tools (Set of available action names), goalItem? ({ item, count, anyWood } from the current step)
  * @returns {Array<{ id, why, action: { name, args }, urgent?: boolean }>} best first, at most 5
  */
@@ -74,6 +75,11 @@ function options (v) {
     else add('drop', 'your inventory is almost full', 'dropItems', { itemNames: 'junk' }, true)
   }
 
+  // ---- 1b. Its field and its animals: food that keeps coming (farming.js) -------------------------------------
+  const farm = v.farm
+  if (farm && farm.distance <= 64 && farm.sinceMin >= 20) add('harvest', `your ${farm.crop || 'crop'} field should be ready (${farm.sinceMin} min)`, 'harvestCrops', {})
+  if (v.breedable && foodCount < 10 && (v.tier ?? 0) >= 1) add('breed', `two ${v.breedable} and their food: breed them for more`, 'breedAnimals', { animal: v.breedable })
+
   // ---- 2. Progression: the next things a player of this knowledge gets ---------------------------------------
   const tier = v.tier ?? 0
   const steps = [
@@ -84,6 +90,7 @@ function options (v) {
     [1, !bedHeld && !v.bedKnown, 'bed', 'a bed: skip the nights and set your spawn'],
     [1, pick < 2, 'iron_pickaxe', 'an iron pickaxe (mines diamonds, gold, redstone)'],
     [1, sum(inv, /^torch$/) < 16 && pick >= 1, 'torch', 'torches for caves and the night', 16],
+    [1, overworld && !farm && foodCount < 12, 'farm', 'a wheat field: bread that keeps growing back'],
     [1, sword < 2, 'iron_sword', 'an iron sword'],
     [2, !has('shield') && !worn('offHand', /shield/), 'shield', 'a shield (blocks arrows and hits)'],
     [1, !worn('torso', /chestplate/) && !has('iron_chestplate') && !has('diamond_chestplate'), 'iron_chestplate', 'iron chestplate (the most armor per ingot)'],
@@ -98,6 +105,10 @@ function options (v) {
   for (const [need, missing, item, why, count] of steps) {
     if (added >= 2 || tier < need || !missing) continue
     if (item === 'diamonds') add('diamonds', why, 'stripMine', { ore: 'diamond', minutes: 4 })
+    else if (item === 'farm') {
+      if (sum(inv, /_hoe$/) > 0) add('farm', why, 'plantCrops', { crop: 'wheat' })
+      else add('farm', 'a hoe, to start a wheat field (bread that keeps growing back)', 'obtainItem', { itemName: 'wooden_hoe', count: 1 })
+    }
     else add(item, why, 'obtainItem', { itemName: item, count: count || 1 })
     added++
   }

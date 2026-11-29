@@ -283,6 +283,8 @@ You can also pin a version with `"server": { "version": "26.1" }`. If you're kic
 | `doctor.js` | `npm run doctor`: checks Node, config, Ollama (with a speed/VRAM benchmark) and the server |
 | `observe.js` | The compact description of a moment that a fine-tuned model reads, and that every training example (the bot's, the code's, yours) is written in |
 | `scripts/record.js` | `npm run record`: plays you through to your server and records your decisions and movement as training data |
+| `farming.js` | Crop fields (seeds from grass, tilling by water, planting), harvesting and replanting its own fields, breeding animals |
+| `itemsense.js` | What every block and item in the version is and does, fuel values, what it crafts into, notes on newer content |
 | `mindcraft.js` | Reads answers from models trained for Mindcraft (like the Andy models): "!collectBlocks(...)" becomes this bot's own action |
 | `scripts/compare-models.js` | `npm run compare-models -- <model> <model> ...`: the same knowledge questions, situations and recorded decisions for each model, plus speed |
 | `scripts/analyze-motion.js` | `npm run analyze-motion`: your aim, clicking and movement as numbers; the bot can aim like you (`behavior.aimProfile`) |
@@ -882,9 +884,29 @@ Everything is saved to `data/brain.json` every 30s and on shutdown, so relations
 ## Knowledge (`knowledge.js`)
 
 The bot knows Minecraft the way an experienced player does:
-- **Know-how:** about 50 hand-written facts on progression, tool tiers, ore heights (1.18+), food and farming, brewing ingredients, enchanting, villagers, the Nether and the End, combat items, mob behaviour, dangers and building. The most relevant few are added to each decision prompt based on its goal, task, inventory and surroundings.
+- **Know-how:** about 80 hand-written facts on progression, tool tiers, ore heights (1.18+), food and farming, brewing ingredients, enchanting, villagers, the Nether and the End, combat items, mob behaviour, dangers and building. The most relevant few are added to each decision prompt based on its goal, task, inventory and surroundings.
 - **Game data:** precise answers from the server version's own data — recipes ("6 planks (any wood) + 1 iron_ingot → shield"), smelting, which blocks drop an item and the minimum tool, mob drops, stack size, durability, food value and blast resistance.
+- **What every thing is and does** (`itemsense.js`): something useful for every block and item in the version it plays (checked for 1.16.5, 1.20.4, 1.21.4 and 26.1):
+  - what it is and does: containers, each villager's workstation, redstone parts, lights, climbable, falling and harmful blocks, crops, ores, tools, armor, dyes, templates, potion ingredients;
+  - how much it smelts as fuel;
+  - what it can be crafted into (the game's recipes, reversed).
+  
+  Newer content a small model doesn't know has written notes: trial chambers and vaults, the mace and breeze, the crafter and copper bulb, archaeology, the creaking, happy ghasts, the copper golem, spears. Each note is tied to its item or creature and only used when the version has it, so it never talks about things that aren't in its game.
+  
+  Each decision lists the unusual things it carries or sees. A player who wouldn't know yet (by knowledge level) reads "you don't know what this is for yet".
 - **The `knowledge` action:** the LLM can look anything up instantly ("how do i make a bucket", "brewing", "mace"). Running out of building materials also tells it how to get them.
+
+## Farming (`farming.js`)
+
+Food that keeps coming, like a player's first farm:
+- **`plantCrops`:** a field next to water.
+  - No seeds: it punches grass for them first.
+  - No water nearby: it pours its water bucket into a hole in the middle, or plants dry, which grows slower.
+  - It tills with its hoe and plants wheat, carrots, potatoes or beetroot.
+  - The field goes on its mental map, and an old bare field is replanted first.
+- **`harvestCrops`:** only ripe crops, and only on its own fields (or one its owner sends it to with `anyField`). It breaks them, picks the harvest up and replants. With nothing ripe it uses bone meal if it has some.
+- **`breedAnimals`:** feeds two adults their food for a baby: wheat for cows, sheep and goats, carrots, potatoes or beetroot for pigs, seeds for chickens, carrots for rabbits. Not pets, named animals or animals in someone's pen, and each animal waits the game's 5 minutes before it can breed again.
+- **When it farms by itself:** a wheat field is on the menu once it has an iron pickaxe and torches and is short of food (a hoe first if it has none). Harvesting comes up when it's back near its field after 20 minutes, and breeding when there's a pair, their food and little else to eat.
 
 ## Building (`building.js`)
 
@@ -937,6 +959,7 @@ The bot knows Minecraft the way an experienced player does:
 | `moveToBlock` | `x, y, z, range?` |
 | `moveToPlayer` / `followPlayer` | `playerName, range? / durationSeconds?` |
 | `explore` | `distance?, direction?` |
+| `plantCrops` / `harvestCrops` / `breedAnimals` | `crop?, size? / radius?, anyField? / animal?` |
 | `mineBlock` | `blockType, count?, maxDistance?`: finds the block, paths to it, equips the best tool, mines it, collects the drops |
 | `placeBlock` | `blockType, x, y, z` |
 | `craftItem` | `itemName, count?`: uses a nearby crafting table automatically |

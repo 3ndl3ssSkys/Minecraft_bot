@@ -9,7 +9,7 @@
  * the model decides.
  */
 
-const { SMELTING } = require('./knowledge')
+const { SMELTING, lootSources } = require('./knowledge')
 
 /** Animal and monster drops it can hunt for (only mobs it would fight anyway: never pets or villagers). */
 const MOB_DROPS = {
@@ -38,6 +38,8 @@ function nextAcquireStep (o) {
   const need = count - have
   const recipes = registry.recipes[def.id] || []
   const blocks = registry.blocksArray.filter((b) => Array.isArray(b.drops) && b.drops.includes(def.id))
+  // The loot tables know a few more (seeds from short grass, which the block list leaves out).
+  for (const n of lootSources(registry, item)) { const b = registry.blocksByName[n]; if (b && !blocks.includes(b)) blocks.push(b) }
   // A block that drops it but isn't just its placed form: a torch on a wall, a potted flower, a wall sign are
   // someone's things, not a source (it once planned to "mine a wall_torch for a torch").
   const placed = (b) => b.name === item || b.name.replace(/(^|_)wall_/, '$1') === item || /^potted_/.test(b.name) || /_candle_cake$|^candle_cake$/.test(b.name)

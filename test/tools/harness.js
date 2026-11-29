@@ -60,6 +60,27 @@ async function buildWall (bot, target) {
 }
 
 const scenarios = {
+  // flying-squid has no hoes and can't plant seeds, so the field is made with commands: farmland and ripe wheat.
+  async farm (bot) {
+    const p = bot.entity.position.floored()
+    for (const item of ['wooden_hoe 1', 'wheat_seeds 6', 'wheat 4']) { bot.chat(`/give ${bot.username} ${item}`); await wait(400) }
+    bot.chat(`/setblock ${p.x + 3} ${p.y - 1} ${p.z} water`)
+    await wait(600)
+    const field = []
+    for (let i = 0; i < 4; i++) { const c = p.offset(1 + (i % 2), -1, 1 + Math.floor(i / 2)); field.push(c); bot.chat(`/setblock ${c.x} ${c.y} ${c.z} farmland`); await wait(150); bot.chat(`/setblock ${c.x} ${c.y + 1} ${c.z} wheat 7`); await wait(150) }
+    await wait(1500)
+    console.log('field:', field.map((c) => `${bot.blockAt(c)?.name}+${bot.blockAt(c.offset(0, 1, 0))?.name}(age ${bot.blockAt(c.offset(0, 1, 0))?.getProperties().age})`).join(' '))
+    const h0 = await agent.executor.execute('harvestCrops', {})
+    console.log('someone else\'s field →', h0.ok ? 'ok' : h0.code, '|', h0.message)
+    agent.places.onFarm(field[0], String(bot.game.dimension), 'wheat', 4)
+    const h = await agent.executor.execute('harvestCrops', {})
+    const wheat = bot.inventory.items().filter((i) => i.name === 'wheat').reduce((a, i) => a + i.count, 0)
+    console.log('its own field →', h.ok ? 'ok' : h.code, '|', h.message, '| wheat carried:', wheat, '(was 4) | blocks now:', field.map((c) => bot.blockAt(c.offset(0, 1, 0))?.name).join(','))
+    const r = await agent.executor.execute('plantCrops', { size: 4 })
+    console.log('plant the bare farmland →', r.ok ? 'ok' : r.code, '|', r.message, '(flying-squid cannot plant seeds)')
+    console.log('options now:', agent.strategyOptions().map((o) => o.id).join(', '))
+    console.log('knowledge "crafter":', (await agent.executor.execute('knowledge', { topic: 'crafter' })).message.slice(0, 200))
+  },
   // Crafting that is checked: a normal 2x2 craft, then one where bot.craft "succeeds" but the server never makes the
   // item (what Paper 26.1 did): the leftovers go back and it crafts by hand.
   async craft (bot) {

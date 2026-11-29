@@ -8,6 +8,7 @@
  *            Whether it remembers is decided when it places the block, by skill: beginners often forget theirs.
  *   home     where it lives (its bed, or its base): things placed there stay.
  *   deaths   where it died, so it can run back for its things before they despawn (5 minutes).
+ *   farms    its crop fields (farming.js): it comes back to harvest, and harvests only its own.
  *   seen     where it has seen useful things (trees, ores, water, sand, animals, villages): when it needs wood and
  *            none is in sight, it heads back to the forest it walked past instead of wandering off at random.
  *            Rough positions, merged within 24 blocks, the freshest kept, forgotten after a few hours or when it
@@ -84,6 +85,7 @@ class Places {
     this.deaths = data.deaths || [] // { x, y, z, dim, at, cause, recovered }
     this.sleptDay = data.sleptDay ?? null // the game day it last slept (phantoms come after three nights without)
     this.seen = data.seen || [] // { kind, x, y, z, dim, at, n }
+    this.farms = data.farms || [] // { x, y, z, dim, crop, plantedAt, harvestedAt, size }
     this.rememberChance = rememberChance
   }
 
@@ -164,6 +166,27 @@ class Places {
     return false
   }
 
+  /** It planted a field (or more of one) around pos. */
+  onFarm (pos, dim, crop, count = 1, now = Date.now()) {
+    const f = this.farmAt(pos, dim)
+    if (f) { f.size = (f.size || 0) + count; f.crop = crop || f.crop; f.plantedAt = now; return f }
+    const farm = { x: Math.floor(pos.x), y: Math.floor(pos.y), z: Math.floor(pos.z), dim, crop, plantedAt: now, harvestedAt: null, size: count }
+    this.farms.push(farm)
+    if (this.farms.length > 8) this.farms.shift()
+    return farm
+  }
+
+  farmAt (pos, dim, radius = 12) { return this.farms.find((f) => f.dim === dim && dist(f, pos) <= radius) || null }
+  isFarm (pos, dim) { return Boolean(this.farmAt(pos, dim)) }
+  onHarvest (pos, dim, now = Date.now()) { const f = this.farmAt(pos, dim); if (f) f.harvestedAt = now }
+
+  /** Its nearest field, with how long since it was planted or last harvested (minutes). */
+  nearestFarm (here, dim, now = Date.now()) {
+    const f = this.farms.filter((x) => x.dim === dim).sort((a, b) => dist(a, here) - dist(b, here))[0]
+    if (!f) return null
+    return { ...f, distance: Math.round(dist(f, here)), sinceMin: Math.round((now - Math.max(f.plantedAt || 0, f.harvestedAt || 0)) / 60000) }
+  }
+
   /** It sees something worth remembering (a block or creature name) at pos. */
   onSeen (name, pos, dim, { entity = false, now = Date.now() } = {}) {
     const kind = sightKind(name, entity)
@@ -210,6 +233,10 @@ class Places {
     if (d) out.push(`you died ${Math.round((Date.now() - d.at) / 60000)} min ago ${at(d)}: your things are still there for a few minutes`)
     const stations = this.placed.filter((p) => p.dim === dim && p.kind === 'station' && p.remember && dist(p, here) <= 96).slice(-4)
     for (const s of stations) out.push(`your ${s.name.replace(/_/g, ' ')}: ${at(s)}`)
+    for (const f of this.farms.filter((x) => x.dim === dim && dist(x, here) <= 160).slice(-2)) {
+      const since = Math.round((Date.now() - Math.max(f.plantedAt || 0, f.harvestedAt || 0)) / 60000)
+      out.push(`your ${f.crop || 'crop'} field: ${at(f)} (${f.harvestedAt ? 'harvested' : 'planted'} ${since} min ago)`)
+    }
     const remembered = this.rememberedLines(here, dim)
     if (remembered.length) out.push(`you remember seeing: ${remembered.join('; ')}`)
     return out
@@ -232,7 +259,7 @@ class Places {
   }
 
   toJSON () {
-    return { placed: this.placed, home: this.home, bed: this.bed, deaths: this.deaths, sleptDay: this.sleptDay, seen: this.seen }
+    return { placed: this.placed, home: this.home, bed: this.bed, deaths: this.deaths, sleptDay: this.sleptDay, seen: this.seen, farms: this.farms }
   }
 }
 

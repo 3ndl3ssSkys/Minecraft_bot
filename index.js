@@ -3084,7 +3084,8 @@ const REMEMBERED_BY_SOCIAL = new Set(['attackedByPlayer', 'gift', 'promiseKept',
 const ACTION_DOMAINS = {
   attackTarget: 'combat', retreat: 'combat', mineBlock: 'survival', craftItem: 'survival', smeltItem: 'survival', eatFood: 'survival',
   fish: 'survival', sleepInBed: 'survival', parkour: 'parkour', explore: 'survival', moveToBlock: 'survival', planBuilding: 'building',
-  build: 'building', placeBlock: 'building', knowledge: 'knowledge', readSigns: 'senses', inspectContainer: 'senses', useItem: 'survival'
+  build: 'building', placeBlock: 'building', knowledge: 'knowledge', readSigns: 'senses', inspectContainer: 'senses', useItem: 'survival',
+  plantCrops: 'survival', harvestCrops: 'survival', breedAnimals: 'survival'
 }
 
 const MOVEMENT_ACTIONS = new Set(['moveToBlock', 'moveToPlayer', 'explore', 'mineBlock', 'collectDrops', 'followPlayer', 'retreat'])
@@ -3131,6 +3132,8 @@ const routines = require('./routines')
 const strategy = require('./strategy')
 const observe = require('./observe')
 const mindcraft = require('./mindcraft')
+const farming = require('./farming')
+const itemsense = require('./itemsense')
 const normalizeArg = (v) => String(v || '').toLowerCase().trim().replace(/\s+/g, '_').replace(/^minecraft:/, '')
 
 /**
@@ -4350,6 +4353,14 @@ ${said ? `${name} just said: ${said}
       Object.keys(state.nearbyBlocks).join(' '), state.nearbyEntities.map((e) => e.name).join(' '), state.world.phase, state.self.dimension,
       state.senses.heard.join(' ')
     ].filter(Boolean).join(' '), 4, agent.knowledgeOpts())
+    // What the unusual things in its pockets and in sight are for (itemsense.js): a 2024 model doesn't know a
+    // crafter, a trial key or a creaking, and nothing is said about things this version doesn't have.
+    const kTier = agent.knowledgeOpts().tier
+    const unusual = [
+      ...itemsense.unfamiliar(agent.bot.registry, [...Object.keys(state.inventory.items), ...Object.keys(state.nearbyBlocks)], { tier: kTier, max: 3 }),
+      ...itemsense.unfamiliarMobs(agent.bot.registry, state.nearbyEntities.map((e) => e.name), { tier: kTier, max: 2 })
+    ]
+    knowhow.push(...unusual)
     // What it read up on online (research.js) that fits what's going on.
     knowhow.push(...agent.research.relevant([memory.goal, state.status.task?.what, state.server?.sidebar, state.server?.pvpGame, Object.keys(state.nearbyBlocks).join(' '), state.contraptions?.join(' ')].filter(Boolean).join(' '), 3))
 
@@ -4374,7 +4385,7 @@ ${said ? `${name} just said: ${said}
     if (config.llm.trained) {
       const messages = [
         { role: 'system', content: buildTrainedPrompt(agent, executor.describeTools('names')) },
-        { role: 'user', content: `${compact}\n${upcoming ? `You are in the middle of ${upcoming.name}(${JSON.stringify(upcoming.args)}): choose what comes right after it.\n` : ''}Choose your next action.` }
+        { role: 'user', content: `${compact}\n${unusual.length ? `Know: ${unusual.join(' | ')}\n` : ''}${upcoming ? `You are in the middle of ${upcoming.name}(${JSON.stringify(upcoming.args)}): choose what comes right after it.\n` : ''}Choose your next action.` }
       ]
       return { messages, tools, options, compact }
     }
@@ -4617,7 +4628,14 @@ class Agent {
       chestKnown: Boolean(s.status?.knownContainers?.length),
       threat: safe(() => this.threat()),
       tools: new Set(this.executor.availableTools()),
-      goalItem: goalItem && (s.inventory.items[goalItem.item] || 0) < goalItem.count ? goalItem : null
+      goalItem: goalItem && (s.inventory.items[goalItem.item] || 0) < goalItem.count ? goalItem : null,
+      farm: safe(() => this.places.nearestFarm(bot.entity.position, String(bot.game?.dimension))) || null,
+      breedable: safe(() => {
+        const me = bot.entity.position
+        const mobs = Object.values(bot.entities).filter((e) => e.position && e.position.distanceTo(me) < 16 && farming.BREED_FOOD[e.name])
+          .map((e) => ({ id: e.id, name: e.name, baby: e.metadata?.[16] === true, protected: Boolean(safe(() => this.etiquette.protectedMob(e))) }))
+        return farming.breedingPairs(mobs, s.inventory.items)[0]?.kind
+      }) || null
     }
     const opts = safe(() => strategy.options(view)) || []
     // Options that keep failing (no trees around for the wooden pickaxe...) drop down the menu, and out of it after
@@ -4925,6 +4943,7 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
       startObtain: (item, count) => this.brain.startObtain(item, count),
       dropVerdict: (entity) => this.dropVerdict(entity),
       places: this.places,
+      etiquette: this.etiquette,
       network: this.network,
       voice: this.voice,
       research: this.research,

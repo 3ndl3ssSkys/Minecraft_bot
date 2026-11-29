@@ -950,6 +950,38 @@ It also had a stray line that reset the autopilot after nearly every action. Tha
 
 **Not verified:** how well the real small model uses "think it over"; the real speed on the user's PC; going back to a remembered forest on a real world (flying-squid's flat world has nothing to remember).
 
+## 38. Farming, and knowing what everything is
+
+**Asked:** "go ahead and add farming next. Also are you sure it's able to recognize every object in the version it is playing on and know what they do/can be used for?"
+
+**Honest answer:**
+- It recognised every block, item and creature by name (minecraft-data, up to 26.1), with recipes, drops, food values, stack sizes and tools.
+- It didn't know what most things are *for*: only ~35 written uses, a partial smelting list, no workstation or redstone roles, nothing on 1.21+ content.
+- **Found:** minecraft-data's loot tables use the old `grass` name, so seeds could never be found; on 26.1 also `chain`.
+
+**Built:**
+- **`farming.js`:**
+  - `plantCrops`: seeds from grass, a field by water near where it started, bare farmland first, a water bucket into a hole when dry, till, plant, remember the field.
+  - `harvestCrops`: its own fields only, ripe crops, replant, bone meal.
+  - `breedAnimals`: food per animal, adults, not protected, a cooldown.
+  - **Strategy:** `farm` comes after the iron pickaxe and torches when food < 12 (a hoe first); `harvest` when back near the field after 20 min; `breed`.
+  - The field goes on the mental map (`places.farms`, shown in the prompt).
+- **`itemsense.js`:**
+  - a role for every block and item (patterns, workstations, game data: light, food, durability, shape), fuel values, reversed recipes;
+  - notes on newer content tied to item and creature names: trial keys, vaults, ominous bottles, breeze, mace, wind charges, crafter, copper bulb, armadillo, brush, sniffer, bundle, recovery compass, creaking, resin, happy ghast and harness, copper golem and chests, copper tools, egg variants, spears;
+  - every note is used only when the version has the thing and the knowledge tier allows.
+  - Decisions get lines about the unusual things carried or seen. `knowledge` / `describeItem` include it.
+- Loot renames are mapped, and acquire.js reads loot sources (never growing crops).
+
+**Tested:**
+- `test/farming.test.js`: a fake world with real game data. Seeds from grass, a hydrated field, harvest and replant, bone meal, someone else's field left alone, breeding.
+- `test/itemsense.test.js`: nothing left unsaid for any item in 1.16.5, 1.20.4, 1.21.4 or 26.1; version and tier gating; fuel; reverse recipes; seeds from short grass.
+- `test/strategy.test.js`: the farming options.
+- Live on flying-squid 1.21.4: it left a field that wasn't its own, then harvested its own 4 ripe wheat. flying-squid can't till or plant, so planting is unit-tested only.
+- **Bug caught live:** optional arguments must use `{ def }`.
+
+**Not verified:** tilling and planting on Paper; breeding on a real server (flying-squid has no breeding); the 26.x notes against the real game.
+
 ## Where it stands now
 
 **Next for the user:**

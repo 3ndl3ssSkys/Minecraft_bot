@@ -12,6 +12,8 @@
  *      answer "how do I get X?" and "what is X good for?" precisely.
  */
 
+const { RENAMED, about } = require('./itemsense')
+
 const FACTS = [
   // Redstone and game mechanics (technical players)
   ['redstone basics dust torch lever lamp signal', 'Redstone: dust carries a signal 15 blocks (it weakens by 1 per block); a repeater restores it to 15 and delays 1-4 ticks; a redstone torch is ON unless the block it hangs on is powered (that makes it an inverter).', 3],
@@ -129,9 +131,11 @@ function index (registry) {
   if (cache.has(registry)) return cache.get(registry)
   const fromBlocks = {}
   const fromMobs = {}
-  for (const [block, data] of Object.entries(registry.blockLoot || {})) {
+  for (const [raw, data] of Object.entries(registry.blockLoot || {})) {
+    // minecraft-data's loot tables keep some old block names (grass → short_grass, chain → iron_chain).
+    const block = !registry.blocksByName[raw] && registry.blocksByName[RENAMED[raw]] ? RENAMED[raw] : raw
     for (const drop of data.drops || []) {
-      if (drop.silkTouch || drop.item === block) continue
+      if (drop.silkTouch || drop.item === block || drop.item === raw) continue
       ;(fromBlocks[drop.item] ||= []).push(block)
     }
   }
@@ -247,6 +251,8 @@ function describeItem (registry, rawName, opts = {}) {
   const tier = opts.tier ?? 7
   if (block && tier >= 6) parts.push(`block, hardness ${block.hardness ?? '?'}${block.resistance !== undefined ? `, blast resistance ${block.resistance}` : ''}`)
   if (USES[name] && tier >= 1) parts.push(`use: ${USES[name]}`)
+  const what = about(registry, name, { tier }) // what it is and does, fuel, what it crafts into (itemsense.js)
+  if (what) parts.push(what.replace(/^[^:]+:\s*/, '').replace(/\.$/, ''))
   const ways = howToObtain(registry, name, opts)
   if (!ways.length && tier < 2) parts.push("you don't know how to get it yet")
   if (ways.length) parts.push(`get it — ${ways.join('; ')}`)
@@ -292,4 +298,9 @@ function learnFrom (text, opts = {}, chance = 0.5) {
   return learned.slice(0, 2)
 }
 
-module.exports = { FACTS, USES, SMELTING, relevantFacts, howToObtain, describeItem, recipeText, lookup, learnFrom }
+/** Blocks that drop it per the loot tables (with current block names): what acquire.js mines for things like seeds. */
+// Growing crops and bushes aren't a source to mine: they're someone's field (harvesting is farming.js's job).
+const CROP_BLOCK = /^(wheat|carrots|potatoes|beetroots|nether_wart|\w+_stem|attached_\w+_stem|torchflower_crop|pitcher_crop|cocoa|sweet_berry_bush|cave_vines\w*)$/
+function lootSources (registry, itemName) { return [...new Set(index(registry).fromBlocks[itemName] || [])].filter((b) => !CROP_BLOCK.test(b)) }
+
+module.exports = { FACTS, USES, SMELTING, relevantFacts, howToObtain, describeItem, recipeText, lookup, learnFrom, lootSources }

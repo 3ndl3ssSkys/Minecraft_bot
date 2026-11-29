@@ -20,8 +20,19 @@ assert.deepEqual(ids({ ...base, inv: stone }).slice(0, 2), ['bed', 'iron_pickaxe
 assert.ok(!ids({ ...base, tier: 0, inv: stone }).includes('bed'))
 // Iron pickaxe, shield etc. at tier 2: diamonds come up once the earlier things are done.
 const geared = { iron_pickaxe: 1, iron_sword: 1, shield: 1, bread: 10, white_bed: 1, torch: 30, bucket: 1, iron_chestplate: 1, iron_leggings: 1, iron_helmet: 1, iron_boots: 1 }
-assert.ok(ids({ ...base, tier: 2, inv: geared, homeKnown: true })[0] === 'diamonds', JSON.stringify(ids({ ...base, tier: 2, inv: geared, homeKnown: true })))
-const diamond = options({ ...base, tier: 2, inv: { ...geared, diamond: 3 }, homeKnown: true })[0]
+const field = { crop: 'wheat', distance: 200, sinceMin: 5 }
+assert.ok(ids({ ...base, tier: 2, inv: geared, homeKnown: true, farm: field })[0] === 'diamonds', JSON.stringify(ids({ ...base, tier: 2, inv: geared, homeKnown: true, farm: field })))
+// No field yet and little food: a wheat field (a hoe first), after the iron pickaxe and torches.
+assert.equal(ids({ ...base, tier: 2, inv: geared, homeKnown: true })[0], 'farm')
+assert.deepEqual(options({ ...base, tier: 2, inv: geared, homeKnown: true }).find((o) => o.id === 'farm').action, { name: 'obtainItem', args: { itemName: 'wooden_hoe', count: 1 } })
+assert.deepEqual(options({ ...base, tier: 2, inv: { ...geared, iron_hoe: 1 }, homeKnown: true }).find((o) => o.id === 'farm').action, { name: 'plantCrops', args: { crop: 'wheat' } })
+assert.ok(!ids({ ...base, tier: 0, inv: geared }).includes('farm'), 'a beginner doesn\'t think of farming yet')
+// Its field nearby and grown: harvest. Animals it can breed when food is short.
+assert.ok(ids({ ...base, inv: stone, farm: { crop: 'wheat', distance: 20, sinceMin: 40 } }).includes('harvest'))
+assert.ok(!ids({ ...base, inv: stone, farm: { crop: 'wheat', distance: 20, sinceMin: 5 } }).includes('harvest'), 'just planted')
+assert.ok(!ids({ ...base, inv: stone, farm: { crop: 'wheat', distance: 300, sinceMin: 40 } }).includes('harvest'), 'too far away')
+assert.deepEqual(options({ ...base, inv: { stone_pickaxe: 1, wheat: 4 }, breedable: 'cow' }).find((o) => o.id === 'breed').action, { name: 'breedAnimals', args: { animal: 'cow' } })
+const diamond = options({ ...base, tier: 2, inv: { ...geared, diamond: 3 }, homeKnown: true, farm: field })[0]
 assert.deepEqual(diamond.action, { name: 'obtainItem', args: { itemName: 'diamond_pickaxe', count: 1 } })
 
 // Urgent things come first: hungry with food → eat; night outdoors without a bed → shelter; full → drop junk.
