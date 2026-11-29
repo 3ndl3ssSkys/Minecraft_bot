@@ -28,6 +28,7 @@ const RAW = /^(beef|porkchop|mutton|chicken|rabbit|cod|salmon|potato)$/
  *   inv {name: count}, equipped {head, torso, legs, feet, offHand}, health, food, time (ticks), dim, layout (text),
  *   tier (knowledge 0..7), freeSlots, bedKnown, homeKnown, chestKnown, threat {verdict, list}, task (bool),
  *   farm? ({ crop, distance, sinceMin } its nearest field), breedable? (a kind of animal it could breed right now),
+ *   home? ({ x, y, z, distance }), bedDistance?, ownChestNear? (a chest it may fill within 24 blocks),
  *   tools (Set of available action names), goalItem? ({ item, count, anyWood } from the current step)
  * @returns {Array<{ id, why, action: { name, args }, urgent?: boolean }>} best first, at most 5
  */
@@ -64,8 +65,10 @@ function options (v) {
   if (overworld) {
     const dusk = t > 11500 && t < 13000
     const night = t >= 13000 && t < 23000
+    // Its bed far away at dusk: head home first (sleepInBed only finds a bed close by).
+    if ((dusk || night) && v.bedKnown && !bedHeld && v.bedDistance > 32 && v.home) add('home', `${night ? "it's night" : 'night is coming'}: back home to your bed (${v.bedDistance} blocks)`, 'moveToBlock', { x: v.home.x, y: v.home.y, z: v.home.z, range: 3 }, true)
     if ((dusk || night) && outdoors) {
-      if (bedHeld || v.bedKnown) add('sleep', night ? "it's night: sleep it off" : 'night is coming: get to a bed', 'sleepInBed', {}, night)
+      if (bedHeld || (v.bedKnown && !(v.bedDistance > 32))) add('sleep', night ? "it's night: sleep it off" : 'night is coming: get to a bed', 'sleepInBed', {}, night)
       else if (night || pick < 1) add('shelter', 'night is here and you have no bed: dig in till morning', 'shelter', {}, night)
     }
   }
@@ -73,6 +76,19 @@ function options (v) {
   if ((v.freeSlots ?? 36) <= 2) {
     if (v.chestKnown) add('store', 'your inventory is almost full', 'storeItems', { itemNames: 'cobblestone, dirt, gravel, andesite, diorite, granite, cobbled_deepslate, tuff' }, true)
     else add('drop', 'your inventory is almost full', 'dropItems', { itemNames: 'junk' }, true)
+  }
+
+  // ---- 1a. Home logistics, like a player between trips --------------------------------------------------------
+  // Pockets full of loot far from home: take it back. At home: put it in its own chest (one it carries goes down).
+  const KEEP = /_(pickaxe|axe|shovel|hoe|sword|spear|helmet|chestplate|leggings|boots)$|^(shield|bow|crossbow|arrow|trident|mace|torch|bucket|water_bucket|lava_bucket|fishing_rod|flint_and_steel|shears|compass|clock|map|filled_map|ender_pearl|totem_of_undying|golden_apple|enchanted_golden_apple|chest|barrel|crafting_table|furnace|white_bed|\w+_bed|wheat_seeds|bone_meal)$/
+  const clutter = Object.entries(inv).filter(([n, c]) => c > 0 && !KEEP.test(n) && !FOOD.test(n)).map(([n]) => n)
+  const home = v.home
+  if (home && home.distance > 64 && (v.freeSlots ?? 36) <= 4) add('home', `pockets full: take the loot home (${home.distance} blocks)`, 'moveToBlock', { x: home.x, y: home.y, z: home.z, range: 3 })
+  if (home && home.distance <= 24 && clutter.length >= 6 && (v.ownChestNear || has('chest') || has('barrel')) && (v.tier ?? 0) >= 1) add('stash', 'home with a bag full of stuff: put it in your chest', 'storeItems', { itemNames: clutter.slice(0, 12).join(', ') })
+  // Raw ore in its pockets: smelt it (a furnace and fuel come with obtainItem if needed).
+  for (const metal of ['iron', 'gold', 'copper']) {
+    const raw = inv[`raw_${metal}`] || 0
+    if (raw >= 3 && (v.tier ?? 0) >= 1) { add(`smelt_${metal}`, `smelt the ${raw} raw ${metal} you carry`, 'obtainItem', { itemName: `${metal}_ingot`, count: Math.min(16, raw + (inv[`${metal}_ingot`] || 0)) }); break }
   }
 
   // ---- 1b. Its field and its animals: food that keeps coming (farming.js) -------------------------------------

@@ -235,6 +235,20 @@ class ContainerIntel {
     return { ok: false, reason: `That's ${c.label}${c.reasons[0] ? ` (${c.reasons[0]})` : ''}. Taking from it would be stealing.` }
   }
 
+  /**
+   * How good a place is this chest to put its own things in? 2 its own (or classified as its own), 1 a shared/community
+   * chest, 0 an unknown one at its home, -1 never (someone's private chest; a dungeon or village chest out in the world).
+   */
+  storeScore (pos, { atHome = false } = {}) {
+    const rec = this.records[key(pos)]
+    if (rec?.placedByMe) return 2
+    const kind = rec?.classification?.kind
+    if (kind === 'mine') return 2
+    if (kind === 'community') return 1
+    if (kind === 'private') return -1
+    return atHome ? 0 : -1
+  }
+
   noteSelfTook (pos) {
     const rec = this.records[key(pos)]
     if (rec) rec.selfTookAt = Date.now()

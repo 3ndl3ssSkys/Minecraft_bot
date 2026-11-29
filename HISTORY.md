@@ -982,6 +982,28 @@ It also had a stray line that reset the autopilot after nearly every action. Tha
 
 **Not verified:** tilling and planting on Paper; breeding on a real server (flying-squid has no breeding); the 26.x notes against the real game.
 
+## 39. Getting ready before trips, and coming home
+
+**Asked:** "continue making it smarter and more realistic".
+
+**Built** (what a player does between trips that the bot didn't):
+- **`prep.js` + `Brain.prepareFirst`:** before a mining run or a long walk, the first missing piece of kit is fetched as an obtain job, and the trip waits (`obtain.after` → `resume`).
+  - The kit depends on knowledge tier: nothing for beginners; food from tier 1, torches underground; a fresh pickaxe when the only one is nearly broken (tier 2); blocks to pillar or bridge with (tier 3).
+  - Getting ingots from raw ore it carries isn't a trip; neither is walking home.
+- **Strategy:**
+  - `home`: pockets nearly full far from home; at dusk when the bed is more than 32 blocks away, instead of `sleep`, because `sleepInBed` only finds a bed nearby.
+  - `stash`: at home, its clutter goes into its own chest; tools, armor, food, torches and stations are kept.
+  - `smelt_<metal>`: 3+ raw ore → obtainItem ingots.
+- **`storeItems`:**
+  - **Bug found:** it filled the nearest chest within 32 blocks, which could be anyone's.
+  - Now `ContainerIntel.storeScore` decides: its own, then shared ones, an unknown one only at its home, never private or out in the world. If none qualifies, it puts down a chest it carries.
+
+**Tested:**
+- `test/prep.test.js`: trips, kit by tier, home/stash/smelt/dusk options, chest scores, the prep wiring (a trip waits, no double prep, not in danger).
+- Live on flying-squid 1.21.4: with a world chest 4 blocks away it placed its own chest instead. Opening it timed out: flying-squid can't open container windows.
+
+**Not verified:** a whole prepared trip and stash on Paper.
+
 ## Where it stands now
 
 **Next for the user:**

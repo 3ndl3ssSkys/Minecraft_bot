@@ -1434,8 +1434,20 @@ const ACTIONS = {
     async run (ctx, args) {
       const { bot } = ctx
       const spec = argString(args, 'itemNames', { def: 'all' })
-      const block = findNearestBlock(bot, CONTAINERS)
-      if (!block) throw new ActionError('NO_CHEST', 'No chest or barrel within 32 blocks.')
+      // Its own chest (or a shared one) — never someone's private chest or a dungeon chest out in the world.
+      const dim = ctx.dimension()
+      const ids = CONTAINERS.map((n) => bot.registry.blocksByName[n]?.id).filter((x) => x !== undefined)
+      const scored = bot.findBlocks({ matching: ids, maxDistance: 32, count: 24 })
+        .map((p) => ({ p, s: ctx.containers?.storeScore?.(p, { atHome: Boolean(ctx.places?.isHome?.(p, dim)) }) ?? 0, d: p.distanceTo(bot.entity.position) }))
+        .filter((x) => x.s >= 0).sort((a, b) => b.s - a.s || a.d - b.d)
+      let block = scored[0] ? bot.blockAt(scored[0].p) : null
+      if (!block) {
+        // None of its own around: set down the chest it carries, like a player making a stash.
+        const carried = bot.inventory.items().find((i) => /^(chest|barrel)$/.test(i.name))
+        if (!carried) throw new ActionError('NO_CHEST', 'No chest of yours within 32 blocks (others\' chests aren\'t yours to fill). Make one (obtainItem chest) and storeItems again: it puts it down.')
+        block = bot.blockAt(await placeNearby(ctx, carried.name))
+        if (!block) throw new ActionError('NO_SPACE', 'Couldn\'t find a spot to put the chest down.')
+      }
       await goNextTo(ctx, block, block.name)
       const wanted = spec.toLowerCase() === 'all' ? null : spec.split(',').map(normalizeName).filter(Boolean)
       const foods = bot.registry.foodsByName

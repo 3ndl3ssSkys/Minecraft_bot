@@ -3134,6 +3134,7 @@ const observe = require('./observe')
 const mindcraft = require('./mindcraft')
 const farming = require('./farming')
 const itemsense = require('./itemsense')
+const prep = require('./prep')
 const normalizeArg = (v) => String(v || '').toLowerCase().trim().replace(/\s+/g, '_').replace(/^minecraft:/, '')
 
 /**
@@ -3389,6 +3390,7 @@ ${said ? `${name} just said: ${said}
           continue
         }
         decision = this.takeThingsFirst(decision) // leaving for good: pick up the table and furnace it set down here
+        decision = this.prepareFirst(decision) // setting off: food, torches, a fresh pickaxe first (prep.js)
         const { name, args } = decision.action
         log.info(`▶ ${name}(${JSON.stringify(args)})${decision.source !== 'llm' ? ` [${decision.source}]` : ''}`)
         const stopWatching = name === 'attackTarget' ? this.watchFight(args, decision) : null
@@ -3544,6 +3546,39 @@ ${said ? `${name} just said: ${said}
     this.resume = { decision, at: Date.now() }
     const nice = p.name.replace(/_/g, ' ')
     return { source: 'habit', thought: `Not leaving my ${nice} behind.`, emotion: 'calm', emotionIntensity: 3, action: { name: 'pickUpBlock', args: { x: p.x, y: p.y, z: p.z } } }
+  }
+
+  /**
+   * About to set off on a trip (a mining run, a long walk): get what a player of this level would bring first, then
+   * go (the trip waits as obtain.after and resumes when the kit is in). Beginners don't; nobody preps twice in 10
+   * minutes for the same kind of trip; never in danger or while doing something for someone.
+   */
+  prepareFirst (decision) {
+    const agent = this.agent
+    const { bot, log, memory } = agent
+    if (!bot?.entity || this.obtain || agent.dangerLevel() !== 'none') return decision
+    if (['reflex', 'command', 'obtain', 'seek', 'habit', 'game', 'task', 'prep'].includes(decision.source)) return decision
+    const here = bot.entity.position
+    const inv = agent.perception?.latest?.inventory?.items || {}
+    const dim = String(bot.game?.dimension)
+    const trip = prep.tripOf(decision.action, { inv, distanceTo: (x, y, z) => Math.hypot(Number(x) - here.x, Number(y) - here.y, Number(z) - here.z), nearHome: (x, y, z) => agent.places.isHome({ x: Number(x), y: Number(y), z: Number(z) }, dim) })
+    if (!trip) return decision
+    this.prepAt ||= {}
+    if (Date.now() - (this.prepAt[trip] || 0) < 10 * 60000) return decision
+    // A pickaxe on its last uses: the same kind again (habits.js already replaces broken ones).
+    const picks = bot.inventory.items().filter((i) => /_pickaxe$/.test(i.name) && i.maxDurability)
+    const best = picks.sort((a, b) => b.maxDurability - a.maxDurability)[0]
+    const worn = best && (best.maxDurability - (best.durabilityUsed || 0)) / best.maxDurability < 0.12 && picks.length === 1 ? best.name : null
+    const need = prep.missingKit(trip, { inv, tier: agent.intelligence.knowledgeTier(), creative: /creative|spectator/.test(bot.game?.gameMode || ''), pickWorn: worn })[0]
+    if (!need) return decision
+    this.prepAt[trip] = Date.now()
+    this.startObtain(need.item, need.count)
+    if (!this.obtain) return decision
+    this.obtain.after = decision
+    log.info(`Before going: ${need.why}.`)
+    memory.addEvent('prep', `Before setting off you get ${need.why}.`)
+    const step = this.obtainStep()
+    return step ? { ...step, thought: `first, ${need.why}` } : decision // stays source 'obtain': the job tracks its steps
   }
 
   /** What any player would object to before doing this (see commonsense.js), or null. */
@@ -3763,7 +3798,8 @@ ${said ? `${name} just said: ${said}
     const inv = s.inventory.items
     const have = o.anyWood ? Object.entries(inv).filter(([n]) => /(_log|_stem)$/.test(n) && !n.startsWith('stripped_')).reduce((a, [, c]) => a + c, 0) : inv[o.item] || 0
     // How it ended goes to the option it came from (noteOption), so a hopeless one drops off the menu.
-    const stop = (text, ok = false) => { memory.addEvent('obtain', text); log.info(text); this.noteOption(o.option, ok); this.obtain = null; return null }
+    // A trip that waited for this (prepareFirst) goes ahead now, kit or not: players don't wait forever either.
+    const stop = (text, ok = false) => { memory.addEvent('obtain', text); log.info(text); this.noteOption(o.option, ok); this.obtain = null; if (o.after) this.resume = { decision: o.after, at: Date.now() }; return null }
     if (have >= o.count) return stop(`You got what you set out to get: ${have} ${o.item}.`, true)
     if (o.steps >= 80 || Date.now() - o.at > 25 * 60000) return stop(`You gave up on getting ${o.item} for now: it was taking too long.`)
     const decide = (step) => {
@@ -4630,6 +4666,9 @@ class Agent {
       tools: new Set(this.executor.availableTools()),
       goalItem: goalItem && (s.inventory.items[goalItem.item] || 0) < goalItem.count ? goalItem : null,
       farm: safe(() => this.places.nearestFarm(bot.entity.position, String(bot.game?.dimension))) || null,
+      home: (() => { const h = this.places?.home; return h && h.dim === String(bot.game?.dimension) ? { x: h.x, y: h.y, z: h.z, distance: Math.round(bot.entity.position.distanceTo(new Vec3(h.x, h.y, h.z))) } : null })(),
+      bedDistance: (() => { const b = this.places?.bed; return b && b.dim === String(bot.game?.dimension) ? Math.round(bot.entity.position.distanceTo(new Vec3(b.x, b.y, b.z))) : null })(),
+      ownChestNear: Boolean(safe(() => bot.findBlocks({ matching: ['chest', 'barrel', 'trapped_chest'].map((n) => bot.registry.blocksByName[n]?.id).filter((x) => x !== undefined), maxDistance: 24, count: 8 }).some((p) => this.containers.storeScore(p, { atHome: this.places.isHome(p, String(bot.game?.dimension)) }) >= 0))),
       breedable: safe(() => {
         const me = bot.entity.position
         const mobs = Object.values(bot.entities).filter((e) => e.position && e.position.distanceTo(me) < 16 && farming.BREED_FOOD[e.name])

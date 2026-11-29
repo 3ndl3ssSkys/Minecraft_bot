@@ -60,6 +60,17 @@ async function buildWall (bot, target) {
 }
 
 const scenarios = {
+  // Storing: a chest out in the world isn't its to fill; with one of its own in its pockets it sets it down and uses it.
+  async store (bot) {
+    const p = bot.entity.position.floored()
+    for (const item of ['cobblestone 40', 'dirt 20', 'chest 1']) { bot.chat(`/give ${bot.username} ${item}`); await wait(400) }
+    bot.chat(`/setblock ${p.x + 4} ${p.y} ${p.z} chest`)
+    await wait(1500)
+    const r = await agent.executor.execute('storeItems', { itemNames: 'cobblestone, dirt' })
+    const own = Object.values(agent.containers.records).filter((x) => x.placedByMe)
+    console.log('storeItems →', r.ok ? 'ok' : r.code, '|', r.message, '| chests it placed:', own.map((x) => `${x.x},${x.y},${x.z}`).join(' '), '| the world chest at', `${p.x + 4},${p.y},${p.z}`)
+    console.log('carrying after:', bot.inventory.items().map((i) => `${i.count} ${i.name}`).join(', ') || 'nothing')
+  },
   // flying-squid has no hoes and can't plant seeds, so the field is made with commands: farmland and ripe wheat.
   async farm (bot) {
     const p = bot.entity.position.floored()

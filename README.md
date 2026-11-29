@@ -283,6 +283,7 @@ You can also pin a version with `"server": { "version": "26.1" }`. If you're kic
 | `doctor.js` | `npm run doctor`: checks Node, config, Ollama (with a speed/VRAM benchmark) and the server |
 | `observe.js` | The compact description of a moment that a fine-tuned model reads, and that every training example (the bot's, the code's, yours) is written in |
 | `scripts/record.js` | `npm run record`: plays you through to your server and records your decisions and movement as training data |
+| `prep.js` | What a player of its level brings on a trip (food, torches, a fresh pickaxe, blocks) |
 | `farming.js` | Crop fields (seeds from grass, tilling by water, planting), harvesting and replanting its own fields, breeding animals |
 | `itemsense.js` | What every block and item in the version is and does, fuel values, what it crafts into, notes on newer content |
 | `mindcraft.js` | Reads answers from models trained for Mindcraft (like the Andy models): "!collectBlocks(...)" becomes this bot's own action |
@@ -348,6 +349,21 @@ The model is told why ("you already carry 3 crafting tables, and one is all anyo
 - climbs out when stuck;
 - heads home to its bed at dusk;
 - runs back for its things after dying (not after lava or the void).
+
+**Getting ready and coming home** (`prep.js`, the strategy menu), like a player between trips:
+- **Before setting off** (a mining run, getting iron or diamonds, a long walk): it gets what a player of its level would bring first, and then goes.
+  - Food, from Simple level up.
+  - Torches for underground.
+  - A fresh pickaxe when the only one is about to break (Mediocre and up).
+  - A stack of blocks to pillar or bridge with (Complicated and up).
+  
+  Beginners just run in. It doesn't prepare twice in 10 minutes, nor in danger or while doing something for someone.
+- **Back home:**
+  - When its pockets are full far from home, it takes the loot back.
+  - At dusk with its bed far away, it goes home instead of trying to sleep where it stands.
+  - At home with a bag full of stuff, it puts it in its own chest and keeps its tools, armor, food and torches.
+- **Its own chests only:** it fills a chest it placed, a shared one, or an unknown one at its home. Never someone's private chest, or a dungeon or village chest out in the world. With none around, it puts down the chest it's carrying.
+- **Raw ore in its pockets** gets smelted (a furnace and fuel come with it if needed).
 
 **Mental map** (`places.js`, saved): home, its bed, where it died, and the blocks it placed. When it's about to leave an area (exploring, a long walk), it first goes back for the crafting table, furnace or bed it set down there, unless that's home or a furnace is still cooking. Whether it remembers each block depends on skill: a Beginner often forgets its crafting table, a Master never does. `pickUpBlock` does the same on request.
 
