@@ -1004,6 +1004,25 @@ It also had a stray line that reset the autopilot after nearly every action. Tha
 
 **Not verified:** a whole prepared trip and stash on Paper.
 
+## 40. MOSS-ZETA: would it play Minecraft better in real time?
+
+**Asked:** "there is a new ai called MOSS zeta, would this be able to play minecraft better real time?"
+
+**Found** (github.com/OpenMOSS/MOSS-ZETA and its deployment docs):
+- A GTA V agent with two parts: a visual "Policy" initialised from Qwen3.5-9B that turns screenshots into gamepad actions, and an external "Brain" for task state (stage instruction, task memory, local reasoning).
+- **Rate:** 200 ms control windows, about 5 actions a second.
+- **Hardware:** the default deployment is one 8×H200 node.
+- **Training:** about 4,000 hours of human GTA V play.
+- **Availability:** the weights and compiled GPU extensions are separate assets, not in the repo. There's no Minecraft support.
+
+**Answer given:** no, not for this bot or this PC.
+- It can't run on a 6 GB card.
+- It only knows GTA V.
+- It sees pixels, where Mineflayer already gives the exact world state.
+- This bot's reflexes already act 20 times a second in code.
+
+Its split (a fast hands layer plus a slow brain with task memory) is the same design the bot already has (reflexes / quick picks / full decisions). Nothing adopted.
+
 ## Where it stands now
 
 **Next for the user:**
