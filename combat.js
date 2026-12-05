@@ -27,6 +27,7 @@
 const { goals } = require('mineflayer-pathfinder')
 const { Vec3 } = require('vec3')
 const { ActionError, sleep, abortableSleep, throwIfAborted } = require('./util')
+const spear = require('./spear')
 
 // ---------------------------------------------------------------------------
 // Items & effects
@@ -57,7 +58,7 @@ const MOB_TACTICS = {
   phantom: { waitForSwoop: true }, spider: {}, cave_spider: {}, zombie: {}, husk: {}, drowned: {}
 }
 
-const TIER = { netherite: 6, diamond: 5, iron: 4, stone: 3, golden: 2, wooden: 1 }
+const TIER = { netherite: 6, diamond: 5, iron: 4, stone: 3, copper: 3, golden: 2, wooden: 1 }
 const tierOf = (name) => TIER[String(name).split('_')[0]] || 0
 
 function durabilityLeft (item) {
@@ -93,6 +94,7 @@ function readKit (bot) {
     axe: best(/_axe$/),
     mace: find('mace'),
     trident: find('trident'),
+    spear: best(/_spear$/),
     bow: find('bow'),
     crossbow: find('crossbow'),
     arrows: count(/^(arrow|spectral_arrow|tipped_arrow)$/),
@@ -118,7 +120,7 @@ function readKit (bot) {
     // Prefer the strong variant.
     if (!bucket[key] || /^strong_/.test(type)) bucket[key] = i
   }
-  kit.melee = kit.sword || kit.axe || kit.trident || kit.mace || null
+  kit.melee = kit.sword || kit.axe || kit.trident || kit.mace || kit.spear || null
   return kit
 }
 
@@ -149,6 +151,7 @@ function attackCooldown (bot) {
   const n = bot.heldItem?.name || ''
   if (n.endsWith('_sword')) return 625
   if (n === 'trident') return 910
+  if (spear.isSpear(n)) return spear.cooldown(n)
   if (n === 'mace') return 1670
   if (n.endsWith('_axe')) return /^(wooden|stone)_/.test(n) ? 1250 : n.startsWith('iron') ? 1110 : 1000
   if (n.endsWith('_pickaxe')) return 830
@@ -301,7 +304,7 @@ async function fight (ctx, entity, style, maxSeconds) {
   // Mob-specific tactics need experience; anyone runs from a warden.
   const known = entity.type === 'player' ? { player: true } : (MOB_TACTICS[entity.name] || {})
   const tactics = can('mobTactics') ? { ...known, splits: known.splits && can('splitChase') } : { player: known.player, flee: known.flee }
-  const used = { potions: 0, gaps: 0, totems: 0, pearls: 0, arrows: 0, smashes: 0, webs: 0, axeBreaks: 0 }
+  const used = { potions: 0, gaps: 0, totems: 0, pearls: 0, arrows: 0, smashes: 0, webs: 0, axeBreaks: 0, jabs: 0, charges: 0 }
   if (tactics.flee) return { outcome: 'fled', hitsLanded: 0, hitsTaken: 0, healthLost: 0, durationMs: 0, used }
 
   let target = entity
@@ -312,6 +315,8 @@ async function fight (ctx, entity, style, maxSeconds) {
     jumping: false, jumpAt: 0, wtapUntil: 0, backOffUntil: 0, strafeDir: Math.random() < 0.5 ? 'left' : 'right',
     nextStrafeSwitch: 0, shieldUp: false, nextSustainAt: 0, nextGapAt: 0, nextOffensiveAt: 0, nextMaceAt: 0,
     nextBowAt: 0, buffed: false, splitKills: 0,
+    // The spear (spear.js): when it last jabbed and charged, jabs that hit nothing, the last distance (for closing speed).
+    lastJabAt: 0, lastChargeAt: 0, jabMisses: 0, jabHitsAt: 0, stabBroken: false, lastD: null, lastDAt: 0, closing: 0,
     // Reading the fight (fightjudge.js): damage each way, tactical retreats.
     dmgTaken: 0, dmgDealt: 0, lastHp: bot.health, lastTheirHp: null, nextJudgeAt: 0, resetUntil: 0, resetHealed: false, resets: 0, pushedLow: 0, lastCall: null, chasedSince: 0
   }
@@ -350,6 +355,7 @@ async function fight (ctx, entity, style, maxSeconds) {
   let outcome = 'timeout'
 
   const onHurt = (e) => {
+    if (e === target && Date.now() - s.lastJabAt < 450) s.jabHitsAt = Date.now()
     if (e === target && Date.now() - s.lastAttack < 400) s.hitsLanded++
     if (e === bot.entity) s.hitsTaken++
   }
@@ -369,6 +375,7 @@ async function fight (ctx, entity, style, maxSeconds) {
   const swap = async (item) => { lowerShield(); if (await hold(bot, item)) s.lastSwap = Date.now() }
 
   try {
+    if (bot.vehicle) await require('./riding').getOff(bot).catch(() => {}) // this loop fights on foot
     if (style.shield !== false && kit.shield && !offhandShield() && !(kit.offhand?.name === 'totem_of_undying')) {
       await bot.equip(kit.shield, 'off-hand').catch(() => {})
     }
@@ -398,6 +405,7 @@ async function fight (ctx, entity, style, maxSeconds) {
       const d = dist()
       if (d > 32) { outcome = 'escaped'; break }
       const now = Date.now()
+      if (s.lastD !== null && now - s.lastDAt >= 250) { s.closing = 0.5 * s.closing + 0.5 * ((s.lastD - d) / ((now - s.lastDAt) / 1000)); s.lastD = d; s.lastDAt = now } else if (s.lastD === null) { s.lastD = d; s.lastDAt = now }
       // What the fight is showing: damage taken and dealt so far.
       if (bot.health < s.lastHp) s.dmgTaken += s.lastHp - bot.health
       s.lastHp = bot.health
@@ -522,6 +530,55 @@ async function fight (ctx, entity, style, maxSeconds) {
       // --- Cobweb under an approaching player.
       if (kit.cobweb && can('cobweb') && tactics.player && used.webs < 2 && d <= 3.2 && now - s.lastAttack > 300) {
         if (await webTarget(bot, target, kit)) { used.webs++; kit = readKit(bot); continue }
+      }
+
+      // --- Spear: reach. Lower it on the way in, poke from outside their reach, lunge to close the gap (spear.js).
+      const spearOnly = Boolean(kit.spear && kit.melee === kit.spear && can('spearJab') && spear.supported(bot) && !s.stabBroken)
+      if (kit.spear && can('spearJab') && spear.supported(bot) && !s.stabBroken && !tactics.onlyRanged && now >= s.backOffUntil) {
+        const holding = bot.heldItem?.name === kit.spear.name
+        const move = spear.plan({
+          d, only: spearOnly, los: canSee(bot, target), name: kit.spear.name, holding,
+          sinceJabMs: now - s.lastJabAt, sinceSwapMs: now - s.lastSwap, sinceChargeMs: now - s.lastChargeAt,
+          canPoke: can('spearPoke'), canCharge: can('spearCharge'), canLunge: can('spearLunge'),
+          falling: !bot.entity.onGround && bot.entity.velocity.y < -0.5, gliding: Boolean(bot.entity.elytraFlying),
+          lunge: (kit.spear.enchants || []).find((e) => e.name === 'lunge')?.lvl || 0, food: bot.food, closing: s.closing
+        })
+        if (move?.act === 'ready') { await swap(kit.spear) } else if (move?.act === 'back') { s.backOffUntil = now + 300 } else if (move?.act === 'charge') {
+          s.lastChargeAt = now
+          if (await spearCharge(ctx, target, kit, s)) used.charges++
+          continue
+        } else if (move?.act === 'jab' || move?.act === 'lunge') {
+          // A jab that keeps hitting nothing at this range means the server didn't take it: back to plain swings.
+          if (s.lastJabAt && s.jabHitsAt < s.lastJabAt) { if (++s.jabMisses >= 4) { s.stabBroken = true; log?.debug?.('spear jabs are not landing: using plain attacks'); continue } } else s.jabMisses = 0
+          if (bot.pathfinder.goal) bot.pathfinder.setGoal(null)
+          lowerShield()
+          await bot.lookAt(target.position.offset(0, (target.height || 1.8) * 0.6, 0), true)
+          await abortableSleep(55, signal) // the look has to reach the server before the stab does
+          if (Math.random() < prof.missChance) bot.swingArm('right')
+          else spear.jab(bot)
+          s.lastJabAt = s.lastAttack = Date.now()
+          used.jabs++
+          if (style.wtap && can('wtap')) s.wtapUntil = Date.now() + 90
+          continue
+        }
+      }
+      // With only a spear, the fight is about distance: keep them on the end of it.
+      if (spearOnly && now >= s.backOffUntil && !tactics.rush) {
+        if (d > 4.1) {
+          lowerShield(); setStrafe(null); bot.setControlState('back', false)
+          if (!bot.pathfinder.goal) bot.pathfinder.setGoal(new goals.GoalFollow(target, 3), true)
+        } else {
+          if (bot.pathfinder.goal) bot.pathfinder.setGoal(null)
+          await bot.lookAt(eye(), true)
+          bot.setControlState('forward', false); bot.setControlState('sprint', false)
+          bot.setControlState('back', d < 2.9)
+          if (style.strafe && can('strafe')) {
+            if (now > s.nextStrafeSwitch) { s.strafeDir = s.strafeDir === 'left' ? 'right' : 'left'; s.nextStrafeSwitch = now + 400 + Math.random() * 600 }
+            setStrafe(s.strafeDir)
+          } else setStrafe(null)
+        }
+        await abortableSleep(50, signal)
+        continue
       }
 
       // --- Movement.
@@ -758,6 +815,39 @@ async function shoot (ctx, target, kit, s, style, prof = FULL_PROFILE) {
   return true
 }
 
+/**
+ * The spear charge: lower it (hold use), keep the point on them and run them through. The server works the damage
+ * out from how fast the two are closing, so it sprints and jumps on the way in. Returns true if it connected.
+ */
+async function spearCharge (ctx, target, kit, s) {
+  const { bot, signal } = ctx
+  if (bot.pathfinder.goal) bot.pathfinder.setGoal(null)
+  await hold(bot, kit.spear)
+  s.lastSwap = Date.now()
+  const hpBefore = playerHealth(bot, target)
+  const hitsBefore = s.jabHitsAt
+  bot.activateItem()
+  const until = Date.now() + 2800
+  let passedAt = 0
+  try {
+    while (Date.now() < until && target.isValid) {
+      throwIfAborted(signal)
+      const d = bot.entity.position.distanceTo(target.position)
+      await bot.lookAt(target.position.offset(0, (target.height || 1.8) * 0.6, 0), true)
+      s.lastJabAt = Date.now() // a hit during the charge counts as the spear's
+      bot.setControlState('forward', true); bot.setControlState('sprint', true)
+      bot.setControlState('jump', bot.entity.onGround && d > 4)
+      if (d < 1.6) { passedAt ||= Date.now(); if (Date.now() - passedAt > 250) break }
+      await abortableSleep(50, signal)
+    }
+  } finally {
+    bot.deactivateItem()
+    for (const c of ['forward', 'sprint', 'jump']) bot.setControlState(c, false)
+  }
+  const hpAfter = playerHealth(bot, target)
+  return s.jabHitsAt > hitsBefore || (hpBefore !== null && hpAfter !== null && hpAfter < hpBefore) || !target.isValid
+}
+
 /** Put a cobweb where the target stands (slows them to a crawl). */
 async function webTarget (bot, target, kit) {
   const below = bot.blockAt(target.position.offset(0, -1, 0).floored())
@@ -824,7 +914,7 @@ const MOB_THREAT = { zombie: 2, husk: 2, drowned: 2.2, skeleton: 2.4, stray: 2.4
 
 /** Rough fighting power of a kit: best weapon plus armor (about 1 = fists, 7 = full netherite with a mace). */
 function gearPower (weaponName, armorNames = []) {
-  const w = !weaponName ? 1 : /^(mace|trident)$/.test(weaponName) ? 6 : 1 + 1.1 * tierOf(weaponName)
+  const w = !weaponName ? 1 : /^(mace|trident)$/.test(weaponName) ? 6 : spear.isSpear(weaponName) ? 1 + 0.6 * tierOf(weaponName) : 1 + 1.1 * tierOf(weaponName)
   const a = armorNames.reduce((sum, n) => sum + (ARMOR_VALUE[String(n || '').split('_')[0]] || 0), 0)
   return w + a / 2
 }
@@ -872,6 +962,7 @@ function describeKit (bot) {
   if (k.sword) parts.push(k.sword.name)
   if (k.axe) parts.push(k.axe.name)
   if (k.mace) parts.push(`mace${k.windCharge ? ` + ${k.windCharge.count} wind charges` : ''}`)
+  if (k.spear) parts.push(k.spear.name)
   if (k.bow || k.crossbow) parts.push(`${(k.bow || k.crossbow).name} (${k.arrows} arrows)`)
   if (k.shield) parts.push('shield')
   if (k.totem) parts.push('totem')
@@ -883,6 +974,6 @@ function describeKit (bot) {
 }
 
 module.exports = {
-  fight, readKit, describeKit, armorCut, availableStyles, gearPower, ownPower, opponentPower, boldness, attackCooldown, potionType, hasEffect, isBlocking, solveAim,
+  fight, shoot, canSee, readKit, describeKit, armorCut, availableStyles, gearPower, ownPower, opponentPower, boldness, attackCooldown, potionType, hasEffect, isBlocking, solveAim,
   throwItem, consume, douse, pearlEscape, hold, isOnFire, PROJECTILES, UNDEAD, MOB_TACTICS, ActionError
 }

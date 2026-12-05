@@ -31,8 +31,21 @@ function planFor (text, req = {}, ctx = {}) {
   const has = (name) => !ctx.tools || ctx.tools.has(name)
   const pick = (...plans) => plans.find((p) => p && has(p.name) && (!p.first || has(p.first.name))) || null
 
-  // Coordinates: "go to 120 64 -30", "come to -5 70 200".
+  // Travelling by boat or on horseback: "sail to the village", "take the boat home", "ride over to me" (riding.js).
   const xyz = t.match(/(-?\d{1,7})[ ,]+(-?\d{1,3})[ ,]+(-?\d{1,7})/)
+  const by = /\b(boat|sail|row|raft)\b/.test(t) ? 'boat' : /\b(horse|horseback|donkey|mule|camel)\b/.test(t) ? 'horse' : ''
+  if ((by || /\bride\b/.test(t)) && /\b(ride|sail|row|take|go|come|travel|head|cross)\b/.test(t) && !/\b(tame|get (in|on|off|out)|hop (in|on|off|out)|dismount)\b/.test(t)) {
+    const extra = by ? { by } : {}
+    const two = t.match(/ (-?\d{1,7})[ ,]+(-?\d{1,7}) $/)
+    const dest = t.match(/\b(?:to|toward|towards|across to)\b (?:the |your |my |a |an )?([a-z][a-z0-9 \-]*?)(?: by (?:boat|horse))? $/)
+    if (xyz) return pick(plan('rideTo', { x: +xyz[1], z: +xyz[3], ...extra }))
+    if (two) return pick(plan('rideTo', { x: +two[1], z: +two[2], ...extra }))
+    if (/\b(to|toward|towards) (me|us|here)\b|\bcome\b/.test(t) && ctx.speaker) return pick(plan('rideTo', { playerName: ctx.speaker, ...extra }))
+    if (/\bhome\b/.test(t)) return pick(plan('rideTo', { place: 'home', ...extra }))
+    if (dest && !/^(boat|horse|it)$/.test(dest[1].trim())) return pick(plan('rideTo', { place: dest[1].trim(), ...extra }))
+  }
+
+  // Coordinates: "go to 120 64 -30", "come to -5 70 200".
   if (xyz && /\b(go|come|walk|head|meet|travel|get)\b/.test(t)) return pick(plan('moveToBlock', { x: +xyz[1], y: +xyz[2], z: +xyz[3], range: 2 }))
   if (/\b(go|head|come|run|get) (back )?home\b|\bback to (your |the )?(base|home)\b/.test(t) && ctx.home) return pick(plan('moveToBlock', { ...ctx.home, range: 3 }))
 
@@ -56,8 +69,14 @@ function planFor (text, req = {}, ctx = {}) {
   if (animal && /\b(breed|farm|more|baby|babies|feed)\b/.test(t)) return pick(plan('breedAnimals', { animal: animal[1].replace(/s$/, '').replace(/^sheep$/, 'sheep') }))
 
   // Mining trips (stripMine knows the right depth per ore).
-  const ore = t.match(/\b(diamonds?|iron|gold|redstone|lapis|copper|coal|emeralds?)\b/)
-  if (ore && /\b(mine|mining|dig|strip|branch|tunnel|find|look for|search)\b/.test(t)) return pick(plan('stripMine', { ore: ore[1].replace(/s$/, ''), minutes: 4 }, { runs: 2 }))
+  const ore = t.match(/\b(diamonds?|iron|gold|redstone|lapis|copper|coal|emeralds?|ancient debris|debris|netherite|quartz)\b/)
+  if (ore && (/\b(mine|mining|dig|strip|branch|tunnel|find|look for|search)\b/.test(t) || (/debris|netherite/.test(ore[1]) && /\bget\b/.test(t)))) return pick(plan('stripMine', { ore: /debris|netherite/.test(ore[1]) ? 'debris' : ore[1].replace(/s$/, ''), minutes: 4 }, { runs: 2 }))
+
+  // The End: the stronghold, its portal, the dragon (ender.js). Before "find ..." and the nether portal rules.
+  if (/\b(kill|fight|beat|slay|defeat|take on|do)\b.*\bdragon\b/.test(t)) return pick(plan('fightDragon', {}, { runs: 10 }))
+  if (/\b(open|activate|light|fill|finish|complete)\b.*\bend portal\b|\bput\b.*\beyes?\b.*\b(frame|portal)/.test(t)) return pick(plan('activateEndPortal', {}))
+  if (/\b(go|come|head|jump|get|step) (in|into|through|to)\b.*\b(end portal|the end)\b|\b(leave|get out of) the end\b|\benter the end\b/.test(t)) return pick(plan('enterEndPortal', {}))
+  if (/\b(stronghold|end portal)\b/.test(t) && /\b(find|look for|search|locate|go|lead|take|follow|throw)\b/.test(t)) return pick(plan('findStronghold', {}, { runs: 12 }))
 
   // Looking for something: explore (the seek routine keeps at it once a decision names the target).
   if (/\b(find|look for|search for|locate|scout|explore)\b/.test(t)) return pick(plan('explore', { distance: 64, ...(DIRS.find((d) => t.includes(` ${d} `)) ? { direction: DIRS.find((d) => t.includes(` ${d} `)) } : {}) }, { runs: 4 }))

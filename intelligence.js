@@ -57,7 +57,9 @@ const MINDSETS = {
 const UNLOCKS = {
   sprint: 1, crit: 1, bow: 1, gaps: 1, strafe: 2, parkour: 0, shieldBlock: 2, crossbow: 2, drinkPotions: 2, mobTactics: 2,
   wtap: 3, axeVsShield: 3, totemSwap: 3, splitChase: 3, combo: 4, throwPotions: 4, undeadAware: 4, preBuffs: 4,
-  pearlEscape: 4, cobweb: 5, waterClutch: 5, maceBasic: 5, soundTracking: 5, maceGood: 6, seeThroughWalls: 7
+  pearlEscape: 4, cobweb: 5, waterClutch: 5, maceBasic: 5, soundTracking: 5, maceGood: 6, seeThroughWalls: 7,
+  // The spear: anyone can jab; holding it ready and poking from outside a sword's reach, and the charge, take practice.
+  spearJab: 2, spearPoke: 4, spearCharge: 4, spearLunge: 5
 }
 
 const BASE_ONLY = new Set(['maceBasic', 'maceGood', 'seeThroughWalls'])

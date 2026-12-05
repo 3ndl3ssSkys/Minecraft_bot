@@ -25,10 +25,13 @@ const ORES = /(_ore|ancient_debris)$/
 
 /** Where each ore is most common: 1.18+ worlds (deepslate exists) vs older ones. */
 const DEPTHS = {
-  modern: { diamond: -54, redstone: -54, lapis: 0, gold: -16, iron: 16, copper: 48, coal: 96, emerald: 100 },
-  legacy: { diamond: 11, redstone: 11, lapis: 14, gold: 12, iron: 40, copper: 40, coal: 50, emerald: 20 }
+  modern: { diamond: -54, redstone: -54, lapis: 0, gold: -16, iron: 16, copper: 48, coal: 96, emerald: 100, debris: 15, quartz: 40 },
+  legacy: { diamond: 11, redstone: 11, lapis: 14, gold: 12, iron: 40, copper: 40, coal: 50, emerald: 20, debris: 15, quartz: 40 }
 }
-const NEEDS = { diamond: 'iron', redstone: 'iron', gold: 'iron', emerald: 'iron', lapis: 'stone', iron: 'stone', copper: 'stone', coal: 'wooden' }
+const NEEDS = { diamond: 'iron', redstone: 'iron', gold: 'iron', emerald: 'iron', lapis: 'stone', iron: 'stone', copper: 'stone', coal: 'wooden', debris: 'diamond', quartz: 'wooden' }
+/** Ores of the Nether (the rest are Overworld ores). Ancient debris: most around y 15, never touching air, blast-proof. */
+const NETHER_ORES = new Set(['debris', 'quartz'])
+const ORE_ALIAS = { ancient_debris: 'debris', netherite: 'debris', netherite_scrap: 'debris', nether_quartz: 'quartz' }
 const TIERS = ['wooden', 'stone', 'iron', 'golden', 'diamond', 'netherite']
 
 function install (ACTIONS, h, SHORT = {}) {
@@ -281,15 +284,20 @@ function install (ACTIONS, h, SHORT = {}) {
   ACTIONS.stripMine = {
     description: 'Mine for an ore the way good players do: staircase down to the best depth for it (this world version), then a 2-high tunnel, ' +
       'checking for lava, mining ores it uncovers and placing torches. Call again to keep going in the same direction.',
-    params: { ore: 'diamond|iron|gold|redstone|lapis|copper|coal|emerald (default diamond)', minutes: 'number, optional (default 3)' },
+    params: { ore: 'diamond|iron|gold|redstone|lapis|copper|coal|emerald, or in the Nether: debris (ancient debris, y 15, diamond pickaxe)|quartz|gold (default diamond)', minutes: 'number, optional (default 3)' },
     async run (ctx, args) {
       const { bot } = ctx
-      const ore = (args.ore ? argString(args, 'ore') : 'diamond').toLowerCase().replace(/_ore$|^deepslate_/, '')
+      const named = (args.ore ? argString(args, 'ore') : 'diamond').toLowerCase().trim().replace(/\s+/g, '_').replace(/_ore$|^deepslate_/, '')
+      const ore = ORE_ALIAS[named] || named
       if (!NEEDS[ore]) throw new ActionError('INVALID_ARGS', `Unknown ore "${ore}". Use one of: ${Object.keys(NEEDS).join(', ')}.`)
+      const inNether = /nether/.test(String(bot.game?.dimension || ''))
+      if (NETHER_ORES.has(ore) !== inNether && (NETHER_ORES.has(ore) || ore !== 'gold')) {
+        throw new ActionError('WRONG_PLACE', NETHER_ORES.has(ore) ? `${ore === 'debris' ? 'Ancient debris' : 'Quartz'} is only in the Nether (enterPortal).` : `There is no ${ore} ore in the Nether (only quartz, nether gold and ancient debris).`)
+      }
       const need = TIERS.indexOf(NEEDS[ore])
       if (pickTier(bot) < need) throw new ActionError('NO_SUITABLE_TOOL', `${ore} needs at least a ${NEEDS[ore]} pickaxe (obtainItem ${NEEDS[ore]}_pickaxe).`)
       const modern = Boolean(bot.registry.blocksByName.deepslate)
-      const targetY = DEPTHS[modern ? 'modern' : 'legacy'][ore]
+      const targetY = inNether && ore === 'gold' ? 40 : DEPTHS[modern ? 'modern' : 'legacy'][ore]
       const budget = argNumber(args, 'minutes', { min: 0.5, max: 10, def: 3 }) * 60000
       const end = Date.now() + budget
       // Keep the heading between calls.
@@ -399,4 +407,4 @@ function install (ACTIONS, h, SHORT = {}) {
   })
 }
 
-module.exports = { install, DEPTHS, NEEDS }
+module.exports = { install, DEPTHS, NEEDS, NETHER_ORES, ORE_ALIAS }

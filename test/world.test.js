@@ -110,6 +110,7 @@ const helpers = (items, extra = {}) => ({
   const tbot = { registry, entity: { position: new Vec3(0, 64, 0) }, entities: { 9: wolf }, inventory: { items: () => titems }, async equip () {}, async lookAt () {}, async activateEntity () { if (++feeds >= 3) tamed = true }, vehicle: null, mount (e) { tbot.vehicle = e }, dismount () { tbot.vehicle = null } }
   const TA = {}
   animals.install(TA, helpers(titems), {})
+  require(path.join(__dirname, '..', 'riding.js')).install(TA, helpers(titems), {}) // dismount (and rideTo) live there now
   const tctx = { bot: tbot, etiquette: { protectedMob: () => (tamed ? 'a pet' : null) }, memory: { addEvent () {} } }
   assert.ok(/Tamed the wolf with 3 bone/.test(await TA.tameAnimal.run(tctx, { animal: 'dog' })))
   await assert.rejects(TA.tameAnimal.run(tctx, { animal: 'wolf' }), /already belongs to someone/)
@@ -166,7 +167,9 @@ const helpers = (items, extra = {}) => ({
   const inNether = { ...base, dim: 'nether', inv: kit, equipped: dia, portalKnown: true, beenToNether: true }
   assert.ok(ids(inNether).includes('fortress'))
   assert.equal(options({ ...inNether, health: 6 })[0].id, 'leave', 'hurt: out first')
-  assert.ok(ids({ ...inNether, inv: { ...kit, blaze_rod: 7 } }).includes('back'))
+  assert.ok(ids({ ...inNether, tier: 4, inv: { ...kit, blaze_rod: 7 } }).includes('back'))
+  assert.ok(ids({ ...inNether, inv: { ...kit, blaze_rod: 7 } }).includes('debris'), 'knows about netherite: stays for ancient debris')
+  assert.ok(ids({ ...inNether, inv: { ...kit, blaze_rod: 7, ancient_debris: 4 } }).includes('back'))
   console.log('nether strategy ok')
   console.log('world tests passed')
 })().catch((err) => { console.error(err); process.exit(1) })

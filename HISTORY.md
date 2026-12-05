@@ -1126,14 +1126,50 @@ Its split (a fast hands layer plus a slow brain with task memory) is the same de
 
 **Not verified:** a real fight with the judgment in the loop (flying-squid has no PvP damage); how well the real model bluffs.
 
+## 45. Boats and horses, the End, spears, the Nether in full, and never standing still to think
+
+**Asked,** in three messages:
+1. "do the things you didn't build yet. Also its vanilla, not paper." The three things listed as not built after §43-44: steering boats and horses, the End, spears in the fight loop.
+2. "does it know about being able to climb doors, or the many ways of how to survive underwater without a potion of water breathing?"
+3. "it should know all structures in the nether, what exists there, how to find/mine each the best, and what to be aware of or know. It should know all niche mechanics. Make sure none of its thinking slows down its movement or actions, it can take small think breaks, but it should do something in that time and not nothing."
+
+**The correction:** the user's test server is Mojang's vanilla 26.1 server, not Paper. START-HERE step 4 now uses the official `server.jar` (Paper as an alternative), CLAUDE.md says vanilla wherever it describes that server, and nothing may assume plugins there.
+
+**Built:**
+- **`riding.js` (steering):** the game moves a vehicle on the rider's side, and Mineflayer only sits. This simulates the boat (friction 0.9, +0.04 a tick, 8 blocks/s) and the horse (its speed attribute, 1.4 wide, steps up a block) tick by tick, plans a route over water or land, and sends what a client sends. `rideTo` takes a boat it's in, one beside it, or one it carries (placed, then picked up); or its own saddled horse, donkey, mule or camel. Walking far while mounted rides; anything close gets off first. It notices a passenger seat or a missing saddle by the server's corrections. Also a `dismount` that works: Mineflayer's sends the jump key on 1.21.3+.
+- **`ender.js` (the End):** `findStronghold` (throw an eye, read its flight, walk, throw again; two throws cross at the stronghold; dig down where the eye dives), `activateEndPortal`, `enterEndPortal`, `fightDragon` (crystals, the caged ones, arrows, the perch), home through the fountain, and an answer to the credits (Mineflayer's is wrong on 26.1). Strategy rows for the road at knowledge tier 5: pearls, eyes, stronghold, portal, kit, the End.
+- **`spear.js`:** jab from 2 to 4.5 blocks, charge with a run-up or from a fall, Lunge; with a sword too, the spear covers only the distance the sword can't. By level through `intelligence.js` unlocks.
+- **The Nether:** one gold piece worn there (`habits.armorStep`), golden boots before the first trip, `stripMine` for ancient debris at y 15 (and quartz, Nether gold), a refusal for ores of the other dimension, more things remembered on the map, and Overworld gear rows left out while it's away.
+- **Drowning:** besides swimming up and the potion: a bubble column nearby, a door placed for air (now from the middle levels), an empty bucket at its face (higher levels).
+- **Knowledge:** 164 notes (was 111). Every Nether structure (fortress, the four bastions, ruined portals, fossils), the biomes, ores and the best way to each, mobs, piglin rules and bartering, lava, water, beds, portal pairing, striders, happy ghasts; air under water; hunger, Fortune, powder snow, scaffolding, ender chests, villagers, End cities, boats, horses.
+- **Acting while thinking (`Brain.startMeanwhile`):** the moment a model call starts, the body starts the top option that is safe to start and drop, as its first real step, and chains up to 8 steps. The answer adopts that work, lets it finish, or aborts it. When the block it needs isn't around it explores once; a failed step isn't repeated through another option.
+
+**Answers given:**
+- **Door climbing:** it didn't know. It's an old bug (closing a door on yourself pushes you up; Mojang's tracker lists it for 1.7 to 1.9), and nothing found says it still works on 26.1. The note tells the bot to try it somewhere safe, not to rely on it.
+- **Air under water:** it knew the door pocket (Masters only) and the potion. Now it knows and uses bubble columns, doors and buckets, and knows about Respiration, turtle shells, conduits and that signs, ladders and the like hold air too.
+
+**Research:** minecraft.wiki still can't be opened from the cloud session; facts came from web searches.
+- **Confirmed by more than one source:** ancient debris peaks at y 15 (main batch 8 to 24), is never exposed to air, and beds or TNT are the fast way; the four bastion types; piglins and gold armor, chests and gold blocks angering them, hoppers not; dried ghasts from fossils in soul sand valleys, bartering or crafting; spears in 1.21.11 with jab, charge and Lunge.
+- **Not confirmed:** how the jab is sent (written from memory of the 1.21.11 protocol, with a fallback); spear damage numbers by tier; door climbing on current versions; whether the nautilus gives air to its rider (the note says so with a caution).
+
+**Tested:**
+- `test/steering.test.js`: boat and horse motion against the game's numbers, routes round islands and walls, the packets, each way a ride can fail, getting off. It caught a real bug: the horse's route was planned narrower than the horse, so it jammed beside a wall.
+- `test/endgame.test.js`: eye headings and triangulation, what's missing for the portal and the fight, the credits answer, spear choices, the Nether and End menu at each knowledge tier, gold armor, Nether ores, request phrases, knowledge coverage.
+- `test/meanwhile.test.js`: starts within 40 ms of a model call, chains, adopts / keeps / aborts, a failing step, the explore fallback, not in danger, not over commands.
+- Live on flying-squid 1.16.5 with a mock model that takes 5 s: no errors; in the second it joined it went for a log and then explored while the first answer was still on its way.
+
+**Not verified:** anything here on a real server. flying-squid has no End, no boats that move, no spears, no drowning. The first vanilla sessions should try a boat trip, a spear jab and the air tricks, and the log will show which need fixing.
+
+**Left out on purpose:** minecarts, pigs and striders, jumping a horse over gaps, ice-road boating, flying a happy ghast; the End after the dragon (gateway, cities, elytra); searching stronghold corridors like a person (it goes straight to the portal room once inside).
+
 ## Where it stands now
 
 **Next for the user:**
 1. `git pull`.
 2. Restart Ollama so the `setx` settings apply.
 3. `npm run doctor`, to see the new real timings with the compact prompt.
-4. Set up the local Paper test server (START-HERE step 4: Java 21, Paper 1.21.4, EULA, `online-mode=false` on that fresh world only).
-5. `npm start`, then join and talk to it.
+4. The local test server is the vanilla 26.1 one (START-HERE step 4: Java 25, Mojang's `server.jar`, EULA, `online-mode=false` on that fresh world only).
+5. `npm start`, then join and talk to it. Things from §45 worth trying first: put it in a boat and ask it to sail somewhere; give it a spear and spar; ask it to stay under water.
 6. Measure the models you have, with Andy-4-micro for comparison: `ollama pull sweaterdog/andy-4:micro-q8_0`, then `npm run compare-models -- qwen3:4b-instruct qwen3:1.7b sweaterdog/andy-4:micro-q8_0`.
 7. For good training data: `npm run record -- --server localhost:25565 --level advanced`, join `localhost:25566`, play, say `goal: ...` in chat (TRAINING.md). Then `npm run analyze-motion`.
 

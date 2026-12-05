@@ -95,15 +95,19 @@ Typing to the model with `ollama run` is only a test. You don't need to chat wit
 
 The bot joins as an **offline account**, so it doesn't need a Minecraft account of its own. Normal servers (and singleplayer "Open to LAN") check accounts with Microsoft, so they refuse it. For a first test, run a small server of your own on this PC, which takes about 5 minutes:
 
-1. **Install Java 21:** https://adoptium.net → *Temurin 21 (LTS)* → Windows installer, default options.
+1. **Install Java:** https://adoptium.net → *Temurin 25 (LTS)* → Windows installer, default options. (Minecraft 26.1 needs Java 25; for a 1.21 server Java 21 is enough.)
 2. **Make a folder,** e.g. `C:\mcserver`.
-3. **Download Paper** from https://papermc.io/downloads/paper. Pick **1.21.4** (any version up to 26.1 works with the bot). Put the `.jar` in that folder and rename it to `paper.jar`.
+3. **Download the official Minecraft server** (the plain "vanilla" one from Mojang):
+   - The bot plays on versions **up to 26.1**. The download page at https://www.minecraft.net/download/server always has the newest version, which may be newer than that.
+   - To get 26.1 exactly: open the Minecraft Launcher → *Installations* → *New installation* → pick version **26.1** → click **Server** next to the version. That downloads `server.jar`.
+   - Put `server.jar` in your folder.
+   - (Paper from https://papermc.io/downloads/paper works too, if you'd rather. The bot treats both the same.)
 4. **Start it once.** In a new Command Prompt:
    ```bat
    cd C:\mcserver
    ```
    ```bat
-   java -Xmx4G -jar paper.jar nogui
+   java -Xmx4G -jar server.jar nogui
    ```
    It stops quickly and asks you to accept the EULA.
 5. **Accept the EULA:** open `C:\mcserver\eula.txt` in Notepad, change `eula=false` to `eula=true`, and save.

@@ -354,6 +354,12 @@ function durabilityLeft (item) {
 async function gotoGoal (ctx, goal, { timeoutMs = 30000, stuckMs = 8000, label = 'destination', dynamic = false } = {}) {
   const { bot, signal } = ctx
   throwIfAborted(signal)
+  // Sitting on something: far from a fixed place and steering, it rides there; otherwise it gets off to walk.
+  if (bot.vehicle) {
+    await require('./riding').beforeWalking(ctx, goal)
+    throwIfAborted(signal)
+    if (goal.isEnd(bot.entity.position.floored())) return 0
+  }
 
   let timer, stuckTimer, onAbort, offPause
   let lastPos = bot.entity.position.clone()
@@ -2317,6 +2323,10 @@ require('./farming').install(ACTIONS, { argNumber, argString, ActionError, sleep
 require('./stations').install(ACTIONS, { argString, ActionError, sleep, gotoGoal, goals, throwIfAborted }, SHORT)
 require('./animals').install(ACTIONS, { argString, ActionError, sleep, gotoGoal, goals, findInventoryItem, throwIfAborted }, SHORT)
 require('./guide').install(ACTIONS, { argString, ActionError, sleep, gotoGoal, goals, throwIfAborted }, SHORT)
+// Steering boats and horses (rideTo, a dismount that works on 1.21.3+): see riding.js. After animals.js, whose mountUp stays.
+require('./riding').install(ACTIONS, { argString, ActionError, sleep, gotoGoal, goals, findInventoryItem, throwIfAborted, collectNearbyDrops }, SHORT)
+// The End: the stronghold, the portal, the dragon. See ender.js.
+require('./ender').install(ACTIONS, { ActionError, sleep, gotoGoal, goals, findInventoryItem, throwIfAborted, collectNearbyDrops, digWithAbort }, SHORT)
 // The Nether: building a portal and going through (nether.js).
 require('./nether').install(ACTIONS, { ActionError, sleep, gotoGoal, goals, placeAt, findInventoryItem, throwIfAborted }, SHORT)
 // Villager trading and enchanting: see trading.js.

@@ -1043,9 +1043,6 @@ class Perception {
         saturation: Number.isFinite(bot.foodSaturation) ? Math.round(bot.foodSaturation) : null,
         oxygen: bot.oxygenLevel,
         xpLevel: bot.experience?.level ?? 0,
-      portalKnown: Boolean(safe(() => this.places.nearestPortal(bot.entity.position, String(bot.game?.dimension)))),
-      beenToNether: Boolean(safe(() => this.places.beenTo('nether'))),
-      enchantTableKnown: Boolean(safe(() => { const id = bot.registry.blocksByName.enchanting_table?.id; return id !== undefined && bot.findBlock({ matching: id, maxDistance: 32 }) })),
         dimension: bot.game?.dimension,
         gameMode: bot.game?.gameMode,
         onGround: e.onGround,
@@ -3282,12 +3279,16 @@ const REMEMBERED_BY_SOCIAL = new Set(['attackedByPlayer', 'gift', 'promiseKept',
 // ===========================================================================
 
 /** Which skill domain each action trains. */
+/** Actions that are safe to start while a decision is pending and to drop again when it arrives (Brain.meanwhileWork). */
+const MEANWHILE_OK = new Set(['mineBlock', 'collectDrops', 'explore', 'moveToBlock', 'craftItem', 'eatFood', 'placeTorch', 'harvestCrops', 'stripMine', 'equipItem', 'inspectContainer', 'readSigns', 'organizeHotbar'])
+
 const ACTION_DOMAINS = {
   attackTarget: 'combat', retreat: 'combat', mineBlock: 'survival', craftItem: 'survival', smeltItem: 'survival', eatFood: 'survival',
   fish: 'survival', sleepInBed: 'survival', parkour: 'parkour', explore: 'survival', moveToBlock: 'survival', planBuilding: 'building',
   build: 'building', placeBlock: 'building', knowledge: 'knowledge', readSigns: 'senses', inspectContainer: 'senses', useItem: 'survival',
   plantCrops: 'survival', harvestCrops: 'survival', breedAnimals: 'survival', tradeWithVillager: 'knowledge', enchantItem: 'knowledge',
-  buildNetherPortal: 'building', enterPortal: 'survival', brewPotion: 'knowledge', useAnvil: 'knowledge', tameAnimal: 'survival', guidePlayer: 'survival'
+  buildNetherPortal: 'building', enterPortal: 'survival', brewPotion: 'knowledge', useAnvil: 'knowledge', tameAnimal: 'survival', guidePlayer: 'survival',
+  rideTo: 'survival', findStronghold: 'knowledge', activateEndPortal: 'knowledge', enterEndPortal: 'survival', fightDragon: 'combat'
 }
 
 const MOVEMENT_ACTIONS = new Set(['moveToBlock', 'moveToPlayer', 'explore', 'mineBlock', 'collectDrops', 'followPlayer', 'retreat'])
@@ -3553,28 +3554,27 @@ ${said ? `${name} just said: ${said}
         let decision = this.forced.shift() || this.reflex() || this.gameStep() || this.resumeStep() || this.habitStep() || agent.tasks.nextForcedAction() || this.obtainStep() || this.seekStep() || this.nextPlanned() || this.autopilotStep()
         if (!decision) decision = await this.usePrethought()
         if (!decision) {
-          // Throttle: never ask the LLM more often than minLlmIntervalMs.
-          const wait = this.lastLlmAt + config.loop.minLlmIntervalMs - Date.now()
-          if (wait > 0) await this.idle(wait)
-          if (!this.running || this.paused || agent.dead) continue
-          if (this.forced.length) continue // a command arrived while we waited
           // How long may this take? Danger: no model at all, or a split-second pick from the options on the small
           // model. Calm: a full decision, with a deadline after which the best option goes ahead (loop.thinking).
           const budget = this.thinkingBudget()
+          // The model is never asked more often than minLlmIntervalMs, but the body doesn't wait for that: it gets
+          // on with the best thing to do (startMeanwhile) and the question goes out when it may.
+          const wait = Math.max(0, this.lastLlmAt + config.loop.minLlmIntervalMs - Date.now())
           if (budget.mode === 'instant') decision = this.optionDecision(budget.options[0], `no time to think: ${budget.why}`)
-          else if (budget.mode === 'quick') decision = await this.quickChoice(budget)
+          else if (budget.mode === 'quick') decision = await this.quickChoice(budget, wait)
+          if (!decision && this.forced.length) continue // a command arrived meanwhile
           if (!decision) { // full (or a quick pick where none of the options fit)
-            this.lastLlmAt = Date.now()
             if (budget.why) log.debug(`thinking it through: ${budget.why}`)
             const t0 = Date.now()
             this.lastFull = { at: t0, chat: agent.memory.chat.length, goal: agent.memory.goal, task: Boolean(agent.tasks.active()) }
-            decision = await this.thinkWhileBusy(budget)
+            decision = await this.thinkWhileBusy(budget, budget.mode === 'quick' ? 0 : wait)
             if (decision?.source === 'llm') { // how long this model takes on this PC, to choose how often to think in full
               const ms = Date.now() - t0
               this.fullMsAvg = this.fullMsAvg === undefined ? ms : this.fullMsAvg * 0.7 + ms * 0.3
               this.lastFull.goal = agent.memory.goal
             }
           }
+          if (!decision || !this.running || this.paused || agent.dead) continue
         }
 
         while (agent.reflexes?.busy && this.running) await this.idle(100) // a save in progress finishes first
@@ -3604,7 +3604,9 @@ ${said ? `${name} just said: ${said}
         // Good decisions the code makes itself (the early-game routine, obtainItem's steps, a finished search) are
         // examples for fine-tuning too: recorded with the prompt the model would have had (TRAINING.md).
         const codeExample = config.logging.trainingData && ['auto', 'obtain', 'seek', 'quick'].includes(decision.source) ? safe(() => this.decisionMessages({})) : null
-        const running = agent.executor.execute(name, args)
+        // Already done while it was thinking (settleMeanwhile): the result is in, nothing to run twice.
+        const already = decision.done && decision.doneFor === `${name}:${JSON.stringify(args)}` ? decision.done : null
+        const running = already ? Promise.resolve(already) : agent.executor.execute(name, args)
         this.prethink(decision)
         const result = await running
         stopWatching?.()
@@ -3668,7 +3670,12 @@ ${said ? `${name} just said: ${said}
     const fresh = Date.now() - p.at < 30000 && agent.memory.chat.length === p.chat && agent.bot.health >= p.hp - 1 && agent.memory.goal === p.goal
     if (!fresh) return null
     const interrupted = new Promise((resolve) => { this.interruptFn = resolve }) // a hit still gets an instant reflex
-    try { return await Promise.race([p.promise, interrupted]) } catch { return null } finally { this.interruptFn = null }
+    // Nearly always the answer is already there. When it isn't, it gets on with something instead of standing.
+    const ready = await Promise.race([p.promise.then(() => true, () => true), new Promise((resolve) => setTimeout(() => resolve(false), 60))])
+    const work = ready ? null : this.startMeanwhile(safe(() => agent.strategyOptions()) || [])
+    let decision = null
+    try { decision = await Promise.race([p.promise, interrupted]) } catch { decision = null } finally { this.interruptFn = null }
+    return this.settleMeanwhile(work, decision)
   }
 
   /** One housekeeping chore, if one is due and it's calm (see habits.js). Each has its own cooldown. */
@@ -3686,7 +3693,7 @@ ${said ? `${name} just said: ${said}
     const canCraft = (name) => { const it = bot.registry.itemsByName[name]; return Boolean(it && agent.recipes.knows(name) && safe(() => bot.recipesFor(it.id, null, 1, bot.findBlock({ matching: table.id, maxDistance: 32 }) || true).length)) }
     const level = (d) => intelligence.level(d)
     const candidates = [
-      ['armor', 20000, () => tools.includes('equipItem') && habits.armorStep(items, equipped)],
+      ['armor', 20000, () => tools.includes('equipItem') && habits.armorStep(items, equipped, { piglins: /nether/.test(String(bot.game?.dimension || '')) })],
       ['shield', 30000, () => tools.includes('equipItem') && habits.shieldStep(items, equipped, level('combat'))],
       ['tool', 180000, () => tools.includes('craftItem') && habits.toolStep(items, canCraft, level('survival'))],
       ['junk', 60000, () => tools.includes('dropItems') && habits.junkStep(items, bot.inventory.emptySlotCount())],
@@ -4310,11 +4317,14 @@ ${said ? `${name} just said: ${said}
    * thing that happened, the numbered options) to the small model, answered with one number. Never longer than the
    * budget: the best option goes ahead if the model is late or unsure.
    */
-  async quickChoice (budget) {
+  async quickChoice (budget, delayMs = 0) {
     const agent = this.agent
     const { bot, memory, log } = agent
     const opts = budget.options
     const started = Date.now()
+    // The top option is what it does if the model is late or unsure, so it starts on it now and only changes course
+    // if the pick is different.
+    const work = this.startMeanwhile(opts, { fallback: false })
     const th = safe(() => agent.threat())
     const ev = memory.events.at(-1)
     const last = ev && Date.now() - ev.at < 15000 ? ev.text : ''
@@ -4337,40 +4347,55 @@ ${said ? `${name} just said: ${said}
     const ctrl = new AbortController()
     const timer = setTimeout(() => ctrl.abort(), budget.ms)
     const interrupted = new Promise((resolve) => { this.interruptFn = resolve })
+    let decision = null
+    let thinkItOver = false
     try {
+      if (delayMs > 0) await Promise.race([new Promise((resolve) => setTimeout(resolve, Math.min(delayMs, budget.ms))), interrupted])
+      this.lastLlmAt = Date.now()
       const asked = agent.llm.chat([{ role: 'system', content: system }, { role: 'user', content: user }], {
         schema: { type: 'object', properties: { choose: { type: 'integer', minimum: 1, maximum: escape || opts.length } }, required: ['choose'] },
         priority: PRIORITY.reaction, fast: true, maxTokens: 12, temperature: 0.2, label: 'quick-choice', signal: ctrl.signal
       }).then((out) => ({ out }))
       asked.catch(() => {})
       const got = await Promise.race([asked, interrupted])
-      if (got?.action) return got // a reflex took over
-      const n = Number(got?.out?.choose)
-      if (escape && n === escape) { log.debug(`quick choice in ${Date.now() - started} ms: none fits, thinking it over`); return null }
-      const opt = Number.isInteger(n) && opts[n - 1] ? opts[n - 1] : opts[0]
-      log.debug(`quick choice in ${Date.now() - started} ms: ${opt.id}`)
-      return this.optionDecision(opt, opt.why)
+      if (got?.action) decision = got // a reflex took over
+      else {
+        const n = Number(got?.out?.choose)
+        if (escape && n === escape) { log.debug(`quick choice in ${Date.now() - started} ms: none fits, thinking it over`); thinkItOver = true } else {
+          const opt = Number.isInteger(n) && opts[n - 1] ? opts[n - 1] : opts[0]
+          log.debug(`quick choice in ${Date.now() - started} ms: ${opt.id}`)
+          decision = this.optionDecision(opt, opt.why)
+        }
+      }
     } catch {
       log.debug(`quick choice took over ${budget.ms} ms: going with ${opts[0].id}`)
-      return this.optionDecision(opts[0], `${opts[0].why} (no time to weigh it up)`)
+      decision = this.optionDecision(opts[0], `${opts[0].why} (no time to weigh it up)`)
     } finally {
       clearTimeout(timer)
       this.interruptFn = null
     }
+    if (thinkItOver) { await this.settleMeanwhile(work, null); return null }
+    return this.settleMeanwhile(work, decision)
   }
 
-  async thinkWhileBusy (budget = {}) {
+  async thinkWhileBusy (budget = {}, delayMs = 0) {
     const agent = this.agent
-    const busy = agent.config.busyWork.enabled ? this.pickBusyWork() : null
-    const work = busy ? agent.executor.execute(busy.name, busy.args) : null
-    this.lastBusyName = busy ? busy.name : null
+    const work = this.startMeanwhile(budget.options || [])
     const startedAt = { at: Date.now(), chat: agent.memory.chat.length, hp: agent.bot.health, goal: agent.memory.goal }
-    const deciding = this.decide()
-    deciding.catch(() => {}) // if a reflex wins the race, nobody waits for this any more
     const interrupted = new Promise((resolve) => { this.interruptFn = resolve })
+    const deciding = (async () => {
+      if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs)) // the throttle: it's already busy meanwhile
+      this.lastLlmAt = Date.now()
+      return this.decide()
+    })()
+    deciding.catch(() => {}) // if a reflex wins the race, nobody waits for this any more
     // Live events while thinking: a monster walking up, a player starting a fight. Checked 5 times a second; the
-    // reflexes answer without waiting for the model (the late answer is dropped).
-    const watch = setInterval(() => { if (this.interruptFn && agent.dangerLevel() === 'high') { const now = this.reflex(); if (now) this.interruptFn(now) } }, 200)
+    // reflexes answer without waiting for the model (the late answer is dropped). A command does the same.
+    const watch = setInterval(() => {
+      if (!this.interruptFn) return
+      if (this.forced.length) return this.interruptFn(null)
+      if (agent.dangerLevel() === 'high') { const now = this.reflex(); if (now) this.interruptFn(now) }
+    }, 200)
     // Taking too long on a calm decision: the best option goes ahead, and the answer is used right after it (prethought).
     let late = null
     const best = budget.options?.[0]
@@ -4380,24 +4405,127 @@ ${said ? `${name} just said: ${said}
         agent.log.info(`Still thinking after ${(budget.ms / 1000).toFixed(0)} s, so meanwhile: ${best.why} (the answer is used right after).`)
         this.prethought = { promise: deciding, ...startedAt }
         this.interruptFn(this.optionDecision(best, `${best.why} (while I think)`, 'auto'))
-      }, budget.ms)
+      }, budget.ms + delayMs)
     }
+    let decision = null
     try {
-      return await Promise.race([deciding, interrupted])
+      decision = await Promise.race([deciding, interrupted])
     } finally {
       clearInterval(watch)
       clearTimeout(late)
       this.interruptFn = null
-      if (work) {
-        agent.executor.abort('done thinking', { quiet: true })
-        const r = await work.catch(() => null)
-        if (r?.ok && busy.name !== 'wait' && busy.name !== 'parkour') {
-          agent.memory.addEvent('busy', `While thinking, you ${busy.label}: ${r.message}`)
-          agent.log.debug(`busy work ${busy.name}: ${r.message}`)
-        }
-        if (r) agent.tasks.onActionResult(busy.name, busy.args, r)
-      }
     }
+    return this.settleMeanwhile(work, decision)
+  }
+
+  /**
+   * What to get on with while a decision is on its way, from the menu of options: the first one that is safe to
+   * start and to drop again. An "obtain X" option becomes its first concrete step (chop the log, mine the ore).
+   */
+  meanwhileWork (options = [], skip = new Set()) {
+    const agent = this.agent
+    const { bot, recipes, executor } = agent
+    const s = agent.perception?.latest
+    if (!bot.entity || bot.isSleeping || agent.dead || bot.vehicle || agent.dangerLevel() === 'high' || !s) return null
+    const tools = executor.availableTools()
+    for (const opt of options.slice(0, 3)) {
+      if (!opt?.action || this.optionFailedRecently(opt.id)) continue
+      let { name, args = {} } = opt.action
+      let label = opt.why
+      if (name === 'obtainItem' && args.itemName) {
+        const step = safe(() => nextAcquireStep({ item: String(args.itemName), count: Number(args.count) || 1, inv: s.inventory.items, near: s.nearbyBlocks, registry: bot.registry, knows: (n) => recipes.knows(n), mobs: this.mobsAround(s) }))
+        if (!step || step.unknown) continue
+        name = step.name; args = step.args; label = step.why
+      }
+      if (!MEANWHILE_OK.has(name) || !tools.includes(name)) continue
+      const sig = `${name}|${JSON.stringify(args)}` // the step itself: two options often start with the same one
+      if (skip.has(sig)) continue // this very step just failed: not again right away
+      return { name, args, label, optionId: opt.id, sig }
+    }
+    return null
+  }
+
+  /**
+   * Start doing something useful while a decision is pending, and keep at it: when one thing finishes and the answer
+   * still isn't there, the next one starts. Returns a handle for settleMeanwhile, or null (danger, nothing to do).
+   */
+  startMeanwhile (options = [], { fallback = true } = {}) {
+    const agent = this.agent
+    if (!agent.config.busyWork.enabled || agent.executor.current) return null
+    const h = { settled: false, done: [], tried: new Set(), current: null }
+    const next = (opts) => {
+      if (h.settled || this.forced.length || h.done.length >= 8) return
+      // The next step toward the best option (after the logs, the planks: an option carries on step by step);
+      // with nothing of that kind to do, the small things a player does while thinking, once.
+      let pick = this.meanwhileWork(opts, h.tried)
+      // What it needs isn't around here: have a look further on (once), like anyone would while making up their mind.
+      if (!pick && h.lost && !h.looked && agent.executor.availableTools().includes('explore') && agent.dangerLevel() === 'none') {
+        h.looked = true
+        pick = { name: 'explore', args: { distance: 24 }, label: `looked around for ${h.lost}`, optionId: h.lostOption, sig: 'explore' }
+      }
+      if (!pick && fallback && !h.idled) pick = this.pickBusyWork()
+      if (!pick) return
+      if (!pick.optionId) h.idled = true
+      this.lastBusyName = pick.name
+      if (pick.optionId) agent.log.debug(`meanwhile: ${pick.name}(${JSON.stringify(pick.args)})`)
+      const cur = { ...pick, startedAt: Date.now() }
+      h.current = cur
+      cur.promise = agent.executor.execute(pick.name, pick.args).then((r) => {
+        cur.result = r
+        h.done.push(cur)
+        if (!r?.ok && cur.sig) h.tried.add(cur.sig)
+        if (r?.ok && cur.name === 'explore') h.tried.clear() // somewhere new: what wasn't there may be here
+        if (r && !r.ok && /^(NOT_FOUND|NO_PATH|NOT_IN_VIEW)$/.test(r.code || '') && cur.name === 'mineBlock') { h.lost = String(cur.args?.blockType || 'it').replace(/_/g, ' '); h.lostOption = cur.optionId }
+        this.afterMeanwhile(cur)
+        if (h.current === cur) h.current = null
+        // Finished before the answer came: on to the next thing (a failure instantly doesn't spin).
+        if (!h.settled && !cur.keep) setTimeout(() => next(safe(() => agent.strategyOptions()) || []), r?.ok ? 100 : 400)
+        return r
+      }, () => null)
+    }
+    next(options)
+    return h.current ? h : null
+  }
+
+  /** Bookkeeping for something done while thinking: memory, tasks, what works where. */
+  afterMeanwhile (w) {
+    const agent = this.agent
+    const r = w.result
+    if (!r || w.adopted) return
+    safe(() => agent.tasks.onActionResult(w.name, w.args, r))
+    if (r.code === 'ABORTED') return
+    if (w.optionId && !r.ok) this.noteOption(w.optionId, false)
+    if (r.ok && w.name !== 'wait' && w.name !== 'parkour') {
+      agent.memory.addEvent('busy', `While thinking, you ${w.optionId ? `got on with it (${w.label})` : w.label}: ${r.message}`)
+      agent.log.debug(`meanwhile ${w.name}: ${r.message}`)
+      this.learnFrom(w.name, r)
+      safe(() => agent.experience.note(w.name, w.args, this.situation(), r))
+    }
+  }
+
+  /**
+   * The decision is here. If it's what the body is already doing, that carries on to its end and counts as the
+   * decision's action (nothing is run twice); otherwise the work is dropped and the decision takes over.
+   */
+  async settleMeanwhile (work, decision) {
+    if (!work) return decision
+    const agent = this.agent
+    work.settled = true
+    const cur = work.current
+    if (!cur) return decision
+    const act = decision?.action
+    const sameAction = act && act.name === cur.name && JSON.stringify(act.args || {}) === JSON.stringify(cur.args || {})
+    const sameOption = act && decision.source !== 'reflex' && cur.optionId && decision.chosen === cur.optionId
+    if (sameAction || sameOption) {
+      cur.keep = true
+      cur.adopted = sameAction
+      const r = await cur.promise
+      if (sameAction && r) return { ...decision, done: r, doneFor: `${act.name}:${JSON.stringify(act.args || {})}` }
+      return decision
+    }
+    agent.executor.abort('done thinking', { quiet: true })
+    await cur.promise
+    return decision
   }
 
   /** Something small, safe and interruptible to do right now. */
@@ -4431,7 +4559,8 @@ ${said ? `${name} just said: ${said}
         if (gaps.length) add(0.2 + (personality.restlessness ?? 0.5) * 1.2, 'parkour', { seconds: 15, jumps: 2 }, 'practiced a jump') // only real gaps: no more hopping in circles
       } catch { /* world not loaded yet */ }
     }
-    add(1.5, 'wait', { seconds: 6 }, 'looked around')
+    // Standing and looking around is the last resort, for when there is truly nothing to get on with.
+    if (!options.length) add(1, 'wait', { seconds: 4 }, 'looked around')
 
     let r = Math.random() * options.reduce((a, o) => a + o.w, 0)
     for (const o of options) { r -= o.w; if (r <= 0) return o }
@@ -5000,6 +5129,17 @@ class Agent {
       home: (() => { const h = this.places?.home; return h && h.dim === String(bot.game?.dimension) ? { x: h.x, y: h.y, z: h.z, distance: Math.round(bot.entity.position.distanceTo(new Vec3(h.x, h.y, h.z))) } : null })(),
       bedDistance: (() => { const b = this.places?.bed; return b && b.dim === String(bot.game?.dimension) ? Math.round(bot.entity.position.distanceTo(new Vec3(b.x, b.y, b.z))) : null })(),
       xpLevel: bot.experience?.level ?? 0,
+      portalKnown: Boolean(safe(() => this.places.nearestPortal(bot.entity.position, String(bot.game?.dimension)))),
+      beenToNether: Boolean(safe(() => this.places.beenTo('nether'))),
+      enchantTableKnown: Boolean(safe(() => { const id = bot.registry.blocksByName.enchanting_table?.id; return id !== undefined && bot.findBlock({ matching: id, maxDistance: 32 }) })),
+      // The End road: where the stronghold is (once the eyes have led there), whether its portal is open, the dragon.
+      stronghold: safe(() => { const st = this.places.stronghold; return st ? { distance: Math.round(Math.hypot(st.x - bot.entity.position.x, st.z - bot.entity.position.z)) } : null }) || null,
+      endPortalOpen: Boolean(this.places?.endPortalOpen),
+      framesEmpty: this.places?.framesEmpty ?? null,
+      dragonKilled: Boolean(this.places?.dragonKilled),
+      dragonNear: Boolean(safe(() => Object.values(bot.entities).some((e) => e.name === 'ender_dragon'))),
+      exitPortalNear: Boolean(safe(() => { const id = bot.registry.blocksByName.end_portal?.id; return id !== undefined && bot.findBlock({ matching: id, maxDistance: 96 }) })),
+      riding: safe(() => (bot.vehicle ? require('./riding').vehicleKind(bot.vehicle) : null)) || null,
       // The best unenchanted tool to enchant, when there's a table close by and it has lapis and levels to spend.
       enchantable: safe(() => {
         if ((s.inventory.items.lapis_lazuli || 0) < 1 || (bot.experience?.level ?? 0) < 5) return null
@@ -5340,6 +5480,7 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
     this.reactor.attach(bot)
     this.network.attach(bot)
     this.svc.attach(bot)
+    safe(() => require('./ender').watchCredits(bot)) // the credits after the dragon: answer them, or it never comes back
     this.senses.attach(bot)
     this.activity.detach?.()
     this.activity.attach(bot)

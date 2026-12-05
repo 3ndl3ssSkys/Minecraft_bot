@@ -31,9 +31,15 @@ const SIGHT_BLOCKS = [
   [/(^|_)emerald_ore$/, 'emeralds'], [/^ancient_debris$/, 'ancient debris'], [/^water$/, 'water'], [/^lava$/, 'lava'], [/^sand$/, 'sand'],
   [/^clay$/, 'clay'], [/^gravel$/, 'gravel'], [/^obsidian$/, 'obsidian'], [/^bell$/, 'a village'], [/^sugar_cane$/, 'sugar cane'],
   [/^pumpkin$/, 'pumpkins'], [/^melon$/, 'melons'], [/^nether_bricks?/, 'a nether fortress'], [/^nether_quartz_ore$/, 'quartz'], [/^spawner$/, 'a spawner'],
-  [/^enchanting_table$/, 'an enchanting table'], [/^end_portal_frame$/, 'the end portal']
+  [/^enchanting_table$/, 'an enchanting table'], [/^end_portal_frame$/, 'the end portal'],
+  // The Nether: where its structures and resources were.
+  [/^(gilded_blackstone|polished_blackstone_bricks|cracked_polished_blackstone_bricks|chiseled_polished_blackstone)$/, 'a bastion'],
+  [/^glowstone$/, 'glowstone'], [/^nether_wart$/, 'nether wart'], [/^(soul_sand|soul_soil)$/, 'soul sand'], [/^magma_block$/, 'magma'],
+  [/^(crying_obsidian)$/, 'a ruined portal'], [/^bone_block$/, 'a fossil'], [/^(warped_nylium|warped_wart_block)$/, 'a warped forest'],
+  [/^(crimson_nylium|nether_wart_block)$/, 'a crimson forest'], [/^basalt$/, 'basalt'], [/^(chorus_plant|chorus_flower)$/, 'chorus plants'],
+  [/^(purpur_block|purpur_pillar|end_rod)$/, 'an end city']
 ]
-const SIGHT_MOBS = [[/^blaze$/, 'a nether fortress'], [/^(horse|donkey)$/, 'horses'], [/^wolf$/, 'wolves'], [/^(cow|mooshroom)$/, 'cows'], [/^sheep$/, 'sheep'], [/^pig$/, 'pigs'], [/^chicken$/, 'chickens'], [/^villager$/, 'a village']]
+const SIGHT_MOBS = [[/^(blaze|wither_skeleton)$/, 'a nether fortress'], [/^enderman$/, 'endermen'], [/^(piglin|piglin_brute)$/, 'piglins'], [/^hoglin$/, 'hoglins'], [/^strider$/, 'striders'], [/^ghast$/, 'ghasts'], [/^(.*_boat|.*_raft|boat)$/, 'a boat'], [/^shulker$/, 'an end city'], [/^(horse|donkey)$/, 'horses'], [/^wolf$/, 'wolves'], [/^(cow|mooshroom)$/, 'cows'], [/^sheep$/, 'sheep'], [/^pig$/, 'pigs'], [/^chicken$/, 'chickens'], [/^villager$/, 'a village']]
 const MERGE = 24
 const PER_KIND = 6
 const MAX_AGE = 4 * 3600000
@@ -60,6 +66,14 @@ function kindFor (name) {
   if (/(^|_)wool$|^mutton$|^cooked_mutton$/.test(n)) return 'sheep'
   if (/porkchop/.test(n)) return 'pigs'
   if (/chicken|^feather$|^egg$/.test(n)) return 'chickens'
+  if (/^(ender_pearl|ender_eye)$/.test(n)) return 'endermen'
+  if (/^(blaze_rod|blaze_powder|wither_skeleton_skull)$/.test(n)) return 'a nether fortress'
+  if (/^(quartz|nether_quartz_ore)$/.test(n)) return 'quartz'
+  if (/^(glowstone_dust|glowstone)$/.test(n)) return 'glowstone'
+  if (/^(netherite_scrap|netherite_ingot|ancient_debris)$/.test(n)) return 'ancient debris'
+  if (/^(nether_wart)$/.test(n)) return 'nether wart'
+  if (/^(magma_cream)$/.test(n)) return 'magma'
+  if (/^(crimson_fungus|cooked_porkchop)$/.test(n)) return 'hoglins'
   return sightKind(n)
 }
 
@@ -89,6 +103,12 @@ class Places {
     this.farms = data.farms || [] // { x, y, z, dim, crop, plantedAt, harvestedAt, size }
     this.portals = data.portals || [] // { x, y, z, dim, mine, at }: nether portals it built or went through
     this.visited = data.visited || {} // dimension → first time there
+    this.stronghold = data.stronghold || null // { x, y, z, dim }: the end portal room, once found
+    this.eyeThrows = data.eyeThrows || [] // { x, z, dx, dz, dim, at }: where it threw eyes of ender and which way they flew
+    this.endPortalOpen = Boolean(data.endPortalOpen)
+    this.framesEmpty = Number.isFinite(data.framesEmpty) ? data.framesEmpty : null // empty frames counted in the portal room
+    this.dragonKilled = Boolean(data.dragonKilled)
+    this.pets = data.pets || [] // { uuid, kind, at }: animals it tamed itself (the ones it may ride)
     this.rememberChance = rememberChance
   }
 
@@ -200,6 +220,26 @@ class Places {
     return portal
   }
 
+  /** The search for the stronghold: each throw of an eye, the portal room once found, the portal, the dragon. */
+  onEyeThrow (pos, heading, dim, now = Date.now()) {
+    this.eyeThrows.push({ x: Math.round(pos.x), z: Math.round(pos.z), dx: heading.dx, dz: heading.dz, dim, at: now })
+    if (this.eyeThrows.length > 6) this.eyeThrows.shift()
+  }
+
+  lastEyeThrow (dim) { return this.eyeThrows.filter((t) => t.dim === dim).at(-1) || null }
+  onStronghold (pos, dim) { this.stronghold = { x: Math.floor(pos.x), y: Math.floor(pos.y), z: Math.floor(pos.z), dim } }
+  onEndPortal (open = true) { this.endPortalOpen = Boolean(open) }
+  onDragon (dead = true) { this.dragonKilled = Boolean(dead) }
+
+  /** An animal it tamed: its to ride. Told apart by the entity's uuid, which stays the same. */
+  onPet (entity, now = Date.now()) {
+    if (!entity?.uuid || this.pets.some((p) => p.uuid === entity.uuid)) return
+    this.pets.push({ uuid: entity.uuid, kind: entity.name || '', at: now })
+    if (this.pets.length > 24) this.pets.shift()
+  }
+
+  isPet (entity) { return Boolean(entity?.uuid && this.pets.some((p) => p.uuid === entity.uuid)) }
+
   nearestPortal (here, dim) { return this.portals.filter((p) => p.dim === dim).sort((a, b) => dist(a, here) - dist(b, here))[0] || null }
   onDimension (dim, now = Date.now()) { if (!this.visited[dim]) this.visited[dim] = now }
   beenTo (dim) { return Object.keys(this.visited).some((d) => d.includes(dim)) }
@@ -214,6 +254,7 @@ class Places {
     if (/ (home|base|house|your place) /.test(q)) return at('home', this.home) || at('your bed', this.bed)
     if (/ bed /.test(q)) return at('your bed', this.bed)
     if (/ (farm|field|crops|garden) /.test(q)) return at('your field', this.farms.filter((f) => f.dim === dim).sort((a, b) => dist(a, here) - dist(b, here))[0])
+    if (/ (stronghold|end portal) /.test(q)) return at('the stronghold', this.stronghold)
     if (/ portal /.test(q)) return at('the portal', this.nearestPortal(here, dim))
     if (/ (died|death|grave|your stuff) /.test(q)) return at('where you died', this.deaths.filter((d) => d.dim === dim).at(-1))
     const kinds = [...new Set(this.seen.map((x) => x.kind))].sort((a, b) => b.length - a.length)
@@ -306,7 +347,7 @@ class Places {
   }
 
   toJSON () {
-    return { placed: this.placed, home: this.home, bed: this.bed, deaths: this.deaths, sleptDay: this.sleptDay, seen: this.seen, farms: this.farms, portals: this.portals, visited: this.visited }
+    return { placed: this.placed, home: this.home, bed: this.bed, deaths: this.deaths, sleptDay: this.sleptDay, seen: this.seen, farms: this.farms, portals: this.portals, visited: this.visited, stronghold: this.stronghold, framesEmpty: this.framesEmpty, eyeThrows: this.eyeThrows, endPortalOpen: this.endPortalOpen, dragonKilled: this.dragonKilled, pets: this.pets }
   }
 }
 

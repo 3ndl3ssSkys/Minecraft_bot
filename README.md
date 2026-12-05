@@ -9,9 +9,11 @@ A Minecraft Java Edition player that plays on its own and talks like a real pers
 **Plays the game**
 - **Survival:** explores, mines (strip mining at the right depths), crafts, smelts, farms food, builds shelters, sleeps, and keeps its gear and hotbar in order like a regular player.
 - **Builds:** designs its own buildings from reusable pieces, fitted to the terrain and different every time.
-- **Fights:** bows with ballistics, axe and sword combos, maces, potions, totems, pearls, mob tactics. Plays PvP with you for fun (stops at 3 hearts and says gg), and plays PvP minigames with team awareness.
+- **Fights:** bows with ballistics, axe and sword combos, maces, spears (jab, charge, lunge), potions, totems, pearls, mob tactics. Plays PvP with you for fun (stops at 3 hearts and says gg), and plays PvP minigames with team awareness.
 - **Moves like a person on mouse and keyboard:** human camera flicks and WASD, sprint-jumping, real parkour. Its skill shows: a Beginner fumbles, a Master is smooth.
-- **Reflexes without the LLM**, 20 times a second: fall saves (water, blocks, boats, pearls, and clutches at higher levels), lava, drowning, getting hit.
+- **Travels and finishes the game:** steers boats and its own saddled horse, builds a nether portal, mines ancient debris, follows eyes of ender to the stronghold, opens the end portal and fights the dragon.
+- **Never stands around thinking:** while the model works on a decision, the body gets on with the best thing to do and only changes course if the answer says so.
+- **Reflexes without the LLM**, 20 times a second: fall saves (water, blocks, boats, pearls, and clutches at higher levels), lava, drowning (surface, bubble columns, a door for air, a bucket), getting hit.
 
 **Thinks for itself**
 - **Goals on four levels** (overall → long-term → current → steps), set by you or made up by itself.
@@ -286,6 +288,9 @@ You can also pin a version with `"server": { "version": "26.1" }`. If you're kic
 | `requests.js` / `activity.js` / `experience.js` / `chatcontext.js` | Requests → actions; what players are doing; learning from outcomes and requests; the facts behind every reply |
 | `fightjudge.js` | Reading a fight: push while hurt, back off to heal, leave, or fight when cornered |
 | `nether.js` / `stations.js` / `animals.js` / `guide.js` | Nether portals; brewing and the anvil; taming and mounting; leading a player somewhere |
+| `riding.js` | Steering boats and horses: the vehicle's motion simulated on the bot's side, a route over water or land, the packets a player's game sends |
+| `ender.js` | The End: eyes of ender to the stronghold, the portal frame, the dragon fight, home through the fountain |
+| `spear.js` | Spears (1.21.11+): when to jab, charge or lunge |
 | `trading.js` | Villager trading (read offers, buy, sell) and enchanting at a table |
 | `prep.js` | What a player of its level brings on a trip (food, torches, a fresh pickaxe, blocks) |
 | `farming.js` | Crop fields (seeds from grass, tilling by water, planting), harvesting and replanting its own fields, breeding animals |
@@ -852,7 +857,7 @@ The LLM is far too slow for danger: even a fast model takes most of a second, an
 **Other dangers:**
 - **Lava:** pours water if it can, then jumps and sprints to the nearest cool block; drinks fire resistance if it's stuck.
 - **Fire:** water bucket, or the nearest water.
-- **Drowning:** sharper players react to the air bar sooner. It swims straight up if there's air, otherwise to the nearest surface; it drinks water breathing, and Masters place a door for an air pocket.
+- **Drowning:** sharper players react to the air bar sooner. It swims straight up if there's air, otherwise to the nearest surface. With no way up in reach it uses what players use: a water breathing potion, a bubble column nearby (it stays in it while the air comes back), a door placed on the floor for a pocket of air (from the middle levels up), and as a last resort an empty bucket on the water at its face (higher levels). Beginners can work these out after nearly drowning, or be told in chat.
 - **Suffocation:** digs out, or moves.
 - **Lit TNT:** runs.
 - The pathfinder avoids tripwires, magma, berry bushes, powder snow, campfires, cactus and wither roses.
@@ -904,7 +909,7 @@ Everything is saved to `data/brain.json` every 30s and on shutdown, so relations
 ## Knowledge (`knowledge.js`)
 
 The bot knows Minecraft the way an experienced player does:
-- **Know-how:** 111 hand-written notes on progression, tool tiers, ore heights (1.18+), food and farming, brewing ingredients, enchanting, villagers, the Nether and the End, combat items, mob behaviour, dangers and building. The most relevant few are added to each decision prompt based on its goal, task, inventory and surroundings.
+- **Know-how:** 164 hand-written notes on progression, tool tiers, ore heights (1.18+), food and farming, brewing ingredients, enchanting, villagers, the Nether and the End, combat items, mob behaviour, dangers and building. The most relevant few are added to each decision prompt based on its goal, task, inventory and surroundings.
 - **Game data:** precise answers from the server version's own data — recipes ("6 planks (any wood) + 1 iron_ingot → shield"), smelting, which blocks drop an item and the minimum tool, mob drops, stack size, durability, food value and blast resistance.
 - **What every thing is and does** (`itemsense.js`): something useful for every block and item in the version it plays (checked for 1.16.5, 1.20.4, 1.21.4 and 26.1):
   - what it is and does: containers, each villager's workstation, redstone parts, lights, climbable, falling and harmful blocks, crops, ores, tools, armor, dyes, templates, potion ingredients;
@@ -914,6 +919,8 @@ The bot knows Minecraft the way an experienced player does:
   Newer content a small model doesn't know has written notes: trial chambers and vaults, the mace and breeze, the crafter and copper bulb, archaeology, the creaking, happy ghasts, the copper golem, spears. Each note is tied to its item or creature and only used when the version has it, so it never talks about things that aren't in its game.
   
   Each decision lists the unusual things it carries or sees. A player who wouldn't know yet (by knowledge level) reads "you don't know what this is for yet".
+- **The Nether in full:** all four structures (fortresses, the four kinds of bastion, ruined portals, fossils), the five biomes and what lives in each, every ore and resource and how to get it (quartz, nether gold, glowstone, nether wart, ancient debris at y 15 by tunnelling or blasting with beds or TNT), and what to watch for: piglins and gold armor, what angers them and the hopper trick, bartering, brutes, hoglins and warped fungus, ghast fireballs, hidden lava, no water, exploding beds, portal pairing at 1:8, striders, lodestones, happy ghasts. Notes that depend on the version say so.
+- **Small things players know:** how to get air under water without a potion, hunger and healing, Fortune and Silk Touch, crossing lava with water, powder snow, scaffolding, ender chests, villager breeding, the End's outer islands. Tricks that could not be confirmed for 26.1 come with a warning, e.g. climbing a door by closing it on yourself (an old bug, listed for 1.7 to 1.9): "try it somewhere safe first".
 - **The `knowledge` action:** the LLM can look anything up instantly ("how do i make a bucket", "brewing", "mace"). Running out of building materials also tells it how to get them.
 
 ## Understanding, learning and doing what's asked
@@ -995,8 +1002,50 @@ The old rule was "run at 7 health". Now it reads the fight twice a second from w
 - **`brewPotion`:** an effect by name (healing, swiftness, strength, fire resistance, regeneration, night vision, water breathing, leaping, slow falling, poison, weakness), with `long`, `strong` or `splash`. It knows the stages (nether wart, the ingredient, the modifier) and that blaze powder is the fuel, and lists what's missing.
 - **`useAnvil`:** repair or combine an item with another of its kind, its material or an enchanted book, and/or rename it.
 - **`tameAnimal`:** a wolf with bones, a cat with raw fish, a parrot with seeds, or a horse, donkey, mule or llama by getting on until it accepts. Never someone else's pet.
-- **`mountUp` / `dismount`:** get in a boat or minecart or on an animal, as a passenger. It can't steer a boat or a horse: the game moves vehicles on the rider's side and the bot's client library doesn't simulate that.
-- **Not automated:** the End (it knows about eyes of ender, strongholds and the dragon, but has no routine for them).
+- **`mountUp` / `dismount`:** get in a boat or minecart or on an animal (the seat next to a friend, say). To travel with it itself, see the next section.
+- **In the Nether:**
+  - It gets golden boots before the first trip and wears one gold piece the whole time it is there (piglins attack anyone without gold); back home the better armor goes on again.
+  - With the highest knowledge levels and a diamond pickaxe it stays for **ancient debris**: `stripMine` with `ore: "debris"` tunnels at y 15 (also `quartz` and Nether `gold`).
+  - Tools and armor aren't on its list while it is there: those come from Overworld ores.
+  - It remembers where it saw fortresses, bastions, ruined portals, fossils, glowstone, nether wart, warped and crimson forests, piglins, hoglins, endermen and striders.
+
+## Boats and horses (`riding.js`)
+
+The game moves a boat or a horse on the rider's own computer and tells the server where it went; the bot's client library doesn't do that part, so this file does: it simulates the vehicle tick by tick with the game's numbers and sends the same packets a player's game sends.
+
+- **`rideTo`:** where to (x and z, a place it knows, or a player), and optionally `by: boat` or `by: horse`.
+  - **Boat:** one it is sitting in, a free one within 8 blocks, or one it carries: it puts it on the water, gets in, and picks it up again at the other end. It finds a route through open water (round islands, not across them), paddles at a boat's real speed, and lets it glide to a stop.
+  - **Horse, donkey, mule, camel:** only its own (one it tamed), with a saddle, which it puts on if it carries one. It routes over land with the horse's real width, steps up single blocks, avoids lava, cactus, deep water and gaps too narrow for a horse.
+  - It ends as near as the water or the ground allows and says how far is left.
+- **While riding,** walking somewhere far away uses the ride; anything close, or anything that needs hands, makes it get off first. It gets off before a fight.
+- **It notices when it isn't in control:** a passenger seat, or a horse without a saddle. The server keeps putting the vehicle back, and after a few of those it stops and says why.
+- **Requests:** "sail to the village", "take the boat home", "ride over to me", "ride your horse to 120 -40".
+- **Not covered:** minecarts (rails decide), pigs and striders, jumping a horse over gaps, boats on ice roads, flying a happy ghast.
+- **Tested** on a simulated lake and hillside (speed never above the vehicle's, never through land or walls, the right keys and packets). **Not yet tried on a real server**: the first trips on yours will show whether the server accepts every move.
+
+## The End (`ender.js`)
+
+For the top knowledge levels, as steps on its own menu once it has been to the Nether:
+
+1. **Eyes of ender:** ender pearls (endermen; it also knows piglins barter them) and blaze powder, 12 for the frame and two to throw.
+2. **`findStronghold`:** throws an eye, watches which way it flies, walks up to 200 blocks that way and throws again. Two throws from different places cross at the stronghold, so the second leg goes straight there. When the eye dives into the ground it digs down to the stone bricks. One shortcut, said plainly: once inside, it goes to the portal room directly instead of searching the corridors.
+3. **`activateEndPortal`:** counts the empty frames (so it stops collecting eyes it doesn't need) and fills them.
+4. **Kit for the dragon:** a bow, a stack of arrows, blocks, a chestplate, a sword, a water bucket, a dozen food.
+5. **`enterEndPortal`**, then **`fightDragon`** a couple of minutes at a time: eats when hurt, steps out of dragon's breath, shoots the crystals off the towers, climbs to the two caged ones and breaks the bars, then arrows while the dragon flies and the sword on its head when it perches.
+6. **Home:** it answers the credits and steps into the fountain.
+
+"find the stronghold", "open the end portal", "let's kill the dragon" start the same actions on request. **Tested** in parts only (reading an eye's flight, crossing two throws, what's missing, the menu order). The stronghold search and the dragon fight have **never run against a real game**: the test server has no End.
+
+## Spears (`spear.js`)
+
+On versions that have them (1.21.11 and later, so 26.1):
+
+- **Jab:** from 2 to 4.5 blocks, outside a sword's reach. With a sword as well, the spear is only for the stretch the sword can't reach, then it swaps back.
+- **Charge:** with a run-up of 7 blocks or more, or when falling or gliding onto someone, it holds the spear lowered and keeps the point on them. The game works out the damage from the closing speed.
+- **Lunge** (the enchantment): a jab from further out, when it isn't hungry.
+- **Spear only:** it keeps its distance (about 3 to 4 blocks) and backs up when they get inside the point.
+- By level: jabbing from the lower-middle levels, poking around a sword and charging from the middle, lunging above that.
+- **One thing could not be confirmed:** how the game sends a jab (a "stab" action, written from memory of the 1.21.11 protocol). If four jabs in a row hit nothing, it stops using the jab for that fight and attacks normally with the spear instead.
 
 ## Watching, talking, and showing the way
 
@@ -1068,7 +1117,13 @@ Food that keeps coming, like a player's first farm:
   - While it thinks, a monster walking up or a player starting a fight is checked 5 times a second and answered by reflex right away.
 - **Fast to re-read:** the decision prompt puts what changes slowly first and what changes every second last, so Ollama reuses most of it from its cache. In a test, the reusable share of the state went from 8% to about half.
 
-- **While it thinks:** during every LLM call it does something small and useful — picks up items lying around, checks an unchecked chest (and remembers its contents: `status.knownContainers`), mines a visible ore or something its task needs, or hops around doing parkour (more often for restless personalities: `restlessness`). It stops the moment the decision arrives, and skips all of this in danger.
+- **While it thinks, it acts:**
+  - The moment a decision is asked for, the body starts on the best option that is safe to start and to drop again: mining toward the pickaxe it needs, crafting, eating, lighting up, collecting drops, exploring. An option like "get a stone pickaxe" starts with its first real step and carries on with the next (logs, then planks, then the table).
+  - When the answer is what it is already doing, it just carries on and nothing runs twice. When the answer is something else, it drops the work and does that.
+  - When what it needs isn't around, it goes looking once instead of standing. A step that fails isn't hammered on.
+  - The pause between two model calls (`loop.minLlmIntervalMs`) is spent the same way: the body never waits for it.
+  - It never starts a fight, a build or a trade this way, and not in danger (then the reflexes have the body). With nothing at all to do it looks around; that's the last resort.
+  - Measured with a model that takes 5 s per decision: moving within the same second it joined, and no idle gaps between actions.
 - **Typing:** it stops moving while it types, like a player with the chat box open (`chat.typingCharsPerSecond`, default 9; `chat.stopToType`). In testing, a walking bot stood still for the ~6 seconds a long message took, then carried on.
 - **In danger** (fighting, almost dead, just hit, something hostile right next to it):
   - Messages are cut to a few words and typed in under a second ("hey whats up").
@@ -1087,6 +1142,8 @@ Food that keeps coming, like a player's first farm:
 | `buildNetherPortal` / `enterPortal` | — |
 | `brewPotion` / `useAnvil` | `effect, modifier? / itemName, withItem?, name?` |
 | `tameAnimal` / `mountUp` / `dismount` | `animal / target? / —` |
+| `rideTo` | `x?, z?, place?, playerName?, by?`: travel by boat or on its own saddled horse, steering it |
+| `findStronghold` / `activateEndPortal` / `enterEndPortal` / `fightDragon` | —: the road to the End, one leg or a couple of minutes per call |
 | `guidePlayer` | `playerName, place` |
 | `mineBlock` | `blockType, count?, maxDistance?`: finds the block, paths to it, equips the best tool, mines it, collects the drops |
 | `placeBlock` | `blockType, x, y, z` |
@@ -1105,7 +1162,7 @@ Food that keeps coming, like a player's first farm:
 | `pillarUp` | `height?` — jump-place blocks under itself. Done by itself when surrounded by zombies and hurt. |
 | `climbOut` | `maxHeight?` — out of a pit or hole: pillars up with blocks, or digs a staircase without. Done by itself after two failed moves while walled in. |
 | `bridge` | `direction, length?` — crosses a gap crouched, placing blocks in front. |
-| `stripMine` | `ore?, minutes?` — goes to the best depth for the ore (1.18+ or older worlds), tunnels 2 high, avoids lava and water, mines ores it uncovers, places torches; continues in the same direction next time. |
+| `stripMine` | `ore?, minutes?` — goes to the best depth for the ore (1.18+ or older worlds; in the Nether `debris` at y 15, `quartz`, `gold`), tunnels 2 high, avoids lava and water, mines ores it uncovers, places torches; continues in the same direction next time. |
 | `placeTorch` | — lights up where it is. Done by itself in dark tunnels when it carries torches. |
 | `dropItems` | `itemNames, keep?` — throw items on the ground (`"junk"` = rotten flesh, seeds, dirt, gravel...; valuables only when named exactly). `collectDrops` also throws out a stack of junk by itself when the inventory is full and something better is lying there. |
 | `obtainItem` | `itemName, count?` — get any item by doing the whole chain itself: wood, the tools it needs, mining with the right pickaxe, crafting, smelting (furnace and fuel included) and hunting. `"food"` = a cooked meat the animals around give. One model decision, then every step runs at full speed without asking the model again; it looks elsewhere when something isn't found and gives up after a few tries. |

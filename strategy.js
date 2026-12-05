@@ -17,6 +17,7 @@
  * options(view) is pure (unit-tested); Agent.strategyView() builds the view from what the bot perceives.
  */
 
+const ender = require('./ender')
 const sum = (inv, re) => Object.entries(inv).filter(([n]) => re.test(n)).reduce((a, [, c]) => a + (Number(c) || 0), 0)
 const TIERS = ['wooden', 'stone', 'iron', 'golden', 'diamond', 'netherite']
 const tierOf = (inv, kind) => Math.max(-1, ...Object.keys(inv).filter((n) => n.endsWith(`_${kind}`) && inv[n] > 0).map((n) => TIERS.indexOf(n.split('_')[0])))
@@ -31,6 +32,8 @@ const RAW = /^(beef|porkchop|mutton|chicken|rabbit|cod|salmon|potato)$/
  *   home? ({ x, y, z, distance }), bedDistance?, ownChestNear? (a chest it may fill within 24 blocks),
  *   portalKnown? (a nether portal it knows in this dimension), beenToNether?,
  *   enchantable? (an unenchanted tool, when a table is near and it has lapis and levels), enchantTableKnown?,
+ *   stronghold? ({ distance } once the eyes led to the portal room), framesEmpty?, endPortalOpen?, dragonKilled?, dragonNear?,
+ *   exitPortalNear? (the fountain's portal is lit, in the End),
  *   tools (Set of available action names), goalItem? ({ item, count, anyWood } from the current step)
  * @returns {Array<{ id, why, action: { name, args }, urgent?: boolean }>} best first, at most 5
  */
@@ -81,11 +84,27 @@ function options (v) {
   }
 
   // ---- 1n. In the Nether: get what it came for and get out alive (nether.js) -----------------------------------
+  const tierNow = v.tier ?? 0
+  // Eyes of ender still to get: 12 frames (fewer once it has counted the empty ones) and two to throw on the way.
+  const eyesWanted = (v.endPortalOpen ? 0 : Number.isFinite(v.framesEmpty) ? v.framesEmpty : v.stronghold ? 12 : 14) - (inv.ender_eye || 0)
   if (v.dim === 'nether') {
     const rods = inv.blaze_rod || 0
+    // Rods for the brewing stand, and from tier 5 for the eyes of ender too (each rod is two powder, so two eyes).
+    const rodsWanted = tierNow >= 5 && eyesWanted > 0 ? Math.max(6, Math.ceil((eyesWanted - (inv.blaze_powder || 0)) / 2)) : 6
+    const goldOn = ['head', 'torso', 'legs', 'feet'].some((sl) => worn(sl, /^golden_/))
+    const goldPiece = ['boots', 'helmet', 'leggings', 'chestplate'].map((p) => `golden_${p}`).find(has)
     if (v.portalKnown && ((v.health ?? 20) <= 8 || ((v.food ?? 20) <= 6 && foodCount <= 0))) add('leave', 'hurt or starving in the Nether: back through the portal', 'enterPortal', {}, true)
-    if (rods < 6) add('fortress', `look for a nether fortress (dark brick bridges): blazes there drop blaze rods (${rods} of 6)`, 'explore', { distance: 64 })
-    else if (v.portalKnown) add('back', 'you have the blaze rods you came for: back through the portal', 'enterPortal', {})
+    if (!goldOn && goldPiece && tierNow >= 2) add('gold_on', 'piglins attack anyone not wearing gold: put the gold piece on', 'equipItem', { itemName: goldPiece, destination: goldPiece.endsWith('boots') ? 'feet' : goldPiece.endsWith('helmet') ? 'head' : goldPiece.endsWith('leggings') ? 'legs' : 'torso' }, true)
+    if (rods < rodsWanted) add('fortress', `look for a nether fortress (dark brick bridges): blazes there drop blaze rods (${rods} of ${rodsWanted})`, 'explore', { distance: 64 })
+    // Geared and knowledgeable: netherite. Ancient debris sits around y 15 and needs the diamond pickaxe.
+    else if (tierNow >= 5 && pick >= 4 && (inv.ancient_debris || 0) + (inv.netherite_scrap || 0) < 4 && !has('netherite_ingot') && foodCount >= 6 && (v.health ?? 20) > 12) add('debris', 'ancient debris for netherite: tunnel at y 15 with the diamond pickaxe (4 make an ingot, with 4 gold)', 'stripMine', { ore: 'debris', minutes: 4 })
+    else if (v.portalKnown) add('back', 'you have what you came for: back through the portal', 'enterPortal', {})
+  }
+
+  // ---- 1e. In the End: the dragon, then home through the fountain (ender.js) -----------------------------------
+  if (v.dim === 'end') {
+    if (!v.dragonKilled || v.dragonNear) add('dragon', 'the ender dragon: crystals off the towers first, then the dragon', 'fightDragon', {}, true)
+    else add('end_home', 'the dragon is dead: step into the fountain to go home', 'enterEndPortal', {}, true)
   }
 
   // ---- 1a. Home logistics, like a player between trips --------------------------------------------------------
@@ -111,6 +130,7 @@ function options (v) {
 
   // ---- 2. Progression: the next things a player of this knowledge gets ---------------------------------------
   const tier = v.tier ?? 0
+  const dragonMissing = tier >= 5 && v.endPortalOpen ? ender.dragonKit(inv, v.equipped || {}) : []
   const steps = [
     [0, pick < 0, 'wooden_pickaxe', 'a wooden pickaxe: the first tool'],
     [0, pick < 1, 'stone_pickaxe', 'a stone pickaxe (mines iron)'],
@@ -140,16 +160,35 @@ function options (v) {
     [4, overworld && pick >= 4 && !v.portalKnown && (inv.obsidian || 0) < 10, 'portal_obsidian', 'obsidian for a nether portal (10): water on a lava pool makes it, the diamond pickaxe mines it'],
     [4, overworld && pick >= 4 && !v.portalKnown && (inv.obsidian || 0) >= 10 && !has('flint_and_steel') && !has('fire_charge'), 'flint_and_steel', 'flint and steel to light the portal'],
     [4, overworld && pick >= 4 && !v.portalKnown && (inv.obsidian || 0) >= 10 && (has('flint_and_steel') || has('fire_charge')), 'portal', 'everything for a nether portal: build it'],
+    // Before the first trip: one gold piece, so piglins leave it alone (boots cost the least armor).
+    [4, overworld && pick >= 4 && !v.beenToNether && !Object.keys(inv).some((n) => /^golden_(boots|helmet|leggings|chestplate)$/.test(n) && inv[n] > 0) && !['head', 'torso', 'legs', 'feet'].some((sl) => worn(sl, /^golden_/)) && (v.portalKnown || (inv.obsidian || 0) >= 10), 'golden_boots', 'golden boots for the Nether: piglins attack anyone not wearing gold'],
     [4, overworld && v.portalKnown && !v.beenToNether && foodCount >= 8 && worn('torso', /chestplate/), 'nether', 'your portal is ready: go to the Nether (blaze rods, quartz, a fortress)'],
-    [4, pick >= 4 && !v.enchantTableKnown && !has('enchanting_table') && sum(inv, /^diamond$/) >= 2, 'enchanting_table', 'an enchanting table (4 obsidian, 2 diamonds, a book): better gear for levels']
+    [4, pick >= 4 && !v.enchantTableKnown && !has('enchanting_table') && sum(inv, /^diamond$/) >= 2, 'enchanting_table', 'an enchanting table (4 obsidian, 2 diamonds, a book): better gear for levels'],
+    // The End, for those who know the way: eyes of ender, the stronghold, the portal, the dragon.
+    [5, overworld && v.beenToNether && !v.dragonKilled && v.stronghold && !v.endPortalOpen && eyesWanted <= 0 && v.stronghold.distance > 24, 'stronghold_back', `back to the stronghold's portal room (${v.stronghold?.distance} blocks)`],
+    [5, overworld && v.stronghold && !v.endPortalOpen && v.stronghold.distance <= 24 && (inv.ender_eye || 0) > 0 && eyesWanted <= 0, 'end_portal', 'the portal room: put the eyes in the frame'],
+    [5, overworld && v.beenToNether && !v.dragonKilled && eyesWanted > 0 && (inv.ender_pearl || 0) > 0 && (inv.blaze_powder || 0) + 2 * (inv.blaze_rod || 0) > 0, 'eyes', `eyes of ender (${eyesWanted} more): an ender pearl and blaze powder each`],
+    [5, overworld && v.beenToNether && !v.dragonKilled && eyesWanted > 0 && (inv.ender_pearl || 0) < eyesWanted, 'pearls', `ender pearls for eyes of ender (${inv.ender_pearl || 0} of ${Math.max(0, eyesWanted)}): endermen drop them (never look at their face first), piglins trade them for gold`],
+    [5, overworld && v.beenToNether && !v.dragonKilled && eyesWanted > 0 && (inv.ender_pearl || 0) >= eyesWanted && (inv.blaze_powder || 0) + 2 * (inv.blaze_rod || 0) < eyesWanted && v.portalKnown, 'more_rods', 'more blaze rods for the eyes of ender: back to the fortress'],
+    [5, overworld && v.beenToNether && !v.dragonKilled && !v.stronghold && (inv.ender_eye || 0) >= 2 && eyesWanted <= 0, 'stronghold', 'follow the eyes of ender to the stronghold'],
+    [5, overworld && v.stronghold && v.endPortalOpen && !v.dragonKilled && dragonMissing.length > 0, 'dragon_kit', `before the dragon: ${dragonMissing[0]?.why}`],
+    [5, overworld && v.stronghold && v.endPortalOpen && !v.dragonKilled && !dragonMissing.length && foodCount >= 12, 'the_end', 'ready for the dragon: into the end portal']
   ]
   let added = 0
   for (const [need, missing, item, why, count] of steps) {
     if (added >= 2 || tier < need || !missing) continue
+    if (!overworld) continue // tools and armor come from Overworld ores: nothing to get for them in the Nether or the End
     if (item === 'diamonds' || item === 'more_diamonds') add(item, why, 'stripMine', { ore: 'diamond', minutes: 4 })
     else if (item === 'portal_obsidian') add(item, why, 'obtainItem', { itemName: 'obsidian', count: 10 })
     else if (item === 'portal') add(item, why, 'buildNetherPortal', {})
     else if (item === 'nether') add(item, why, 'enterPortal', {})
+    else if (item === 'more_rods') add(item, why, 'enterPortal', {})
+    else if (item === 'eyes') add(item, why, 'obtainItem', { itemName: 'ender_eye', count: Math.min(14, (inv.ender_eye || 0) + Math.min(inv.ender_pearl || 0, (inv.blaze_powder || 0) + 2 * (inv.blaze_rod || 0))) })
+    else if (item === 'pearls') add(item, why, 'obtainItem', { itemName: 'ender_pearl', count: Math.max(1, eyesWanted) })
+    else if (item === 'stronghold' || item === 'stronghold_back') add(item, why, 'findStronghold', {})
+    else if (item === 'end_portal') add(item, why, 'activateEndPortal', {})
+    else if (item === 'dragon_kit') add(item, why, 'obtainItem', { itemName: dragonMissing[0].item, count: dragonMissing[0].count })
+    else if (item === 'the_end') add(item, why, 'enterEndPortal', {})
     else if (item === 'farm') {
       if (sum(inv, /_hoe$/) > 0) add('farm', why, 'plantCrops', { crop: 'wheat' })
       else add('farm', 'a hoe, to start a wheat field (bread that keeps growing back)', 'obtainItem', { itemName: 'wooden_hoe', count: 1 })

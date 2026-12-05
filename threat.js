@@ -84,6 +84,7 @@ function ownDps (me) {
   else if (/_axe$/.test(w)) dps = (AXE_DMG[tier] || 7) * (tier === 'wooden' || tier === 'stone' ? 0.8 : tier === 'golden' ? 1 : 0.9)
   else if (w === 'mace') dps = 6 * 0.6 * 2.5 // smashes when it can
   else if (w === 'trident') dps = 9 * 1.1
+  else if (/_spear$/.test(w)) dps = require('./spear').jabDps(w) // reach, not damage
   return dps * (0.45 + 0.65 * (me.skill ?? 0.5)) // misses, crits, timing
 }
 

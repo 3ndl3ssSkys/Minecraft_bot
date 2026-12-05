@@ -24,11 +24,24 @@ const FOOD_SLOT = 8
 
 const armorTier = (name) => TIER[name.split('_')[0]] ?? -1
 
-/** Better armor in the pockets than on the body: wear it. equipped: { head, torso, legs, feet } item names or null. */
-function armorStep (items, equipped) {
+/**
+ * Better armor in the pockets than on the body: wear it. equipped: { head, torso, legs, feet } item names or null.
+ * With `piglins` (in the Nether): one gold piece goes on and stays on, because piglins attack anyone without it.
+ * The boots first: that's the slot where gold costs the least protection.
+ */
+function armorStep (items, equipped, { piglins = false } = {}) {
+  const gold = (n) => /^golden_/.test(n || '')
+  const goldSlots = Object.values(SLOTS).filter((s) => gold(equipped[s]))
+  if (piglins && !goldSlots.length) {
+    for (const piece of ['boots', 'helmet', 'leggings', 'chestplate']) {
+      const g = items.find((i) => i.name === `golden_${piece}`)
+      if (g) return { name: 'equipItem', args: { itemName: g.name, destination: SLOTS[piece] }, why: `putting on the ${g.name.replace(/_/g, ' ')} so piglins leave you alone` }
+    }
+  }
   for (const [piece, slot] of Object.entries(SLOTS)) {
     const worn = equipped[slot]
     if (slot === 'torso' && worn === 'elytra') continue // flying gear stays on
+    if (piglins && goldSlots.length === 1 && goldSlots[0] === slot) continue // the one gold piece stays on here
     const best = items.filter((i) => { const m = i.name.match(ARMOR); return m && m[2] === piece }).sort((a, b) => armorTier(b.name) - armorTier(a.name))[0]
     if (!best) continue
     if (!worn || armorTier(best.name) > armorTier(worn)) return { name: 'equipItem', args: { itemName: best.name, destination: slot }, why: `putting on the ${best.name.replace(/_/g, ' ')}` }

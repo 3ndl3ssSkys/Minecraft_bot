@@ -56,7 +56,9 @@ const TRICKS = {
   fireRes: { level: 4, need: 0.4, desc: 'drank fire resistance', learnHint: 'fire resistance lets you swim out of lava', keywords: /fire res/ },
   waterBreathing: { level: 4, need: 0.4, desc: 'drank water breathing', learnHint: 'water breathing potions stop you drowning', keywords: /water breathing/ },
   edgeSneak: { level: 5, need: 0.55, desc: "crouched at the edge so the knockback couldn't push it off", learnHint: 'crouching at an edge stops knockback from pushing you off', keywords: /crouch|sneak/ },
-  airPocket: { level: 6, need: 0.6, desc: 'placed a door underwater for air', learnHint: 'a door placed underwater makes an air pocket', keywords: /door.*(air|underwater)|air pocket/ },
+  airPocket: { level: 3, need: 0.45, desc: 'placed a door underwater for air', learnHint: 'a door placed underwater makes an air pocket', keywords: /door.*(air|underwater)|air pocket/ },
+  bubbleAir: { level: 3, need: 0.3, desc: 'breathed in a bubble column', learnHint: 'standing in a bubble column (over magma or soul sand) gives you air back', keywords: /bubble/ },
+  bucketAir: { level: 5, need: 0.55, desc: 'scooped the water away from its face with a bucket for a breath', learnHint: 'an empty bucket used on the water at your head gives you a moment of air', keywords: /bucket.*(air|breath)|breath.*bucket/ },
   climbable: { level: 6, need: 0.82, desc: 'placed a ladder / vine / scaffolding and caught it', learnHint: 'ladders, vines and scaffolding catch a fall', keywords: /ladder|vine|scaffold/ },
   boat: { level: 6, need: 0.84, desc: 'boat-clutched', learnHint: 'placing a boat and getting in just before you land cancels the fall', keywords: /boat/ },
   maceMob: { level: 6, need: 0.83, desc: 'smashed a mob with the mace on the way down', learnHint: 'hitting a mob with a mace while falling cancels your fall damage', keywords: /mace/ },
@@ -935,15 +937,34 @@ class Reflexes {
     }
     const breathing = combat.readKit(bot).drink.water_breathing
     if (!up && breathing && this.knows('waterBreathing')) { await combat.consume(bot, breathing); return }
+    // No way up close by: the other ways players get air. A bubble column (magma or soul sand below) refills it;
+    // a door on the floor makes a pocket of air; an empty bucket scoops the water away from the face for a moment.
+    if (!up && this.knows('bubbleAir')) {
+      const id = bot.registry.blocksByName.bubble_column?.id
+      const col = id !== undefined ? bot.findBlock({ matching: id, maxDistance: 6 }) : null
+      if (col) {
+        await this.moveTo(col.position.offset(0.5, 0, 0.5), 60, { jump: false, swim: true })
+        for (let i = 0; i < 40 && bot.oxygenLevel < 15; i++) await this.nextTick() // stay in it while the air comes back
+        return
+      }
+    }
     const door = this.item(/_door$/)
-    if (!up && door && this.knows('airPocket') && bot.oxygenLevel <= 3) {
+    if (!up && door && this.knows('airPocket') && bot.oxygenLevel <= 6) {
       const below = bot.blockAt(bot.entity.position.offset(0, -1, 0))
       if (below?.boundingBox === 'block') {
         await combat.hold(bot, door)
         await bot.lookAt(below.position.offset(0.5, 1, 0.5), true)
         await bot.activateBlock(below, new Vec3(0, 1, 0)).catch(() => {})
+        for (let i = 0; i < 30 && bot.oxygenLevel < 12; i++) await this.nextTick() // standing in the doorway, breathing
         return
       }
+    }
+    const pail = this.item(/^bucket$/)
+    if (!up && pail && this.knows('bucketAir') && bot.oxygenLevel <= 2 && !this.airNear(8)) {
+      await combat.hold(bot, pail)
+      await bot.look(bot.entity.yaw, 0, true)
+      try { bot.activateItem() } catch { /* nothing to scoop */ }
+      for (let i = 0; i < 4; i++) await this.nextTick() // a few ticks of air before the water closes in again
     }
     const target = up ? null : this.airNear(8)
     if (target) await this.moveTo(target, 120, { jump: true, swim: true })
@@ -957,7 +978,7 @@ class Reflexes {
       }
     }
     const lost = bot.oxygenLevel <= 0
-    if (lost) this.discover('nearly drowning', ['waterBreathing', 'airPocket'])
+    if (lost) this.discover('nearly drowning', ['waterBreathing', 'airPocket', 'bubbleAir', 'bucketAir'])
   }
 
   /** The nearest water surface with air above it. */

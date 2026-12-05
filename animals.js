@@ -8,8 +8,7 @@
  *   mountUp      get on a boat, minecart, horse, pig... (a seat next to a friend, or its own horse).
  *   dismount     get off.
  *
- * Steering a boat or a horse isn't something this client can do (the game moves vehicles on the rider's side and
- * Mineflayer doesn't simulate it), so riding is for being a passenger, taming, and sitting still.
+ * Steering is in riding.js (rideTo): the game moves vehicles on the rider's side, and that file does the moving.
  */
 
 const TAME_FOOD = { wolf: ['bone'], cat: ['cod', 'salmon'], ocelot: ['cod', 'salmon'], parrot: ['wheat_seeds', 'melon_seeds', 'pumpkin_seeds', 'beetroot_seeds'] }
@@ -67,6 +66,7 @@ function install (ACTIONS, h, SHORT = {}) {
           fed++
           await sleep(500)
           if (protectedBy(ctx, target)) { // tamed: the game marks it as owned
+            ctx.places?.onPet?.(target)
             ctx.memory?.addEvent?.('pet', `You tamed a ${kind}. It's yours now.`)
             return `Tamed the ${kind} with ${fed} ${plan.food.replace(/_/g, ' ')}. It's yours now.`
           }
@@ -84,14 +84,15 @@ function install (ACTIONS, h, SHORT = {}) {
         if (bot.vehicle) { await sleep(3000); if (bot.vehicle) break } // still on after a while: it has accepted it
       }
       if (!bot.vehicle) throw new ActionError('NOT_YET', `The ${kind} keeps throwing you off. Try again (it gets easier each time).`)
-      bot.dismount()
-      ctx.memory?.addEvent?.('pet', `You tamed a ${kind}. It needs a saddle to ride.`)
-      return `Tamed the ${kind}: it lets you stay on now. It needs a saddle to be ridden.`
+      await require('./riding').getOff(bot, sleep)
+      ctx.places?.onPet?.(target) // its own now: the one rideTo will take
+      ctx.memory?.addEvent?.('pet', `You tamed a ${kind}. With a saddle on, rideTo rides it.`)
+      return `Tamed the ${kind}: it lets you stay on now. With a saddle on it, rideTo rides it anywhere.`
     }
   }
 
   ACTIONS.mountUp = {
-    description: 'Get on something nearby: a boat, minecart, horse, pig, camel... (e.g. the seat next to a friend in their boat). You can sit and ride along; you can\'t steer it yourself.',
+    description: 'Get on something nearby: a boat, minecart, horse, pig, camel... (e.g. the seat next to a friend in their boat). To travel with it yourself use rideTo.',
     params: { target: 'optional: boat | minecart | horse | ... or an entity id (default: the nearest thing you can ride)' },
     async run (ctx, args) {
       const { bot } = ctx
@@ -108,21 +109,8 @@ function install (ACTIONS, h, SHORT = {}) {
     }
   }
 
-  ACTIONS.dismount = {
-    description: 'Get off whatever you are riding.',
-    params: {},
-    async run (ctx) {
-      const { bot } = ctx
-      if (!bot.vehicle) return 'You are not riding anything.'
-      bot.dismount()
-      for (let i = 0; i < 20 && bot.vehicle; i++) await sleep(100)
-      return 'Got off.'
-    }
-  }
-
   SHORT.tameAnimal = 'tame a wolf (bones), cat (raw fish), parrot (seeds) or horse (get on it)'
-  SHORT.mountUp = 'get on a boat, minecart or animal nearby (as a passenger)'
-  SHORT.dismount = 'get off what you are riding'
+  SHORT.mountUp = 'get on a boat, minecart or animal nearby'
 }
 
 module.exports = { install, tameKind, tamePlan, TAME_FOOD, RIDEABLE }

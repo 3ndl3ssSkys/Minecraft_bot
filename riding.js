@@ -1,0 +1,597 @@
+'use strict'
+
+/**
+ * riding.js — steering boats and horses.
+ *
+ * In the game the rider's own client moves the vehicle: it works out the boat's or the horse's motion and tells the
+ * server where it now is. The client library doesn't do that (it can only sit), so this file does:
+ *
+ *   boatStep / steedStep   one game tick of motion, with the game's own numbers (a boat tops out at 8 blocks/s on
+ *                          water; a horse runs at its own speed, steps up one block and falls)
+ *   findPath               A* over water cells (boat) or ground (horse); partial when the place is out of sight
+ *   Rider.go(target)       plans, steers, and sends what a client sends each tick (look, keys, paddles, position)
+ *
+ * Actions: rideTo (a boat it's in, one next to it, or one it carries, put on the water and picked up after; or its own
+ * saddled horse, donkey, mule or camel), and a dismount that works on 1.21.3+ (the library's presses the wrong key).
+ * gotoGoal uses beforeWalking(): mounted and going far, it rides there; otherwise it gets off first.
+ */
+
+const { Vec3 } = require('vec3')
+
+const BOAT = /(^|_)(boat|raft)$/
+const STEED = /^(horse|donkey|mule|camel|skeleton_horse|zombie_horse)$/
+const WATER = /^(water|kelp|kelp_plant|seagrass|tall_seagrass|bubble_column)$/
+const HAZARD = /^(lava|magma_block|cactus|campfire|soul_campfire|fire|soul_fire|sweet_berry_bush|powder_snow|wither_rose)$/
+const BOAT_HALF = 0.6875
+const BOAT_HEIGHT = 0.5625
+const STEED_HALF = 0.7
+const STEED_HEIGHT = 2.5 // the horse and the rider's head
+
+const rad = (deg) => (deg * Math.PI) / 180
+const wrap = (deg) => ((((deg + 180) % 360) + 360) % 360) - 180
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v))
+/** The game's yaw (degrees) that faces along (dx, dz). */
+const yawTo = (dx, dz) => (Math.atan2(-dx, dz) * 180) / Math.PI
+
+function vehicleKind (e) {
+  const n = String(e?.name || '')
+  return BOAT.test(n) ? 'boat' : STEED.test(n) ? 'steed' : null
+}
+
+/** The collision boxes of a block as [x0, y0, z0, x1, y1, z1] in block-local numbers. */
+function boxesOf (b) {
+  if (!b || b.boundingBox !== 'block') return []
+  return b.shapes && b.shapes.length ? b.shapes : [[0, 0, 0, 1, 1, 1]]
+}
+
+/** Does a box around (x, z) from y to y + height hit anything solid? */
+function collides (blockAt, x, y, z, half, height) {
+  const x0 = x - half; const x1 = x + half; const z0 = z - half; const z1 = z + half
+  const y0 = y + 0.001; const y1 = y + height
+  for (let bx = Math.floor(x0); bx <= Math.floor(x1); bx++) {
+    for (let bz = Math.floor(z0); bz <= Math.floor(z1); bz++) {
+      for (let by = Math.floor(y0) - 1; by <= Math.floor(y1); by++) {
+        for (const s of boxesOf(blockAt(new Vec3(bx, by, bz)))) {
+          if (bx + s[3] > x0 && bx + s[0] < x1 && bz + s[5] > z0 && bz + s[2] < z1 && by + s[4] > y0 && by + s[1] < y1) return true
+        }
+      }
+    }
+  }
+  return false
+}
+
+/** The highest floor under a footprint that can be stood on from y (at most `step` up, `down` below), or null. */
+function supportTop (blockAt, x, y, z, half, { step = 1, down = 6 } = {}) {
+  const x0 = x - half; const x1 = x + half; const z0 = z - half; const z1 = z + half
+  let best = null
+  for (let bx = Math.floor(x0); bx <= Math.floor(x1); bx++) {
+    for (let bz = Math.floor(z0); bz <= Math.floor(z1); bz++) {
+      for (let by = Math.floor(y + step); by >= Math.floor(y - down); by--) {
+        let top = null
+        for (const s of boxesOf(blockAt(new Vec3(bx, by, bz)))) {
+          if (bx + s[3] > x0 && bx + s[0] < x1 && bz + s[5] > z0 && bz + s[2] < z1) {
+            const t = by + s[4]
+            if (t <= y + step + 0.001 && (top === null || t > top)) top = t
+          }
+        }
+        if (top !== null) { if (best === null || top > best) best = top; break }
+      }
+    }
+  }
+  return best
+}
+
+// ---------------------------------------------------------------------------
+// One tick of motion
+// ---------------------------------------------------------------------------
+
+/**
+ * A boat's tick. s: { x, z, vx, vz, yaw, spin }; input: { forward, back, left, right }; friction 0.9 on water
+ * (the game uses the block's slipperiness on land and ice). Returns the same object, moved.
+ */
+function boatStep (s, input = {}, friction = 0.9) {
+  s.vx *= friction; s.vz *= friction; s.spin *= friction
+  let f = 0
+  if (input.left) s.spin -= 1
+  if (input.right) s.spin += 1
+  if (Boolean(input.left) !== Boolean(input.right) && !input.forward && !input.back) f += 0.005
+  s.yaw += s.spin
+  if (input.forward) f += 0.04
+  if (input.back) f -= 0.005
+  s.vx += -Math.sin(rad(s.yaw)) * f
+  s.vz += Math.cos(rad(s.yaw)) * f
+  s.x += s.vx; s.z += s.vz
+  return s
+}
+
+/** Which keys a boat driver holds to get to (tx, tz). `stopAt`: how close is close enough. */
+function boatKeys (s, tx, tz, stopAt = 2) {
+  const dx = tx - s.x; const dz = tz - s.z
+  const dist = Math.hypot(dx, dz)
+  const speed = Math.hypot(s.vx, s.vz)
+  // Where the bow will point once the spin dies down: start straightening before it's there.
+  const diff = wrap(yawTo(dx, dz) - (s.yaw + s.spin * 5))
+  const now = wrap(yawTo(dx, dz) - s.yaw)
+  return {
+    left: diff < -3,
+    right: diff > 3,
+    forward: Math.abs(now) < 50 && dist - stopAt > speed * 9, // it glides about nine times its speed
+    back: false
+  }
+}
+
+/**
+ * A horse's tick on flat ground: turns toward `wantYaw` (the rider's look), speeds up by the game's ground friction.
+ * s: { x, z, yaw, v }. Returns the step it wants to take { dx, dz }; the caller checks the ground (moveSteed).
+ */
+function steedStep (s, wantYaw, throttle, maxSpeed) {
+  s.yaw += clamp(wrap(wantYaw - s.yaw), -25, 25)
+  s.v = s.v * 0.546 + maxSpeed * 0.454 * clamp(throttle, 0, 1)
+  return { dx: -Math.sin(rad(s.yaw)) * s.v, dz: Math.cos(rad(s.yaw)) * s.v }
+}
+
+/**
+ * Apply a horse's step against the world: steps up to one block, falls with gravity, stops at walls (sliding along
+ * one axis if it can). s: { x, y, z, vy, onGround }. Returns false when it couldn't move at all.
+ */
+function moveSteed (blockAt, s, dx, dz) {
+  const tryTo = (nx, nz) => {
+    const g = supportTop(blockAt, nx, s.y, nz, STEED_HALF)
+    const ny = g !== null && g > s.y && s.onGround ? g : s.y
+    if (collides(blockAt, nx, ny, nz, STEED_HALF, STEED_HEIGHT)) return false
+    s.x = nx; s.z = nz; s.y = ny
+    return true
+  }
+  const moved = tryTo(s.x + dx, s.z + dz) || (Math.abs(dx) > 1e-4 && tryTo(s.x + dx, s.z)) || (Math.abs(dz) > 1e-4 && tryTo(s.x, s.z + dz))
+  const g = supportTop(blockAt, s.x, s.y, s.z, STEED_HALF, { step: 0 })
+  if (g === null || g < s.y - 0.001) {
+    s.vy = ((s.vy || 0) - 0.08) * 0.98
+    const ny = s.y + s.vy
+    if (g !== null && ny <= g) { s.y = g; s.vy = 0; s.onGround = true } else { s.y = ny; s.onGround = false }
+  } else { s.vy = 0; s.onGround = true }
+  return moved
+}
+
+/** A horse's top speed in blocks per tick from its movement speed attribute (0.225 is an average horse). */
+function steedSpeed (entity) {
+  const a = entity?.attributes || {}
+  const attr = a['minecraft:movement_speed'] || a['minecraft:generic.movement_speed'] || a['generic.movement_speed'] || a['generic.movementSpeed']
+  const base = Number(attr?.value)
+  return (Number.isFinite(base) && base > 0 ? base : entity?.name === 'camel' ? 0.09 : 0.225) * 2.108
+}
+
+// ---------------------------------------------------------------------------
+// Where it can go
+// ---------------------------------------------------------------------------
+
+/** stand(x, z, y) for a boat: the water cell at that level, with room for the hull on all four sides. */
+function waterStand (blockAt) {
+  const at = (x, y, z) => blockAt(new Vec3(x, y, z))
+  const open = (x, y, z) => {
+    const b = at(x, y, z); const up = at(x, y + 1, z)
+    return Boolean(b && up && WATER.test(b.name) && !WATER.test(up.name) && (up.boundingBox !== 'block' || up.name === 'lily_pad'))
+  }
+  return (x, z, y) => (open(x, y, z) && open(x + 1, y, z) && open(x - 1, y, z) && open(x, y, z + 1) && open(x, y, z - 1) ? { y } : null)
+}
+
+/**
+ * stand(x, z, y) for a horse in the middle of that column: the floor under its whole body (it is 1.4 blocks wide, so
+ * it rests on the highest block it overlaps), with room for it and the rider, and nothing harmful to step in.
+ * The same footprint the mover uses, so a route the planner finds is one the horse fits through: that keeps it one
+ * block clear of walls and trunks.
+ */
+function landStand (blockAt) {
+  return (x, z, y) => {
+    const cx = x + 0.5; const cz = z + 0.5
+    const top = supportTop(blockAt, cx, y, cz, STEED_HALF, { step: 1, down: 4 })
+    if (top === null) return null
+    if (collides(blockAt, cx, top, cz, STEED_HALF, STEED_HEIGHT)) return null
+    let wet = false
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        for (const yy of [Math.ceil(top) - 1, Math.floor(top + 0.01)]) {
+          const b = blockAt(new Vec3(x + dx, yy, z + dz))
+          if (!b) return null // not loaded: unknown ground
+          if (HAZARD.test(b.name)) return null
+          if (!dx && !dz && WATER.test(b.name)) wet = true
+        }
+      }
+    }
+    const chest = blockAt(new Vec3(x, Math.floor(top + 1.01), z))
+    if (chest && WATER.test(chest.name)) return null // deep water: a horse throws its rider there
+    return { y: top, cost: wet ? 2 : 0 }
+  }
+}
+
+/** Can it get from one cell to the next? (a horse climbs one block and drops three) */
+const landLink = (a, b) => b.y - a.y <= 1.001 && a.y - b.y <= 3.5
+const waterLink = (a, b) => a.y === b.y
+
+/**
+ * A* over columns. start: { x, z, y } (cell), goal: { x, z } (a point). Returns { path: [{ x, z, y }], reached },
+ * the path ending at the cell closest to the goal when it can't be reached (out of sight, or blocked), or null.
+ */
+function findPath ({ start, goal, near = 2, stand, link = () => true, maxNodes = 5000, radius = 96 }) {
+  const s0 = stand(start.x, start.z, start.y)
+  if (!s0) return null
+  const key = (x, z) => `${x},${z}`
+  const h = (x, z) => { const dx = Math.abs(goal.x - x - 0.5); const dz = Math.abs(goal.z - z - 0.5); return Math.max(dx, dz) + 0.414 * Math.min(dx, dz) }
+  const first = { x: start.x, z: start.z, y: s0.y, g: 0, f: h(start.x, start.z), prev: null }
+  const seen = new Map([[key(first.x, first.z), first]])
+  const heap = [first]
+  const push = (n) => { heap.push(n); let i = heap.length - 1; while (i > 0) { const p = (i - 1) >> 1; if (heap[p].f <= heap[i].f) break; [heap[p], heap[i]] = [heap[i], heap[p]]; i = p } }
+  const pop = () => {
+    const top = heap[0]; const last = heap.pop()
+    if (heap.length) {
+      heap[0] = last
+      for (let i = 0; ;) {
+        const l = 2 * i + 1; const r = l + 1; let m = i
+        if (l < heap.length && heap[l].f < heap[m].f) m = l
+        if (r < heap.length && heap[r].f < heap[m].f) m = r
+        if (m === i) break
+        [heap[m], heap[i]] = [heap[i], heap[m]]; i = m
+      }
+    }
+    return top
+  }
+  const cache = new Map()
+  const at = (x, z, y) => { const k = `${x},${z},${Math.round(y)}`; if (!cache.has(k)) cache.set(k, stand(x, z, y)); return cache.get(k) }
+  let best = first
+  let expanded = 0
+  const build = (n, reached) => { const path = []; for (let c = n; c; c = c.prev) path.unshift({ x: c.x, z: c.z, y: c.y }); return { path, reached } }
+  while (heap.length && expanded < maxNodes) {
+    const cur = pop()
+    if (cur.done) continue
+    cur.done = true
+    expanded++
+    if (Math.hypot(cur.x + 0.5 - goal.x, cur.z + 0.5 - goal.z) <= near) return build(cur, true)
+    if (h(cur.x, cur.z) < h(best.x, best.z)) best = cur
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+      const nx = cur.x + dx; const nz = cur.z + dz
+      if (Math.abs(nx - start.x) > radius || Math.abs(nz - start.z) > radius) continue
+      const st = at(nx, nz, cur.y)
+      if (!st || !link(cur, st)) continue
+      if (dx && dz) { // no cutting corners
+        const a = at(cur.x + dx, cur.z, cur.y); const b = at(cur.x, cur.z + dz, cur.y)
+        if (!a || !b || !link(cur, a) || !link(cur, b)) continue
+      }
+      const g = cur.g + (dx && dz ? 1.414 : 1) + (st.cost || 0) + Math.abs(st.y - cur.y) * 0.5
+      const k = key(nx, nz)
+      const old = seen.get(k)
+      if (old && old.g <= g) continue
+      const n = { x: nx, z: nz, y: st.y, g, f: g + h(nx, nz), prev: cur }
+      seen.set(k, n)
+      push(n)
+    }
+  }
+  return build(best, false)
+}
+
+// ---------------------------------------------------------------------------
+// The rider
+// ---------------------------------------------------------------------------
+
+class RideError extends Error {
+  constructor (code, message) { super(message); this.code = code; this.name = 'ActionError' }
+}
+
+/** Get off, in a way the server understands on every version. Returns true once it's off. */
+async function getOff (bot, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))) {
+  if (!bot.vehicle) return true
+  const modern = (() => { try { return bot.supportFeature('newPlayerInputPacket') } catch { return false } })()
+  const keys = (shift) => bot._client.write('player_input', { inputs: { forward: false, backward: false, left: false, right: false, jump: false, shift, sprint: false } })
+  if (modern) keys(true)
+  else bot.dismount()
+  for (let i = 0; i < 30 && bot.vehicle; i++) await sleep(50)
+  if (modern) keys(false)
+  return !bot.vehicle
+}
+
+class Rider {
+  constructor (bot, { log = null, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) } = {}) {
+    this.bot = bot
+    this.log = log
+    this.sleep = sleep
+  }
+
+  kind () { return vehicleKind(this.bot.vehicle) }
+
+  /** Is it the one steering? (the first one in a boat; a horse has one rider) */
+  drives () {
+    const v = this.bot.vehicle
+    if (!v) return false
+    const first = (v.passengers || [])[0]
+    return !first || first === this.bot.entity || first.id === this.bot.entity.id
+  }
+
+  /**
+   * Steer what it's riding to target { x, z }. Resolves { arrived, distance }: arrived false means it got as close
+   * as the water (or the ground) lets it. Throws RideError: NOT_RIDING, NOT_DRIVER, NO_CONTROL, STUCK, THROWN, TIMEOUT.
+   */
+  async go (target, { near = 3, signal = null, timeoutMs = 180000, isPaused = null } = {}) {
+    const bot = this.bot
+    const vehicle = bot.vehicle
+    const kind = this.kind()
+    if (!kind) throw new RideError('NOT_RIDING', vehicle ? `You can't steer a ${String(vehicle.name).replace(/_/g, ' ')}.` : 'You are not riding anything.')
+    if (!this.drives()) throw new RideError('NOT_DRIVER', 'Someone else is steering: you are the passenger.')
+    const blockAt = (p) => bot.blockAt(p)
+    const boat = kind === 'boat'
+    const modern = (() => { try { return bot.supportFeature('newPlayerInputPacket') } catch { return true } })()
+    const s = {
+      x: vehicle.position.x, y: vehicle.position.y, z: vehicle.position.z,
+      yaw: Number.isFinite(vehicle.yaw) ? wrap(180 - (vehicle.yaw * 180) / Math.PI) : 0,
+      vx: 0, vz: 0, spin: 0, v: 0, vy: 0, onGround: true
+    }
+    const seat = bot.entity.position.y - vehicle.position.y
+    const fixes = []
+    const onFix = (p) => { // the server didn't accept a move: it says where the vehicle really is
+      s.x = p.x; s.y = p.y; s.z = p.z; s.vx = 0; s.vz = 0; s.v = 0; s.vy = 0; s.spin = 0
+      if (Number.isFinite(p.yaw)) s.yaw = wrap(p.yaw)
+      fixes.push(Date.now())
+    }
+    bot._client.on('vehicle_move', onFix)
+    let lastKeys = ''
+    let lastPaddles = ''
+    const send = (keys) => {
+      const k = `${keys.forward}|${keys.back}|${keys.left}|${keys.right}`
+      bot._client.write('look', { yaw: s.yaw, pitch: 0, onGround: false, flags: { onGround: false, hasHorizontalCollision: false } })
+      if (k !== lastKeys) {
+        lastKeys = k
+        if (modern) bot._client.write('player_input', { inputs: { forward: Boolean(keys.forward), backward: Boolean(keys.back), left: Boolean(keys.left), right: Boolean(keys.right), jump: false, shift: false, sprint: false } })
+        else bot._client.write('steer_vehicle', { sideways: keys.left ? 1 : keys.right ? -1 : 0, forward: keys.forward ? 1 : keys.back ? -1 : 0, jump: 0 })
+      }
+      if (boat) {
+        const l = Boolean((keys.right && !keys.left) || keys.forward); const r = Boolean((keys.left && !keys.right) || keys.forward)
+        if (`${l}|${r}` !== lastPaddles) { lastPaddles = `${l}|${r}`; bot._client.write('steer_boat', { leftPaddle: l, rightPaddle: r }) }
+      }
+      bot._client.write('vehicle_move', { x: s.x, y: s.y, z: s.z, yaw: s.yaw, pitch: 0, onGround: boat ? false : s.onGround })
+      // Keep the library's picture of the world in step, so everything else (senses, distances) stays right.
+      const old = bot.entity.position.clone()
+      vehicle.position.set(s.x, s.y, s.z)
+      vehicle.yaw = Math.PI - rad(s.yaw)
+      bot.entity.position.set(s.x, s.y + seat, s.z)
+      bot.entity.yaw = Math.PI - rad(s.yaw)
+      bot.entity.velocity?.set?.(0, 0, 0)
+      bot.emit('move', old)
+    }
+    const idle = { forward: false, back: false, left: false, right: false }
+    const stand = boat ? waterStand(blockAt) : landStand(blockAt)
+    const link = boat ? waterLink : landLink
+    const cellOf = () => {
+      if (!boat) return { x: Math.floor(s.x), z: Math.floor(s.z), y: s.y }
+      const y = Math.floor(s.y)
+      const here = blockAt(new Vec3(Math.floor(s.x), y, Math.floor(s.z)))
+      return { x: Math.floor(s.x), z: Math.floor(s.z), y: here && WATER.test(here.name) ? y : y - 1 }
+    }
+    const started = Date.now()
+    const maxSpeed = boat ? 0 : steedSpeed(vehicle) * 0.9
+    let path = null; let idx = 0; let partial = false; let planAt = 0; let stuck = 0
+    let best = Infinity; let bestAt = Date.now()
+    const dist = () => Math.hypot(target.x - s.x, target.z - s.z)
+    let arrived = false
+    try {
+      while (true) {
+        if (signal?.aborted) { const e = new Error('aborted'); e.code = 'ABORTED'; throw e }
+        if (!bot.vehicle) throw new RideError('THROWN', boat ? 'You are out of the boat (it broke or you were pushed out).' : 'It threw you off.')
+        const now = Date.now()
+        if (dist() <= near) { arrived = true; break }
+        if (now - started > timeoutMs) throw new RideError('TIMEOUT', `Didn't get there in ${Math.round(timeoutMs / 1000)} s (still ${Math.round(dist())} blocks away).`)
+        while (fixes.length && now - fixes[0] > 5000) fixes.shift()
+        if (fixes.length >= 12) throw new RideError('NO_CONTROL', boat ? 'The server keeps pulling the boat back: you are not the one steering it.' : 'It does not answer the reins: it needs a saddle (and to be tamed) to be steered.')
+        if (isPaused?.()) { send(idle); await this.sleep(50); continue }
+        if (!path || idx >= path.length || stuck > 20 || (partial && now - planAt > 4000)) {
+          const plan = findPath({ start: cellOf(), goal: target, near: Math.max(1.5, near - 0.5), stand, link })
+          planAt = now; stuck = 0
+          if (!plan || plan.path.length < 2) {
+            if (plan && !plan.reached && dist() <= near + 6) break // as close as it gets
+            throw new RideError('STUCK', boat ? 'No open water to steer through from here.' : 'No way through for a horse from here.')
+          }
+          path = plan.path; idx = 1; partial = !plan.reached
+        }
+        // The next point to aim at: a little ahead on the path when the way there is clear.
+        const reach = boat ? 1.6 : 0.9
+        while (idx < path.length - 1 && Math.hypot(path[idx].x + 0.5 - s.x, path[idx].z + 0.5 - s.z) < reach) idx++
+        const end = idx === path.length - 1
+        if (end && Math.hypot(path[idx].x + 0.5 - s.x, path[idx].z + 0.5 - s.z) < reach) {
+          if (!partial) { arrived = dist() <= near + 1; break }
+          path = null; continue // the end of what it could see: look again from here
+        }
+        const wp = path[idx]
+        const tx = wp.x + 0.5; const tz = wp.z + 0.5
+        let keys
+        const before = { x: s.x, z: s.z }
+        if (boat) {
+          keys = boatKeys(s, tx, tz, end && !partial ? near : 0)
+          const next = boatStep({ ...s }, keys)
+          if (collides(blockAt, next.x, s.y, next.z, BOAT_HALF, BOAT_HEIGHT)) { s.vx = 0; s.vz = 0; s.spin = next.spin; s.yaw = next.yaw; stuck += 4 } else Object.assign(s, next)
+        } else {
+          const want = yawTo(tx - s.x, tz - s.z)
+          const off = Math.abs(wrap(want - s.yaw))
+          const remaining = dist()
+          const step = steedStep(s, want, off > 70 ? 0.25 : remaining < 4 ? 0.5 : 1, maxSpeed)
+          keys = { forward: true, back: false, left: false, right: false }
+          if (!moveSteed(blockAt, s, step.dx, step.dz)) { s.v = 0; stuck += 4 }
+        }
+        if (Math.hypot(s.x - before.x, s.z - before.z) < 0.01) stuck++
+        else stuck = Math.max(0, stuck - 1)
+        send(keys)
+        const d = dist()
+        if (d < best - 0.5) { best = d; bestAt = now }
+        if (now - bestAt > 20000) throw new RideError('STUCK', `Not getting any closer (still ${Math.round(d)} blocks away).`)
+        await this.sleep(50)
+      }
+      // Let it run out instead of stopping dead.
+      for (let i = 0; i < 40 && bot.vehicle; i++) {
+        if (boat) {
+          const next = boatStep({ ...s }, idle)
+          if (collides(blockAt, next.x, s.y, next.z, BOAT_HALF, BOAT_HEIGHT)) break
+          Object.assign(s, next)
+          if (Math.hypot(s.vx, s.vz) < 0.03) break
+        } else {
+          const step = steedStep(s, s.yaw, 0, maxSpeed)
+          if (s.v < 0.02 || !moveSteed(blockAt, s, step.dx, step.dz)) break
+        }
+        send(idle)
+        await this.sleep(50)
+      }
+    } finally {
+      bot._client.removeListener('vehicle_move', onFix)
+      if (bot.vehicle) { try { send(idle) } catch { /* the connection went */ } }
+    }
+    return { arrived, distance: Math.round(dist()) }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Actions
+// ---------------------------------------------------------------------------
+
+/** The point a pathfinder goal is about, if it has one that stays put. */
+function goalPoint (goal) {
+  if (!goal) return null
+  if (goal.entity?.position) return { x: goal.entity.position.x, z: goal.entity.position.z, moving: true }
+  return Number.isFinite(goal.x) && Number.isFinite(goal.z) ? { x: goal.x + 0.5, z: goal.z + 0.5 } : null
+}
+
+/**
+ * Called by gotoGoal when it's sitting on something: far from a fixed goal and steering, it rides there; then, unless
+ * that was enough, it gets off so the walking can start.
+ */
+async function beforeWalking (ctx, goal) {
+  const { bot } = ctx
+  if (!bot.vehicle) return
+  const rider = new Rider(bot, { log: ctx.log })
+  const p = goalPoint(goal)
+  if (p && !p.moving && rider.kind() && rider.drives() && Math.hypot(p.x - bot.entity.position.x, p.z - bot.entity.position.z) > 12) {
+    try { await rider.go(p, { near: 3, signal: ctx.signal, isPaused: ctx.isPaused }) } catch (err) {
+      if (err.code === 'ABORTED') throw err
+      ctx.log?.debug?.(`riding there failed: ${err.message}`)
+    }
+    if (goal.isEnd?.(bot.entity.position.floored())) return
+  }
+  await getOff(bot)
+}
+
+function install (ACTIONS, h, SHORT = {}) {
+  const { argString, ActionError, sleep, gotoGoal, goals, findInventoryItem, throwIfAborted, collectNearbyDrops } = h
+  const near = (bot, pred, max) => Object.values(bot.entities).filter((e) => e !== bot.entity && e.position && e.position.distanceTo(bot.entity.position) < max && pred(e))
+    .sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position))[0]
+  const waitFor = async (fn, ms) => { for (let t = 0; t < ms; t += 50) { if (fn()) return true; await sleep(50) } return Boolean(fn()) }
+
+  /** Put the boat it carries on water within reach (walking to water first). Returns the boat entity. */
+  async function launchBoat (ctx, item) {
+    const { bot } = ctx
+    const water = bot.registry.blocksByName.water?.id
+    const find = (max) => bot.findBlocks({ matching: water, maxDistance: max, count: 60 })
+      .filter((p) => { const up = bot.blockAt(p.offset(0, 1, 0)); return up && up.boundingBox === 'empty' && !WATER.test(up.name) && waterStand((q) => bot.blockAt(q))(p.x, p.z, p.y) })
+      .sort((a, b) => a.distanceTo(bot.entity.position) - b.distanceTo(bot.entity.position))[0]
+    let spot = find(5)
+    if (!spot) {
+      const far = find(48)
+      if (!far) throw new ActionError('NO_WATER', 'No open water within 48 blocks to put the boat on.')
+      await gotoGoal(ctx, new goals.GoalNear(far.x, far.y, far.z, 3), { timeoutMs: 60000, label: 'the water' })
+      spot = find(5)
+      if (!spot) throw new ActionError('NO_WATER', 'Got to the shore but the water here is too tight for a boat.')
+    }
+    await bot.equip(item, 'hand')
+    const have = new Set(Object.keys(bot.entities))
+    await bot.lookAt(spot.offset(0.5, 0.9, 0.5), true)
+    bot.activateItem()
+    let boat = null
+    await waitFor(() => { boat = Object.values(bot.entities).find((e) => !have.has(String(e.id)) && BOAT.test(e.name || '') && e.position.distanceTo(spot) < 6); return boat }, 2000)
+    if (!boat) throw new ActionError('FAILED', 'The boat did not go onto the water (something is in the way, or it is too far).')
+    return boat
+  }
+
+  ACTIONS.rideTo = {
+    description: 'Travel by boat or on horseback, steering it yourself. Fast over water: a boat you are in, one next to you, or one you carry (put on the water, picked up again after). Fast over land: a horse, donkey, mule or camel you tamed, with a saddle on. Where: x and z, a place you know ("home", "the village"), or a player.',
+    params: { x: 'number, optional', z: 'number, optional', place: 'optional: a place you know', playerName: 'optional: go to this player', by: 'optional: boat | horse' },
+    async run (ctx, args) {
+      const { bot } = ctx
+      const me = bot.entity.position
+      let target = null
+      let label = 'there'
+      if (Number.isFinite(Number(args.x)) && Number.isFinite(Number(args.z)) && args.x !== '' && args.z !== '') target = { x: Number(args.x) + 0.5, z: Number(args.z) + 0.5 }
+      const who = argString(args, 'playerName', { def: '' })
+      if (!target && who) {
+        const e = Object.values(bot.players).find((p) => p.username.toLowerCase() === who.toLowerCase())?.entity
+        if (!e) throw new ActionError('NOT_FOUND', `You can't see ${who} from here.`)
+        target = { x: e.position.x, z: e.position.z }; label = who
+      }
+      const place = argString(args, 'place', { def: '' })
+      if (!target && place) {
+        const p = ctx.places?.resolve?.(place, me, ctx.dimension())
+        if (!p) throw new ActionError('NOT_FOUND', `You don't know a place called "${place}".`)
+        target = { x: p.x + 0.5, z: p.z + 0.5 }; label = p.label
+      }
+      if (!target) throw new ActionError('INVALID_ARGS', 'Say where: x and z, a place you know, or a player.')
+      const by = argString(args, 'by', { def: '' }).toLowerCase()
+      const rider = new Rider(bot, { log: ctx.log })
+      let launched = null
+      if (bot.vehicle && !rider.kind()) await getOff(bot, sleep)
+      if (!bot.vehicle) {
+        const steed = by !== 'boat' && near(bot, (e) => STEED.test(e.name || '') && !(e.passengers || []).length && ctx.places?.isPet?.(e), 24)
+        const boatItem = bot.inventory.items().find((i) => BOAT.test(i.name))
+        const freeBoat = by !== 'horse' && near(bot, (e) => BOAT.test(e.name || '') && !(e.passengers || []).length, 8)
+        if (steed && (by === 'horse' || (!freeBoat && !boatItem))) {
+          await gotoGoal(ctx, new goals.GoalFollow(steed, 2), { timeoutMs: 20000, label: `your ${steed.name}` }).catch((e) => { if (e.code === 'ABORTED') throw e })
+          const saddle = findInventoryItem(bot, 'saddle')
+          if (saddle) { // 1.21.5+: a click with the saddle puts it on
+            await bot.equip(saddle, 'hand')
+            await bot.lookAt(steed.position.offset(0, 1, 0), true)
+            await bot.activateEntity(steed).catch(() => {})
+            await sleep(300)
+          }
+          if (!bot.vehicle) { if (bot.heldItem) await bot.unequip('hand').catch(() => {}); bot.mount(steed) }
+        } else if (freeBoat) {
+          await gotoGoal(ctx, new goals.GoalFollow(freeBoat, 2), { timeoutMs: 20000, label: 'the boat' }).catch((e) => { if (e.code === 'ABORTED') throw e })
+          bot.mount(freeBoat)
+        } else if (boatItem && by !== 'horse') {
+          launched = await launchBoat(ctx, boatItem)
+          bot.mount(launched)
+        } else {
+          throw new ActionError('NOTHING_TO_RIDE', by === 'horse' ? 'No horse of yours nearby (tameAnimal one first; it needs a saddle).' : 'Nothing to ride here: carry a boat (5 planks) for water, or tame a horse and saddle it.')
+        }
+        if (!await waitFor(() => bot.vehicle, 2500)) throw new ActionError('FAILED', "Couldn't get on.")
+      }
+      throwIfAborted(ctx)
+      const kind = rider.kind()
+      const from = Math.round(Math.hypot(target.x - me.x, target.z - me.z))
+      let res
+      try {
+        res = await rider.go(target, { near: 3, signal: ctx.signal, isPaused: ctx.isPaused, timeoutMs: Math.min(600000, 30000 + from * 600) })
+      } catch (err) {
+        if (err.code === 'ABORTED') throw err
+        throw new ActionError(err.code || 'FAILED', err.message)
+      }
+      if (kind === 'boat') {
+        const boat = bot.vehicle
+        await getOff(bot, sleep)
+        await sleep(400)
+        if (launched && boat && bot.entities[boat.id]) { // its own boat: take it along
+          for (let i = 0; i < 14 && bot.entities[boat.id]; i++) { await bot.lookAt(boat.position.offset(0, 0.3, 0), true).catch(() => {}); bot.attack(boat); await sleep(250) }
+          await collectNearbyDrops?.(ctx, bot.entity.position, 5, 5000).catch(() => {})
+        }
+      }
+      const what = kind === 'boat' ? 'by boat' : `on your ${String(bot.vehicle?.name || 'horse').replace(/_/g, ' ')}`
+      return res.arrived
+        ? `Travelled ${from} blocks ${what} to ${label}.${kind === 'steed' ? ' You are still mounted (dismount gets off).' : ''}`
+        : `Went ${what} as far as ${kind === 'boat' ? 'the water goes' : 'it could'}: ${label} is still ${res.distance} blocks away${kind === 'boat' ? ', on foot from here' : ''}.`
+    }
+  }
+
+  // The library's dismount presses jump on 1.21.3+, which doesn't get anyone off anything: use the sneak key.
+  ACTIONS.dismount = {
+    description: 'Get off whatever you are riding.',
+    params: {},
+    async run (ctx) {
+      if (!ctx.bot.vehicle) return 'You are not riding anything.'
+      return await getOff(ctx.bot, sleep) ? 'Got off.' : 'Still on it: it would not let you off.'
+    }
+  }
+
+  SHORT.rideTo = 'travel by boat (over water) or on your saddled horse, steering it (x, z | place | playerName)'
+  SHORT.dismount = 'get off what you are riding'
+}
+
+module.exports = { install, Rider, RideError, findPath, waterStand, landStand, landLink, waterLink, boatStep, boatKeys, steedStep, moveSteed, steedSpeed, collides, supportTop, vehicleKind, getOff, beforeWalking, goalPoint, BOAT, STEED }
