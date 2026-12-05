@@ -37,6 +37,7 @@ const { Autopilot } = require('./basics')
 const { RecipeBook } = require('./recipes')
 const { nextAcquireStep, foodTarget } = require('./acquire')
 const F3_FACT = 'f3 coordinates debug screen' // knownFacts key (knowledge.js)
+const SPEAR_FACT = 'spear tricks reach swap lunge swap mounted charge' // knownFacts key: someone explained what a spear is good for
 const { judgeDrop } = require('./pickup')
 const { Vec3 } = require('vec3')
 const commonsense = require('./commonsense')
@@ -282,6 +283,9 @@ const DEFAULT_CONFIG = {
     commandPrefix: '!',
     startingGoal: '', // old name for goals.current (still works)
     menuTime: true, // crafting, furnaces, chests and armor take time in the menu, longer for beginners
+    // The weapon it has made its own: 'auto' (what its personality says, e.g. "a spear main"; otherwise none: sword or axe like
+    // most players) | sword | axe | mace | trident | spear. Only a spear main makes spears and fights with one first.
+    mainWeapon: 'auto',
     sprintJump: true, // experienced players (parkour level 3+) sprint-jump along long straight flat paths, like real players do
     humanKeys: true, // walk paths with WASD like a person: the camera leads, W+A/D curve around corners (look.js)
     aimProfile: '', // a recording of your own aim (npm run record, then npm run analyze-motion): the bot turns at your speed and accuracy
@@ -2740,6 +2744,7 @@ const SETTABLE = {
   'senses.suspicionThreshold': num(0.2, 5),
   'behavior.respectPrivateChests': BOOL,
   'behavior.noGrief': BOOL,
+  'behavior.mainWeapon': oneOf('auto', 'sword', 'axe', 'mace', 'trident', 'spear'),
   'busyWork.enabled': BOOL,
   'emotions.enabled': BOOL,
   'emotions.volatility': num(0, 3),
@@ -4866,6 +4871,8 @@ class Agent {
     this.social = new SocialModel(this, saved.social)
     this.tasks = new TaskManager(this, saved.tasks)
     this.intelligence = new Intelligence(() => this.config.intelligence, saved.intelligence)
+    // What kind of fighter it is, for the fight loop (intelligence.combatProfile).
+    this.intelligence.fighter = () => ({ mainWeapon: this.mainWeapon(), spearTricks: this.intelligence.knowledgeTier() >= 5 || Boolean(this.knownFacts?.has(SPEAR_FACT)) })
     this.parkour = new ParkourSkill(this, saved.parkour)
     this.longMemory = new LongTermMemory(this, saved.memories)
     this.recipes = new RecipeBook(this, saved.recipes)
@@ -4925,6 +4932,12 @@ class Agent {
     if (!this.knownFacts.has(F3_FACT) && /\bf3\b/i.test(text) && /coord|position|where|debug|xyz/i.test(text)) {
       this.knownFacts.add(F3_FACT)
       this.memory.addEvent('learned', `${from ? `${from} told you` : 'You learned'}: F3 shows your coordinates. Now you always know where you are.`)
+      this.learning.markDirty()
+    }
+    // Someone explaining what a spear is for (the swaps, the charge from a horse): from then on it knows.
+    if (!this.knownFacts.has(SPEAR_FACT) && /\b(spear|lance)s?\b/i.test(text) && /(reach|lunge|attribute)[ -]?swap|swap(ping)? (to|from|with)|(on|from) (a |your |the )?(horse|camel|mount)|mounted|while riding/i.test(text)) {
+      this.knownFacts.add(SPEAR_FACT)
+      this.memory.addEvent('learned', `${from ? `${from} told you` : 'You learned'} what a spear is good for: swapping to it for the reach or the lunge, and charging with it from a horse.`)
       this.learning.markDirty()
     }
     for (const f of knowledge.learnFrom(text, this.knowledgeOpts(), chance)) {
@@ -5118,6 +5131,8 @@ class Agent {
       dim: String(bot.game?.dimension || 'overworld').replace('minecraft:', '').replace(/^the_/, ''),
       layout: s.layout,
       tier: this.intelligence.knowledgeTier(),
+      mainWeapon: this.mainWeapon(),
+      spears: Boolean(bot.registry.itemsByName.wooden_spear),
       freeSlots: bot.inventory.emptySlotCount(),
       bedKnown: Boolean(this.places?.bed),
       homeKnown: Boolean(this.places?.home),
@@ -5214,6 +5229,17 @@ class Agent {
 
   /** survival | creative | adventure | spectator, as the server says. */
   gameMode () { return this.bot?.game?.gameMode || 'survival' }
+
+  /**
+   * The weapon it has made its own, or null (most players: whatever sword or axe is best). Set in behavior.mainWeapon,
+   * or said by its personality ("a spear main", "fights with an axe").
+   */
+  mainWeapon () {
+    const set = String(this.config.behavior.mainWeapon || 'auto').toLowerCase()
+    if (set !== 'auto') return set
+    const p = this.personality || {}
+    return require('./spear').chosenWeapon([p.setupDescription, p.description, ...(Array.isArray(p.traits) ? p.traits : []), ...(Array.isArray(p.likes) ? p.likes : [])].filter((x) => typeof x === 'string').join('. '))
+  }
 
   /** Does it see its own coordinates? Only with the F3 screen: it has to know the key, and the server must not hide it. */
   coordsKnown () {

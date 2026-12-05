@@ -379,6 +379,10 @@ In game: `!obey`, `!obey Steve 0.8`, `!obey player 0.2`, `!obey who trusted`, `!
 - **`rethinkSeconds`:** reflexes start fights instantly, but during a fight with a player, every N seconds the AI decides whether to **keep going, stop or run**. The fight continues while it thinks. `0` = let fights run their course.
 - **Talking it out of a fight:** players can say "sorry", "stop" or "truce". It decides on the spot from liking, trust, forgiveness and whether they're still swinging (`reflexes.truce`).
 - **`protectedPlayers`:** never attacked, no matter what.
+- **Its own weapon (`behavior.mainWeapon`):** `auto` (default), `sword`, `axe`, `mace`, `trident` or `spear`.
+  - `auto` reads its personality: "a spear main" or "fights with an axe" there makes that its weapon. With nothing said it fights with the best sword or axe, like most players.
+  - Only a **spear main** makes spears and fights with one first. Any other bot leaves spears alone, unless it's a good fighter who knows what they're for (then it uses one it happens to have next to its real weapon, and charges with it from a horse).
+  - Example: `npm run set -- behavior.mainWeapon spear`, or in game `!set behavior.mainWeapon spear`.
 
 ---
 

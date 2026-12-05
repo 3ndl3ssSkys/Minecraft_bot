@@ -44,6 +44,45 @@ assert.ok(planFlick(0, 0, 120 * DEG, 0, 0.5, 1, { react: false })[0][0] !== 0)
 // a 180 by a low-sensitivity master: two swipes with a lift between
 assert.ok(stats(0.97, 180).midPause > 0.8, 'a lift in the middle of a 180')
 
+// What other players see: Mineflayer sends turns at no more than physics.yawSpeed. Shaped turns have to get through.
+{
+  const b = new EventEmitter()
+  b.entity = { yaw: 0, pitch: 0, position: { x: 0, y: 64, z: 0 } }
+  b.physics = { yawSpeed: 3, pitchSpeed: 3 }
+  b.look = async (yaw, pitch) => { b.entity.yaw = yaw; b.entity.pitch = pitch }
+  let on = true
+  require(path.join(__dirname, '..', 'look.js')).installHumanInput(b, { skill: () => 0.6, enabled: () => on })
+  b.look(1, 0, true)
+  const fastest = Math.max(...[0.2, 0.6, 0.97].flatMap((s) => { const pts = planFlick(0, 0, 150 * DEG, 0, s, 0.6); return pts.slice(1).map((p, i) => Math.abs(p[0] - pts[i][0])) }))
+  assert.ok(b.physics.yawSpeed * 0.05 > fastest, `the quickest tick of a flick (${(fastest / DEG).toFixed(1)}°) fits under what gets sent (${(b.physics.yawSpeed * 0.05 / DEG).toFixed(1)}°)`)
+  on = false
+  b.look(0, 0, true)
+  assert.equal(b.physics.yawSpeed, 3, 'the library\'s own pace when the shaping is off')
+}
+
+// In a fight the camera lags the aim; settle() waits until it is there (or hurries the rest), so a throw goes where it was aimed.
+async function settles () {
+  const b = new EventEmitter()
+  b.entity = { yaw: 0, pitch: 0, position: { x: 0, y: 64, z: 0 } }
+  b.look = async (yaw, pitch) => { b.entity.yaw = yaw; b.entity.pitch = pitch }
+  require(path.join(__dirname, '..', 'look.js')).installHumanInput(b, { skill: () => 0.5, combat: () => true })
+  const ticking = setInterval(() => b.emit('physicsTick'), 50)
+  await b.look(0, -Math.PI / 2, true) // "at my feet", as the fight code asks
+  assert.ok(Math.abs(b.entity.pitch) < 0.2, 'the look returns before the camera has moved')
+  await b._human.settle(600)
+  clearInterval(ticking)
+  assert.ok(Math.abs(b.entity.pitch + Math.PI / 2) < 8 * DEG, `looking down before it lets go (${(b.entity.pitch / DEG).toFixed(0)}°)`)
+  // Nothing ticking (the body is held): it hurries the rest instead of waiting for ever.
+  const c = new EventEmitter()
+  c.entity = { yaw: 0, pitch: 0, position: { x: 0, y: 64, z: 0 } }
+  c.look = async (yaw, pitch) => { c.entity.yaw = yaw; c.entity.pitch = pitch }
+  require(path.join(__dirname, '..', 'look.js')).installHumanInput(c, { skill: () => 0.5, combat: () => true })
+  await c.look(2, 0.3, true)
+  const t0 = Date.now()
+  assert.equal(await c._human.settle(120), false)
+  assert.ok(Date.now() - t0 < 400 && Math.abs(c.entity.yaw - 2) < 1e-6 && Math.abs(c.entity.pitch - 0.3) < 1e-6)
+}
+
 // Tracking: follows where the target was a moment ago; a master keeps up better than a beginner.
 async function track (skill) {
   const b = new EventEmitter()
@@ -61,6 +100,7 @@ async function track (skill) {
   return err / 39 / DEG
 }
 ;(async () => {
+  await settles()
   const eb = await track(0.08)
   const em = await track(0.97)
   assert.ok(em < eb, `a master tracks closer (${em.toFixed(1)}° vs ${eb.toFixed(1)}° behind)`)

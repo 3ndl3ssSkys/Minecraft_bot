@@ -161,6 +161,7 @@
     "commandPrefix": "!",
     "startingGoal": "",
     "menuTime": true,
+    "mainWeapon": "auto",
     "sprintJump": true,
     "humanKeys": true,
     "aimProfile": "",

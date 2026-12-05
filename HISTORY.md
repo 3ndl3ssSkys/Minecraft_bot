@@ -1145,7 +1145,7 @@ Its split (a fast hands layer plus a slow brain with task memory) is the same de
 - **Acting while thinking (`Brain.startMeanwhile`):** the moment a model call starts, the body starts the top option that is safe to start and drop, as its first real step, and chains up to 8 steps. The answer adopts that work, lets it finish, or aborts it. When the block it needs isn't around it explores once; a failed step isn't repeated through another option.
 
 **Answers given:**
-- **Door climbing:** it didn't know. It's an old bug (closing a door on yourself pushes you up; Mojang's tracker lists it for 1.7 to 1.9), and nothing found says it still works on 26.1. The note tells the bot to try it somewhere safe, not to rely on it.
+- **Door climbing:** it didn't know. It's an old trick (jumping at a closed door, you catch the top of its lower half and climb it; Mojang's tracker lists it for 1.7.9 up to the 1.9 snapshots, marked Won't Fix), and nothing found says it still works on 26.1. (§45 first described it as closing a door on yourself; the bug report says otherwise, corrected in §46.) The note tells the bot to try it somewhere safe, not to rely on it.
 - **Air under water:** it knew the door pocket (Masters only) and the potion. Now it knows and uses bubble columns, doors and buckets, and knows about Respiration, turtle shells, conduits and that signs, ladders and the like hold air too.
 
 **Research:** minecraft.wiki still can't be opened from the cloud session; facts came from web searches.
@@ -1161,6 +1161,37 @@ Its split (a fast hands layer plus a slow brain with task memory) is the same de
 **Not verified:** anything here on a real server. flying-squid has no End, no boats that move, no spears, no drowning. The first vanilla sessions should try a boat trip, a spear jab and the air tricks, and the log will show which need fixing.
 
 **Left out on purpose:** minecarts, pigs and striders, jumping a horse over gaps, ice-road boating, flying a happy ghast; the End after the dragon (gateway, cities, elytra); searching stronghold corridors like a person (it goes straight to the portal room once inside).
+
+## 46. Who uses a spear; a sources file; how natural it moves
+
+**Asked:**
+1. "make sure to list all sources ever used somewhere in the github called "info-sources", make this md file with each of the sources, and a quick brief of what you used from them."
+2. Only a bot that chooses to be a spear expert and main would main that weapon, unless it knew the advantages and how to attribute swap or properly use it on a horse. "Very few people I know even craft it at all."
+3. "How natural does the bot's movement look like": walking, sprint jumping, navigation around blocks, avoiding obstacles, changes with players nearby, avoiding dangers or lack of awareness, camera movement, item switching.
+
+**Built:**
+- **`info-sources.md`:** every source by topic with what was used, how it was reached (most game facts through search digests, since the wiki can't be opened from the cloud session), and where a link was never recorded. Sources came from this session's record, the answers' source lists, and the research notes in this file. CLAUDE.md now says to add each new source there.
+- **Spear roles (`spear.role`, `spear.abilities`):**
+  - `main`: it chose the spear (`behavior.mainWeapon: spear`, `!set`, or a personality that says "a spear main" / "fights with a lance"). Makes spears instead of swords, fights with it first, charges on foot, two levels ahead with it.
+  - `expert`: knows the tricks (knowledge tier 5+, or told about swaps or mounted charges in chat) and is a good fighter (combat level 4+). Doesn't make one; uses one it has next to its real weapon.
+  - `none`: everyone else. A level-4 bot with a sword and a spear used to poke with the spear; now it leaves it alone.
+- **`behavior.mainWeapon`** (auto / sword / axe / mace / trident / spear): that weapon comes first in the fight kit.
+- **Mounted charge:** `Rider.charge` (straight at the target, looking down the spear, through and out the other side; stops before drops, lava and walls) and `combat.lancePasses` (up to five passes, then down to finish on foot).
+- **Notes:** "hardly anyone makes a spear" (tier 3), the charge from the saddle (5), reach and lunge swaps (6); the attribute-swapping note corrected (works on 26.1; removed in a 26.2 pre-release and put back as unsupported).
+- **Not built:** the same-tick attribute swap itself. The order of the two packets couldn't be confirmed from here.
+
+**Correction to §45:** the door-climbing trick is jumping at a closed door and catching its lower half (MC-54255, 1.7.9 to the 1.9 snapshots, Won't Fix), not closing a door on yourself.
+
+**How natural it moves** (read from the code by a separate review, the main claims then checked by hand; nothing was watched on a server):
+- **Good:** the camera (reaction pause, undershoot and correction, tracking lag, glances), curving with W+A/D, sprint a beat late, standing still to type, late and fumbled fall saves, menu time for crafting and chests.
+- **Two defects fixed:**
+  - Mineflayer sends turns at no more than 172°/s, so every quick flick reached other players as one even sweep and clicks went out before the head arrived. The cap is lifted while look.js shapes the turn.
+  - In a fight, aiming returns at once and the camera follows with a lag, so a splash potion "at its feet", a pearl, a bucket or a spear jab could go out pointing the old way. They now wait for the aim (`settle`).
+- **Still open, most visible first:** the dead stop and snap to the block centre at every arrival; grid-shaped routes; a head that never leaves the path while walking; never facing the person it follows or who speaks to it mid-action; sprint-jumping every short straight, next to people and along ledges; walking through players and mobs; blind to mobs during an action yet all-seeing within 12 blocks at every level; items appearing in the hand in one tick from the backpack; standing like a statue when idle; doors left open and needless bridging. The list with code locations is in CLAUDE.md.
+
+**Tested:** `test/endgame.test.js` (roles, abilities, personality wording, the kit order, strategy rows, notes), `test/steering.test.js` (a lance pass on a flat field, a cliff, lava, not on a horse), `test/look.test.js` (the turn cap, settling in a fight). Full suite passes.
+
+**Not verified:** a mounted charge or any spear hit on a real server; what other players actually see of the turns now.
 
 ## Where it stands now
 

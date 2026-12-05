@@ -1,0 +1,153 @@
+# Information sources
+
+Every outside source this project has drawn on, with a short note on what was taken from it. Kept so that a claim in the code, the knowledge notes or the docs can be traced back and re-checked.
+
+**How to read it**
+
+- **Reached how:** most game facts came through web searches, which return a digest of each page. `minecraft.wiki`, `huggingface.co`, `ollama.com` and `mctrainer.club` can't be opened directly from the cloud sessions this was built in, so those pages were read as search digests, not in full. Pages on `raw.githubusercontent.com` and GitHub were read directly.
+- **Confidence:** a search digest can be wrong or out of date. Where a fact mattered and could not be confirmed, the bot's note says so, or the code checks itself and falls back (the spear jab, door climbing, attribute swapping).
+- **Older work:** for the first part of the project only the sources named in [HISTORY.md](HISTORY.md) are known; where no link was recorded, the entry says so rather than guess one.
+- **Keeping it current:** when a new source is used, add it here in the same change.
+
+## Game versions and official notes
+
+| Source | What was used |
+| --- | --- |
+| [Minecraft Java Edition 26.1 (minecraft.net)](https://www.minecraft.net/en-us/article/minecraft-java-edition-26-1) | What changed in 26.1, the version the bot's library tops out at and the user's server runs. |
+| [Java Edition 26.1 (Minecraft Wiki)](https://minecraft.wiki/w/Java_Edition_26.1) and [development versions](https://minecraft.wiki/w/Java_Edition_26.1/Development_versions) | Combat-related changes in 26.1, including the stricter speed needed for a spear charge to dismount a rider. |
+| [Minecraft Java Edition 1.21.11, Mounts of Mayhem (release notes)](https://feedback.minecraft.net/hc/en-us/articles/41809981427213-Minecraft-Java-Edition-1-21-11-Mounts-of-Mayhem) | Spears: the jab, the charge, the Lunge enchantment, reach and attack speeds; the nautilus. |
+| [Snapshot 25w43a (minecraft.net)](https://www.minecraft.net/en-us/article/minecraft-snapshot-25w43a) | First details of the spear's two attacks. |
+| [Snapshot 24w37a (minecraft.net)](https://www.minecraft.net/en-us/article/minecraft-snapshot-24w37a) | Ender pearls loading chunks while the thrower is online (1.21.2). |
+| [Minecraft server download (minecraft.net)](https://www.minecraft.net/download/server) | Linked in START-HERE as where the official server comes from. |
+
+## Fighting technique and PvP
+
+| Source | What was used |
+| --- | --- |
+| [Tutorial: PvP, Java Edition (Minecraft Wiki)](https://minecraft.wiki/w/Tutorial:PvP_(Java_Edition)) | Crits, sprint resets (w-taps), combos, shield play: the technique notes by level. |
+| [Blocking (Minecraft Wiki)](https://minecraft.wiki/w/Blocking) | An axe hit disables a shield for 5 seconds (100 ticks). |
+| [Shield disabling guide (MCTrainer)](https://mctrainer.club/guides/shield-disabling) | The axe-then-mace "stun slam" against a raised shield. |
+| [Attribute swapping guide (MCTrainer)](https://mctrainer.club/guides/attribute-swapping) | What attribute swapping is and that it is treated as an exploit. |
+| [Tutorial: Attribute swapping (Minecraft Wiki)](https://minecraft.wiki/w/Tutorial:Attribute_swapping) | One item's attributes with another's enchantments for a single hit; reach swaps and lunge swaps with a spear; removed in 26.2 pre-release 2 and put back in pre-release 3. |
+| [Attribute swapping still works in Minecraft 26.3 (Gamermarkt)](https://www.gamermarkt.com/blog/minecraft-attribute-swapping-exploit-fix-explained/) | The dates of the removal and the revert, Mojang calling it unsupported, and that it still works after 26.2. |
+| [Attribute Swap Fixer (Modrinth)](https://modrinth.com/plugin/attribute-swap-fixer?version=1.21.11) and [Attribute Swap Unpatched (Modrinth)](https://modrinth.com/mod/attribute-swap-unpatched) | That servers patch the trick out, and that others restore it: the "check the rules first" part of the note. |
+| [Revert attribute swapping changes](https://feedback.minecraft.net/hc/en-us/community/posts/46289008937357-Revert-attribute-swapping-changes) and [Fix attribute swapping](https://feedback.minecraft.net/hc/en-us/community/posts/44911670831629-Fix-Attribute-Swapping) (Mojang feedback site) | Players' own descriptions of why they use spears: lunge swaps, reach, speed-based damage. Opinion, not documentation. |
+
+## Spears
+
+| Source | What was used |
+| --- | --- |
+| [Spear (Minecraft Wiki)](https://minecraft.wiki/w/Spear) and [Spear (Minecraft Fandom)](https://minecraft.fandom.com/wiki/Spear) | Jab reach (2 to 4.5 blocks), charge damage from closing speed, tiers. |
+| [Spear guide (PCGamesN)](https://www.pcgamesn.com/minecraft/spear) | How the charge and Lunge are used in play. |
+| [Spear weapon guide (minecraft-guides.com)](https://www.minecraft-guides.com/vanilla/weapons/spear/) | Mounted charges from a horse, camel or nautilus; netherite spear numbers (5 jab damage, 1.2× charge). |
+| [Backported Spears (Modrinth)](https://modrinth.com/mod/backported-spears) | A description of the 1.21.11 behaviour it copies: swaps bypass the spear's minimum attack charge; a fast charge knocks riders off. A mod page, so second-hand. |
+| EndlessSkys (the project's owner), in conversation | That very few players craft a spear at all: only a spear main, or someone who knows the swaps or the mounted charge, uses one. This set who uses spears in `spear.js`. |
+
+## The spear's network packet
+
+| Source | What was used |
+| --- | --- |
+| [minecraft-data 1.21.11 proto.yml](https://raw.githubusercontent.com/PrismarineJS/minecraft-data/master/data/pc/1.21.11/proto.yml) and [26.1 proto.yml](https://raw.githubusercontent.com/PrismarineJS/minecraft-data/master/data/pc/26.1/proto.yml) | The shape of `block_dig` (player action), `player_input`, `vehicle_move`, `steer_boat` and `client_command`. |
+| [ServerboundPlayerActionPacket.Action (NeoForge javadoc)](https://nekoyue.github.io/ForgeJavaDocs-NG/javadoc/1.21.x-neoforge/net/minecraft/network/protocol/game/ServerboundPlayerActionPacket.Action.html) | The list of player actions up to swap-hands (6). The "stab" action after it (7) is not on that page: it is from memory and unconfirmed. |
+| [azalea s_player_action.rs](https://raw.githubusercontent.com/azalea-rs/azalea/main/azalea-protocol/src/packets/game/s_player_action.rs) and [s_player_input.rs](https://raw.githubusercontent.com/azalea-rs/azalea/main/azalea-protocol/src/packets/game/s_player_input.rs) | A second client's view of the same two packets, to cross-check field order and the input flags (shift to dismount). |
+
+## Bugs, glitches and technical mechanics
+
+| Source | What was used |
+| --- | --- |
+| [Tutorial: Block and item duplication (Minecraft Wiki)](https://minecraft.wiki/w/Tutorial:Block_and_item_duplication) and [the Fandom copy](https://minecraft.fandom.com/wiki/Tutorials/Block_and_item_duplication) | Which dupers exist (TNT, carpet, rail, string, gravity blocks) and which are patched where. |
+| [Gravity Duplication Return (Modrinth)](https://modrinth.com/mod/gravity-duplication-return) | Evidence that sand duping was removed from recent versions (a mod "restores" it); the note tells the bot to test first. |
+| [Tutorial: Breaking bedrock (Minecraft Wiki)](https://minecraft.wiki/w/Tutorial:Breaking_bedrock) | That bedrock can be broken with pistons and TNT timing. |
+| [Tutorial: Chunk loader (Minecraft Wiki)](https://minecraft.wiki/w/Tutorial:Chunk_loader) | Portals load a 3×3 of chunks for 15 seconds. |
+| [Ender Pearl (Minecraft Wiki)](https://minecraft.wiki/w/Ender_Pearl) | Pearl chunk loading and stasis chambers. |
+| [MC-54255](https://bugs.mojang.com/browse/MC-54255) (Mojang bug tracker) | Door climbing: standing on a closed door's lower half and jumping to climb it. Listed for 1.7.9 through the 1.9 snapshots, marked Won't Fix. Nothing found says it works on 26.1, so the note tells the bot to try it somewhere safe. |
+| [MC-174100](https://bugs-legacy.mojang.com/browse/MC-174100) (Mojang bug tracker) | An open trapdoor above a ladder climbs like the ladder (hardcoded in the game, not a block tag). |
+| [Door (Minecraft Fandom)](https://minecraft.fandom.com/wiki/Door) | Doors hold an air pocket under water; background on door behaviour. |
+
+## Air under water
+
+| Source | What was used |
+| --- | --- |
+| [How to breathe underwater (CurseForge blog)](https://blog.curseforge.com/how-to-breathe-underwater-in-minecraft/) | Doors, bubble columns, Respiration, turtle shells, conduits. |
+| [How to breathe underwater (Prima Games)](https://primagames.com/tips/how-to-breathe-underwater-in-minecraft) | The same list, cross-checked; the empty-bucket trick. |
+| [Breathing underwater without potions (Fiction Horizon)](https://fictionhorizon.com/heres-how-to-breathe-underwater-in-minecraft-without-potions/) | Non-solid blocks (signs, ladders, doors) holding air. |
+| [How to get air underwater (Sportskeeda)](https://www.sportskeeda.com/minecraft/how-get-air-underwater-minecraft) | Soul-sand bubble columns refilling the air bar. |
+
+## The Nether
+
+| Source | What was used |
+| --- | --- |
+| [Best level for ancient debris (CurseForge blog)](https://blog.curseforge.com/what-is-the-best-level-for-ancient-debris-in-minecraft/) | Y 15 as the best level; bed and TNT mining. |
+| [Netherite ore distribution (minecraftmaps.com)](https://www.minecraftmaps.com/tools/ore-distribution/netherite) | The main batch between y 8 and 24, peaking at 16. `stripMine` stands at 15. |
+| [Where to find ancient debris (Shockbyte)](https://shockbyte.com/blog/where-to-find-ancient-debris-in-minecraft) | Debris never generates exposed to air. |
+| [All types of bastion remnants (Sportskeeda)](https://www.sportskeeda.com/minecraft/all-types-bastion-remnants-structures-minecraft) and [Bastion remnants (Zap-Hosting)](https://zap-hosting.com/en/blog/bastion-remnants-in-minecraft) | The four bastion types (bridge, hoglin stable, housing units, treasure room) and what each holds. |
+| [Loot odds (minecraftmaps.com)](https://www.minecraftmaps.com/tools/loot-odds) | The piglin bartering table (ender pearls, fire resistance, obsidian and the rest). |
+| [Piglin (Tynker)](https://www.tynker.com/minecraft/mobs/view/piglin/) | Gold armor, and what angers piglins. |
+| [MC-172351](https://bugs-legacy.mojang.com/browse/MC-172351) (Mojang bug tracker) and related piglin reports | Piglin anger details: opening chests and mining gold angers them; a plain hopper under a chest doesn't. |
+| [Where to find a dried ghast (Sportskeeda)](https://www.sportskeeda.com/minecraft/where-find-dried-ghast-minecraft) and [Dried ghast blocks (BisectHosting)](https://www.bisecthosting.com/blog/minecraft-dried-ghast-blocks-locations-trading-how-to-get) | Dried ghasts by fossils in soul sand valleys, from bartering or crafting; about 20 minutes in water. |
+| [Happy ghast (PC Gamer)](https://www.pcgamer.com/games/survival-crafting/minecraft-happy-ghast) | The happy ghast and its harness (1.21.6 and later). |
+| [Defeating a Nether fortress (Minecraft Fandom)](https://minecraft.fandom.com/wiki/Tutorials/Defeating_a_Nether_fortress) | Fortress layout, blaze spawners, nether wart rooms, how to fight there. |
+| [Which mobs spawn in a Nether fortress (Sportskeeda)](https://sportskeeda.com/minecraft/which-mobs-can-spawn-minecraft-nether-fortress) | Fortress spawn list, wither skeletons. |
+
+## Human aim and movement
+
+Used for `look.js` (mouse movement by level) and `scripts/analyze-motion.js`.
+
+| Source | What was used |
+| --- | --- |
+| Meyer and colleagues' stochastic optimised-submovement model (no link recorded) | A flick is a primary movement plus corrections; endpoint scatter grows with speed and distance; corrections go either way; undershoot is more common downward and on small targets. |
+| Fitts's law (standard result; no link recorded) | Movement time from distance and target size, per submovement; the fit used to turn a recording into an aim skill. |
+| [arXiv 2002.11596](https://arxiv.org/abs/2002.11596) and [arXiv 2110.00443](https://arxiv.org/abs/2110.00443) | Bell-shaped (minimum-jerk) speed profiles, landing short, then a corrective submovement. |
+| A paper from ACC 2008 on undershoot (title and link not recorded) | That primary movements usually undershoot. |
+| An eye-tracking study of experienced versus non-FPS players (no link recorded) | Experts usually reach a target in one movement, others need extra corrections; players look at the screen centre most of the time. |
+| Mouse sensitivity surveys of competitive players (no link recorded) | About 35 to 60 cm per full turn, so a 180° turn needs a lift of the mouse: the swipe-and-lift above a level-dependent angle. |
+| Anti-cheat documentation and discussions: Grim, TruthfulAC, VoidAC (no links recorded) | Rotations are checked against a real sensitivity step; Mineflayer already rounds to 0.15°. |
+| EndlessSkys' own recorded play (`npm run record`) | Meant as the reference for aim speed and accuracy (`behavior.aimProfile`). Not yet recorded. |
+
+## Models and training
+
+| Source | What was used |
+| --- | --- |
+| [Ollama](https://ollama.com), its [model library](https://ollama.com/library) and API docs | Model names and sizes (`qwen3:4b-instruct`, `qwen3:1.7b`), `keep_alive`, `think: false`, JSON-schema `format`, the timing fields, `/api/ps`, the `OLLAMA_*` settings. |
+| EndlessSkys' own PC (`ollama ps`, logs, the doctor) | What actually fits on the GTX 1660 Super and how fast it runs. This overrode every published number. |
+| [Andy-3.6 model card](https://huggingface.co/Sweaterdog/Andy-3.6/blob/main/README.md), [Andy-3.6-small](https://huggingface.co/Sweaterdog/Andy-3.6-small), [Andy-3.6 on Ollama](https://ollama.com/Sweaterdog/Andy-3.6) | Base model (a 7B Qwen2 distill), reasoning out loud, about 22k Mindcraft prompts, Apache-2.0. |
+| [Andy-4 model card](https://huggingface.co/Sweaterdog/Andy-4), [Andy-4 on Ollama](https://ollama.com/Sweaterdog/Andy-4), [Andy-4-micro](https://huggingface.co/Sweaterdog/Andy-4-micro), [Andy-4-tiny](https://huggingface.co/Sweaterdog/Andy-4-tiny), [Andy-4-base](https://huggingface.co/Sweaterdog/Andy-4-base) | Sizes and VRAM needs, the published datasets, training on one RTX 3090, no published benchmarks. Led to "use their data, not their weights". |
+| [Mindcraft](https://github.com/kolbytn/mindcraft) | The `!command(args)` format those models speak, translated in `mindcraft.js`. |
+| [OpenMOSS/MOSS-ZETA](https://github.com/OpenMOSS/MOSS-ZETA), its [harness README](https://github.com/OpenMOSS/MOSS-ZETA/blob/main/harness/README.md), [OpenMOSS](https://github.com/OpenMOSS) | A GTA V-only screen-to-gamepad agent, about 5 actions a second on an 8×H200 node, weights separate. Nothing adopted. |
+| [A post about its 4,000 hours of GTA V recordings](https://x.com/jauneclaude/status/2126279675697914258) | The size of its training data. |
+| [Unsloth](https://github.com/unslothai/unsloth) | The fine-tuning recipe in `training/finetune_qwen3_colab.ipynb` (4-bit load, LoRA, training on answers only, GGUF export). Written from its API; not yet run. |
+
+## Voice
+
+| Source | What was used |
+| --- | --- |
+| [henkelmax/simple-voice-chat](https://github.com/henkelmax/simple-voice-chat) (source, branch 1.21.5) | The whole protocol in `svc.js`: the plugin-channel handshake, the encrypted UDP packets and their ids, compatibility version 21. |
+| [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx) (and its model release files) | The local text-to-speech in `scripts/voice-server.py`; the fp32 model is the one to use. |
+| faster-whisper (project benchmark; no link recorded) | Expected speech-recognition speed: the small int8 model at about 7.6× real time on an i7-12700K. |
+
+## Servers, proxies and accounts
+
+| Source | What was used |
+| --- | --- |
+| [ViaProxy](https://github.com/ViaVersion/ViaProxy) | Joining newer or Bedrock servers through a proxy; its default bind; supported versions. |
+| [ViaBedrock](https://github.com/RaphiMC/ViaBedrock#features) | What the Bedrock route can't do (block breaking, inventories, mob sounds); form menus marked as very early. |
+| [Geyser and Floodgate](https://geysermc.org) | Bedrock players on Java servers, their own UUIDs, name prefixes. |
+| [FastLogin](https://www.spigotmc.org/resources/fastlogin.14153/), [AuthMe Reloaded](https://www.spigotmc.org/resources/authmereloaded.6269/), [ProtocolLib](https://www.spigotmc.org/resources/protocollib.1997/) | Letting an offline bot onto an online-mode server while every premium player keeps their UUID (SETUP.md 6D). |
+| [Paper downloads](https://papermc.io/downloads/paper), [Adoptium](https://adoptium.net), [Node.js](https://nodejs.org), [Git](https://git-scm.com), [Python](https://www.python.org/downloads/) | Linked in the setup guides as where to download things. |
+| EndlessSkys' own server and logs | The whitelist's case-sensitive offline UUIDs, duplicate chat lines on 26.1, crafting that the server didn't complete, and that the server is vanilla. |
+
+## Code and data read directly
+
+These ship with the project (`node_modules`) and were read as the source of truth for how things behave.
+
+| Source | What was used |
+| --- | --- |
+| Mineflayer and mineflayer-pathfinder (source) | Everything about the client: events, physics timing, how paths are walked, the bugs worked around (dismount key, credits answer, crafting without waiting for the server). |
+| minecraft-data | Items, blocks, recipes, loot tables, food values, protocol definitions per version. Every "what is this item for" note and every recipe comes from here. |
+| prismarine-physics | The movement engine the parkour and jump tests run on. |
+| prismarine-viewer | The browser view, its camera tweens (the jitter fix) and shipped textures. |
+| flying-squid | The test server, and its long list of differences from a real one (test/tools/README.md). |
+
+## What the running bot looks up itself
+
+Only Master and Impossible bots, with `research.enabled` (see `research.js`): [DuckDuckGo's HTML search](https://html.duckduckgo.com/html/) (or SearXNG or Brave if configured) and the [Minecraft Wiki API](https://minecraft.wiki/api.php). What it finds is saved in its own notes, not here.

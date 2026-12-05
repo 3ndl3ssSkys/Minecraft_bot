@@ -305,15 +305,11 @@ class Rider {
   }
 
   /**
-   * Steer what it's riding to target { x, z }. Resolves { arrived, distance }: arrived false means it got as close
-   * as the water (or the ground) lets it. Throws RideError: NOT_RIDING, NOT_DRIVER, NO_CONTROL, STUCK, THROWN, TIMEOUT.
+   * What steering needs, shared by go() and charge(): the vehicle's state as the game sees it, send(keys, pitch)
+   * (what a client sends each tick), the server's corrections (fixes) and stop() to let go of the listener.
    */
-  async go (target, { near = 3, signal = null, timeoutMs = 180000, isPaused = null } = {}) {
+  _session (vehicle, kind) {
     const bot = this.bot
-    const vehicle = bot.vehicle
-    const kind = this.kind()
-    if (!kind) throw new RideError('NOT_RIDING', vehicle ? `You can't steer a ${String(vehicle.name).replace(/_/g, ' ')}.` : 'You are not riding anything.')
-    if (!this.drives()) throw new RideError('NOT_DRIVER', 'Someone else is steering: you are the passenger.')
     const blockAt = (p) => bot.blockAt(p)
     const boat = kind === 'boat'
     const modern = (() => { try { return bot.supportFeature('newPlayerInputPacket') } catch { return true } })()
@@ -332,9 +328,9 @@ class Rider {
     bot._client.on('vehicle_move', onFix)
     let lastKeys = ''
     let lastPaddles = ''
-    const send = (keys) => {
+    const send = (keys, pitch = 0) => {
       const k = `${keys.forward}|${keys.back}|${keys.left}|${keys.right}`
-      bot._client.write('look', { yaw: s.yaw, pitch: 0, onGround: false, flags: { onGround: false, hasHorizontalCollision: false } })
+      bot._client.write('look', { yaw: s.yaw, pitch, onGround: false, flags: { onGround: false, hasHorizontalCollision: false } })
       if (k !== lastKeys) {
         lastKeys = k
         if (modern) bot._client.write('player_input', { inputs: { forward: Boolean(keys.forward), backward: Boolean(keys.back), left: Boolean(keys.left), right: Boolean(keys.right), jump: false, shift: false, sprint: false } })
@@ -354,6 +350,21 @@ class Rider {
       bot.entity.velocity?.set?.(0, 0, 0)
       bot.emit('move', old)
     }
+    const stop = () => bot._client.removeListener('vehicle_move', onFix)
+    return { s, send, fixes, stop, blockAt, boat, seat }
+  }
+
+  /**
+   * Steer what it's riding to target { x, z }. Resolves { arrived, distance }: arrived false means it got as close
+   * as the water (or the ground) lets it. Throws RideError: NOT_RIDING, NOT_DRIVER, NO_CONTROL, STUCK, THROWN, TIMEOUT.
+   */
+  async go (target, { near = 3, signal = null, timeoutMs = 180000, isPaused = null } = {}) {
+    const bot = this.bot
+    const vehicle = bot.vehicle
+    const kind = this.kind()
+    if (!kind) throw new RideError('NOT_RIDING', vehicle ? `You can't steer a ${String(vehicle.name).replace(/_/g, ' ')}.` : 'You are not riding anything.')
+    if (!this.drives()) throw new RideError('NOT_DRIVER', 'Someone else is steering: you are the passenger.')
+    const { s, send, fixes, stop, blockAt, boat } = this._session(vehicle, kind)
     const idle = { forward: false, back: false, left: false, right: false }
     const stand = boat ? waterStand(blockAt) : landStand(blockAt)
     const link = boat ? waterLink : landLink
@@ -435,10 +446,59 @@ class Rider {
         await this.sleep(50)
       }
     } finally {
-      bot._client.removeListener('vehicle_move', onFix)
+      stop()
       if (bot.vehicle) { try { send(idle) } catch { /* the connection went */ } }
     }
     return { arrived, distance: Math.round(dist()) }
+  }
+
+  /**
+   * A lance pass on a horse: straight at `entity` at a gallop, through, and out the other side (so the next pass
+   * has a run-up), looking down the spear at them on the way in. It doesn't plan a route: it stops when the ground
+   * ahead is no place for a horse. Resolves { passed, closest, blocked }. Throws RideError like go().
+   */
+  async charge (entity, { signal = null, maxMs = 8000, runOut = 9, onTick = null } = {}) {
+    const bot = this.bot
+    const vehicle = bot.vehicle
+    if (this.kind() !== 'steed') throw new RideError('NOT_RIDING', 'A lance pass needs a horse under you.')
+    if (!this.drives()) throw new RideError('NOT_DRIVER', 'Someone else is steering: you are the passenger.')
+    const { s, send, fixes, stop, blockAt, seat } = this._session(vehicle, 'steed')
+    const stand = landStand(blockAt)
+    const maxSpeed = steedSpeed(vehicle)
+    const keys = { forward: true, back: false, left: false, right: false }
+    const started = Date.now()
+    let closest = Infinity; let out = null; let jammed = 0; let blocked = false
+    try {
+      while (Date.now() - started < maxMs) {
+        if (signal?.aborted) { const e = new Error('aborted'); e.code = 'ABORTED'; throw e }
+        if (!bot.vehicle) throw new RideError('THROWN', 'It threw you off.')
+        const now = Date.now()
+        while (fixes.length && now - fixes[0] > 5000) fixes.shift()
+        if (fixes.length >= 12) throw new RideError('NO_CONTROL', 'It does not answer the reins: it needs a saddle (and to be yours).')
+        if (!entity?.position || entity.isValid === false) break
+        const dx = entity.position.x - s.x; const dz = entity.position.z - s.z
+        const d = Math.hypot(dx, dz)
+        closest = Math.min(closest, d)
+        if (!out && (d < 1.6 || (closest < 3 && d > closest + 1))) out = { x: s.x, z: s.z } // through: now ride on
+        if (out && Math.hypot(s.x - out.x, s.z - out.z) >= runOut) break
+        const want = out ? s.yaw : yawTo(dx, dz)
+        const step = steedStep(s, want, 1, maxSpeed)
+        // Two blocks ahead has to be ground a horse can stand on (no drop, lava, cactus or wall): else pull up.
+        const ax = s.x - Math.sin(rad(s.yaw)) * 2; const az = s.z + Math.cos(rad(s.yaw)) * 2
+        if (!stand(Math.floor(ax), Math.floor(az), s.y)) { blocked = true; break }
+        if (!moveSteed(blockAt, s, step.dx, step.dz)) { s.v = 0; if (++jammed > 8) { blocked = true; break } } else jammed = 0
+        const eyeY = s.y + seat + 1.62
+        const chest = entity.position.y + (entity.height || 1.8) * 0.6
+        const pitch = out ? 0 : clamp((Math.atan2(eyeY - chest, Math.max(d, 0.5)) * 180) / Math.PI, -30, 60)
+        send(keys, pitch)
+        onTick?.()
+        await this.sleep(50)
+      }
+    } finally {
+      stop()
+      if (bot.vehicle) { try { send({ forward: false, back: false, left: false, right: false }) } catch { /* the connection went */ } }
+    }
+    return { passed: Boolean(out), closest, blocked }
   }
 }
 

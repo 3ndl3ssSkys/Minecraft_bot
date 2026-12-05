@@ -27,6 +27,7 @@
  * their execution quality comes from the continuous skill value.
  */
 
+const spear = require('./spear')
 const LEVELS = ['beginning', 'simple', 'mediocre', 'complicated', 'advanced', 'hardcore', 'master', 'impossible']
 const LABELS = {
   beginning: 'Beginning', simple: 'Simple', mediocre: 'Mediocre', complicated: 'Complicated',
@@ -59,6 +60,7 @@ const UNLOCKS = {
   wtap: 3, axeVsShield: 3, totemSwap: 3, splitChase: 3, combo: 4, throwPotions: 4, undeadAware: 4, preBuffs: 4,
   pearlEscape: 4, cobweb: 5, waterClutch: 5, maceBasic: 5, soundTracking: 5, maceGood: 6, seeThroughWalls: 7,
   // The spear: anyone can jab; holding it ready and poking from outside a sword's reach, and the charge, take practice.
+  // Who bothers with one at all is spear.role(): a spear main, or someone who knows its tricks.
   spearJab: 2, spearPoke: 4, spearCharge: 4, spearLunge: 5
 }
 
@@ -113,9 +115,15 @@ class Intelligence {
   combatProfile () {
     const s = this.skill('combat')
     const can = (a) => this.can(a, 'combat')
+    // What kind of fighter it is (set by the agent: its chosen weapon, and whether it knows the spear's tricks).
+    const f = this.fighter?.() || {}
+    const level = this.level('combat')
+    const spearRole = spear.role({ main: f.mainWeapon === 'spear', level, knowsTricks: Boolean(f.spearTricks) })
     return {
       skill: s,
-      level: this.level('combat'),
+      level,
+      mainWeapon: f.mainWeapon || null,
+      spear: spear.abilities(spearRole, level, UNLOCKS),
       reactionMs: Math.round(420 - 360 * s), // how long before it reacts to a swing / low health
       aimErrorDeg: 14 * Math.pow(1 - s, 1.3), // bow / throw inaccuracy
       missChance: 0.25 * (1 - s), // flailing swings that don't connect

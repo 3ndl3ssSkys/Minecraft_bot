@@ -34,6 +34,7 @@ const RAW = /^(beef|porkchop|mutton|chicken|rabbit|cod|salmon|potato)$/
  *   enchantable? (an unenchanted tool, when a table is near and it has lapis and levels), enchantTableKnown?,
  *   stronghold? ({ distance } once the eyes led to the portal room), framesEmpty?, endPortalOpen?, dragonKilled?, dragonNear?,
  *   exitPortalNear? (the fountain's portal is lit, in the End),
+ *   mainWeapon? (the weapon it has made its own, e.g. 'spear'), spears? (this version has spears),
  *   tools (Set of available action names), goalItem? ({ item, count, anyWood } from the current step)
  * @returns {Array<{ id, why, action: { name, args }, urgent?: boolean }>} best first, at most 5
  */
@@ -49,7 +50,9 @@ function options (v) {
   const underground = /underground/.test(v.layout || '')
   const dark = /dark/.test(v.layout || '')
   const pick = tierOf(inv, 'pickaxe')
-  const sword = Math.max(tierOf(inv, 'sword'), tierOf(inv, 'axe') - 1)
+  // A spear main's weapon is its spear, so that's what it makes and upgrades. Nobody else makes one.
+  const spearMain = v.mainWeapon === 'spear' && Boolean(v.spears)
+  const sword = spearMain ? tierOf(inv, 'spear') : Math.max(tierOf(inv, 'sword'), tierOf(inv, 'axe') - 1)
   const foodCount = sum(inv, FOOD) - sum(inv, /^(rotten_flesh|spider_eye|pufferfish|poisonous_potato)$/)
   const cooked = foodCount - sum(inv, RAW)
   const bedHeld = sum(inv, /_bed$/) > 0
@@ -134,13 +137,13 @@ function options (v) {
   const steps = [
     [0, pick < 0, 'wooden_pickaxe', 'a wooden pickaxe: the first tool'],
     [0, pick < 1, 'stone_pickaxe', 'a stone pickaxe (mines iron)'],
-    [0, sword < 1, 'stone_sword', 'a sword to defend yourself'],
+    [0, sword < 1, spearMain ? 'stone_spear' : 'stone_sword', spearMain ? 'a spear: your weapon' : 'a sword to defend yourself'],
     [0, foodCount < 6 && (v.food ?? 20) < 20, 'food', 'a stack of food before going far', 6],
     [1, !bedHeld && !v.bedKnown, 'bed', 'a bed: skip the nights and set your spawn'],
     [1, pick < 2, 'iron_pickaxe', 'an iron pickaxe (mines diamonds, gold, redstone)'],
     [1, sum(inv, /^torch$/) < 16 && pick >= 1, 'torch', 'torches for caves and the night', 16],
     [1, overworld && !farm && foodCount < 12, 'farm', 'a wheat field: bread that keeps growing back'],
-    [1, sword < 2, 'iron_sword', 'an iron sword'],
+    [1, sword < 2, spearMain ? 'iron_spear' : 'iron_sword', spearMain ? 'an iron spear' : 'an iron sword'],
     [2, !has('shield') && !worn('offHand', /shield/), 'shield', 'a shield (blocks arrows and hits)'],
     [1, !worn('torso', /chestplate/) && !has('iron_chestplate') && !has('diamond_chestplate'), 'iron_chestplate', 'iron chestplate (the most armor per ingot)'],
     [1, !worn('legs', /leggings/) && !has('iron_leggings') && !has('diamond_leggings'), 'iron_leggings', 'iron leggings'],
@@ -150,7 +153,7 @@ function options (v) {
     [2, pick >= 2 && sum(inv, /^diamond$/) < 3 && pick < 4, 'diamonds', 'diamonds: deep down with the iron pickaxe'],
     [2, pick >= 2 && pick < 4 && sum(inv, /^diamond$/) >= 3, 'diamond_pickaxe', 'a diamond pickaxe'],
     // With a diamond pickaxe: the rest of the diamond kit, as the diamonds come in.
-    [3, pick >= 4 && sword < 4 && sum(inv, /^diamond$/) >= 2, 'diamond_sword', 'a diamond sword'],
+    [3, pick >= 4 && sword < 4 && sum(inv, /^diamond$/) >= 2, spearMain ? 'diamond_spear' : 'diamond_sword', spearMain ? 'a diamond spear' : 'a diamond sword'],
     [3, pick >= 4 && !worn('torso', /^(diamond|netherite)_/) && !has('diamond_chestplate') && sum(inv, /^diamond$/) >= 8, 'diamond_chestplate', 'a diamond chestplate'],
     [3, pick >= 4 && !worn('legs', /^(diamond|netherite)_/) && !has('diamond_leggings') && sum(inv, /^diamond$/) >= 7, 'diamond_leggings', 'diamond leggings'],
     [3, pick >= 4 && !worn('head', /^(diamond|netherite)_/) && !has('diamond_helmet') && sum(inv, /^diamond$/) >= 5, 'diamond_helmet', 'a diamond helmet'],

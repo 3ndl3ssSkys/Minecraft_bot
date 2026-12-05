@@ -203,6 +203,38 @@ async function main () {
     await assert.rejects(new Rider(b3.bot, { sleep: instant }).go({ x: 30.5, z: 20.5 }, { signal: ac.signal }), (e) => e.code === 'ABORTED')
     assert.deepEqual(b3.written.filter((w) => w.name === 'player_input').at(-1).data.inputs.forward, false, 'lets go of forward when stopped')
   }
+  { // A lance pass: straight at them, looking down the spear, through and out the other side.
+    const flat = world((x, y, z) => (y <= 63 ? 'stone' : 'air'))
+    const vehicle = { id: 6, name: 'horse', position: new Vec3(0.5, 64, 0.5), yaw: 0 }
+    const { bot, written } = fakeBot(flat, vehicle)
+    const foe = { position: new Vec3(0.5, 64, 14.5), height: 1.8, isValid: true }
+    let ticks = 0
+    const r = await new Rider(bot, { sleep: instant }).charge(foe, { onTick: () => ticks++ })
+    assert.equal(r.passed, true)
+    assert.ok(r.closest < 1.6, `rode through them (closest ${r.closest.toFixed(2)})`)
+    const ms = moves(written)
+    assert.ok(ms.at(-1).z > foe.position.z + 6, 'and on out the other side for the next run-up')
+    assert.ok(maxStep(ms) <= steedSpeed(vehicle) + 1e-6, 'no faster than the horse')
+    const looks = written.filter((w) => w.name === 'look').map((w) => w.data.pitch)
+    assert.ok(looks.some((p) => p > 5) && looks.every((p) => p >= -30 && p <= 60), 'looks down at them from the saddle')
+    assert.ok(ticks > 10)
+    assert.equal(bot._client.listenerCount('vehicle_move'), 0, 'lets go of the listener')
+    // A drop ahead: it pulls up instead of riding off it.
+    const cliff = world((x, y, z) => (z <= 6 ? (y <= 63 ? 'stone' : 'air') : (y <= 40 ? 'stone' : 'air')))
+    const v2 = { id: 6, name: 'horse', position: new Vec3(0.5, 64, 0.5), yaw: 0 }
+    const b2 = fakeBot(cliff, v2)
+    const r2 = await new Rider(b2.bot, { sleep: instant }).charge({ position: new Vec3(0.5, 41, 14.5), height: 1.8, isValid: true })
+    assert.ok(r2.blocked && !r2.passed, 'no pass over a cliff')
+    assert.ok(moves(b2.written).every((m) => m.y >= 63.9 && m.z < 7), 'stayed on top')
+    // Lava ahead: the same.
+    const lavaField = world((x, y, z) => (y <= 62 ? 'stone' : y === 63 ? (z >= 6 && z <= 9 ? 'lava' : 'stone') : 'air'))
+    const b3 = fakeBot(lavaField, { id: 6, name: 'horse', position: new Vec3(0.5, 64, 0.5), yaw: 0 })
+    const r3 = await new Rider(b3.bot, { sleep: instant }).charge({ position: new Vec3(0.5, 64, 14.5), height: 1.8, isValid: true })
+    assert.ok(r3.blocked && moves(b3.written).every((m) => m.z < 6), 'pulls up before the lava')
+    // Not on a horse: no pass.
+    const boat = fakeBot(lake, { id: 5, name: 'oak_boat', position: new Vec3(0.5, 62.56, 0.5), yaw: 0 })
+    await assert.rejects(new Rider(boat.bot, { sleep: instant }).charge(foe), (e) => e.code === 'NOT_RIDING')
+  }
   { // Boxed in: no open water around.
     const pond = world((x, y, z) => (y <= 61 ? 'sand' : y === 62 ? (Math.abs(x) <= 1 && Math.abs(z) <= 1 ? 'water' : 'stone') : 'air'))
     const vehicle = { id: 5, name: 'oak_boat', position: new Vec3(0.5, 62.56, 0.5), yaw: 0 }

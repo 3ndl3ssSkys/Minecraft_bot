@@ -158,6 +158,16 @@ function installHumanInput (bot, o = {}) {
   const combat = o.combat || (() => false)
   const keyboard = o.keyboard || (() => true)
   const raw = bot.look
+  // Mineflayer sends a turn to the server at no more than `yawSpeed` (3 rad/s: 8.6° a tick), whatever the camera did
+  // here. That flattened every quick flick into one even 172°/s sweep for anyone watching, and let clicks go out
+  // before the head had arrived. The turns are shaped here already, so let them through as they are.
+  const baseTurn = { yaw: bot.physics?.yawSpeed, pitch: bot.physics?.pitchSpeed }
+  const wire = () => {
+    if (!bot.physics) return
+    const on = enabled()
+    bot.physics.yawSpeed = on ? 16 : baseTurn.yaw ?? 3
+    bot.physics.pitchSpeed = on ? 16 : baseTurn.pitch ?? 3
+  }
   let job = null // { pts, i, resolve }
   let pursuit = null // { yaw, pitch }
   let walk = null // { moveYaw, at } from the pathfinder
@@ -178,6 +188,7 @@ function installHumanInput (bot, o = {}) {
   const finish = () => { if (job) { const j = job; job = null; j.resolve() } }
 
   bot.look = function (yaw, pitch, force) {
+    wire()
     if (o.adjust) { try { [yaw, pitch] = o.adjust(yaw, pitch) } catch { /* keep it */ } }
     if (!bot.entity || !enabled()) { finish(); return raw.call(bot, yaw, pitch, force) }
     // The pathfinder steering (it looks at the next step, level, every tick): the keyboard layer handles it, or,
@@ -293,7 +304,19 @@ function installHumanInput (bot, o = {}) {
     bot.setControlState('sprint', Boolean(wanted && k.forward && !k.back && movingTicks > 3)) // sprint needs W, and a moment
   }
 
-  bot._human = { raw, busy: () => Boolean(job), cancel: finish, planFlick, pickKeys }
+  /**
+   * In a fight the camera follows the aim with a lag instead of jumping to it. Anything that depends on where it
+   * points (a throw, a jab, a bucket) waits here until it is really there. Out of time, it hurries the last bit.
+   */
+  const settle = async (maxMs = 450) => {
+    if (!pursuit || !bot.entity) return true
+    const off = () => (pursuit ? Math.max(Math.abs(wrap(pursuit.yaw - bot.entity.yaw)), Math.abs(pursuit.pitch - bot.entity.pitch)) : 0)
+    const until = Date.now() + maxMs
+    while (off() > 3.5 * DEG && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 25))
+    if (pursuit && off() > 8 * DEG) { await raw.call(bot, pursuit.yaw, pursuit.pitch, true).catch(() => {}); return false }
+    return true
+  }
+  bot._human = { raw, busy: () => Boolean(job), cancel: finish, planFlick, pickKeys, settle }
   bot._smoothLook = bot._human
   return bot._human
 }

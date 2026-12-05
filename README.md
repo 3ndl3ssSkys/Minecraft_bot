@@ -9,7 +9,7 @@ A Minecraft Java Edition player that plays on its own and talks like a real pers
 **Plays the game**
 - **Survival:** explores, mines (strip mining at the right depths), crafts, smelts, farms food, builds shelters, sleeps, and keeps its gear and hotbar in order like a regular player.
 - **Builds:** designs its own buildings from reusable pieces, fitted to the terrain and different every time.
-- **Fights:** bows with ballistics, axe and sword combos, maces, spears (jab, charge, lunge), potions, totems, pearls, mob tactics. Plays PvP with you for fun (stops at 3 hearts and says gg), and plays PvP minigames with team awareness.
+- **Fights:** bows with ballistics, axe and sword combos, maces, potions, totems, pearls, mob tactics. Spears only for a bot that mains them or knows their tricks, like real players. Plays PvP with you for fun (stops at 3 hearts and says gg), and plays PvP minigames with team awareness.
 - **Moves like a person on mouse and keyboard:** human camera flicks and WASD, sprint-jumping, real parkour. Its skill shows: a Beginner fumbles, a Master is smooth.
 - **Travels and finishes the game:** steers boats and its own saddled horse, builds a nether portal, mines ancient debris, follows eyes of ender to the stronghold, opens the end portal and fights the dragon.
 - **Never stands around thinking:** while the model works on a decision, the body gets on with the best thing to do and only changes course if the answer says so.
@@ -79,6 +79,7 @@ Environment variables also override the config, which is handy for scripts:
 | this README | how each part works, every command and option, troubleshooting |
 | [TRAINING.md](TRAINING.md) | getting a good, fast model: recording your own play, fine-tuning a small model, thinking time by situation |
 | [HISTORY.md](HISTORY.md) | how it was built, request by request |
+| [info-sources.md](info-sources.md) | every outside source used, and what was taken from each |
 | [CLAUDE.md](CLAUDE.md) | design notes and lessons learned, for whoever works on the code |
 
 ```
@@ -290,7 +291,7 @@ You can also pin a version with `"server": { "version": "26.1" }`. If you're kic
 | `nether.js` / `stations.js` / `animals.js` / `guide.js` | Nether portals; brewing and the anvil; taming and mounting; leading a player somewhere |
 | `riding.js` | Steering boats and horses: the vehicle's motion simulated on the bot's side, a route over water or land, the packets a player's game sends |
 | `ender.js` | The End: eyes of ender to the stronghold, the portal frame, the dragon fight, home through the fountain |
-| `spear.js` | Spears (1.21.11+): when to jab, charge or lunge |
+| `spear.js` | Spears (1.21.11+): who uses one at all (a spear main, or someone who knows its tricks), and when to jab, charge or lunge |
 | `trading.js` | Villager trading (read offers, buy, sell) and enchanting at a table |
 | `prep.js` | What a player of its level brings on a trip (food, torches, a fresh pickaxe, blocks) |
 | `farming.js` | Crop fields (seeds from grass, tilling by water, planting), harvesting and replanting its own fields, breeding animals |
@@ -909,7 +910,7 @@ Everything is saved to `data/brain.json` every 30s and on shutdown, so relations
 ## Knowledge (`knowledge.js`)
 
 The bot knows Minecraft the way an experienced player does:
-- **Know-how:** 164 hand-written notes on progression, tool tiers, ore heights (1.18+), food and farming, brewing ingredients, enchanting, villagers, the Nether and the End, combat items, mob behaviour, dangers and building. The most relevant few are added to each decision prompt based on its goal, task, inventory and surroundings.
+- **Know-how:** 167 hand-written notes on progression, tool tiers, ore heights (1.18+), food and farming, brewing ingredients, enchanting, villagers, the Nether and the End, combat items, mob behaviour, dangers and building. The most relevant few are added to each decision prompt based on its goal, task, inventory and surroundings.
 - **Game data:** precise answers from the server version's own data — recipes ("6 planks (any wood) + 1 iron_ingot → shield"), smelting, which blocks drop an item and the minimum tool, mob drops, stack size, durability, food value and blast resistance.
 - **What every thing is and does** (`itemsense.js`): something useful for every block and item in the version it plays (checked for 1.16.5, 1.20.4, 1.21.4 and 26.1):
   - what it is and does: containers, each villager's workstation, redstone parts, lights, climbable, falling and harmful blocks, crops, ores, tools, armor, dyes, templates, potion ingredients;
@@ -1038,14 +1039,19 @@ For the top knowledge levels, as steps on its own menu once it has been to the N
 
 ## Spears (`spear.js`)
 
-On versions that have them (1.21.11 and later, so 26.1):
+On versions that have them (1.21.11 and later, so 26.1). Hardly anyone makes a spear, and neither does the bot, unless it has a reason:
 
-- **Jab:** from 2 to 4.5 blocks, outside a sword's reach. With a sword as well, the spear is only for the stretch the sword can't reach, then it swaps back.
-- **Charge:** with a run-up of 7 blocks or more, or when falling or gliding onto someone, it holds the spear lowered and keeps the point on them. The game works out the damage from the closing speed.
-- **Lunge** (the enchantment): a jab from further out, when it isn't hungry.
-- **Spear only:** it keeps its distance (about 3 to 4 blocks) and backs up when they get inside the point.
-- By level: jabbing from the lower-middle levels, poking around a sword and charging from the middle, lunging above that.
-- **One thing could not be confirmed:** how the game sends a jab (a "stab" action, written from memory of the 1.21.11 protocol). If four jabs in a row hit nothing, it stops using the jab for that fight and attacks normally with the spear instead.
+| Who | What it does with a spear |
+| --- | --- |
+| **A spear main** (it chose the spear as its weapon) | Makes one instead of a sword and upgrades it (stone, iron, diamond). Fights with it first, keeps people on the end of it, opens with a charge on foot, lunges. It is two levels ahead of others with it, because that is what it practises. |
+| **Someone who knows its tricks** (top knowledge levels, or told in chat, and a good fighter) | Doesn't make one. If it has one, it uses it next to its real weapon: a poke from outside sword reach, a lunge to close the gap, a charge when diving onto someone, lance passes from a horse. |
+| **Everyone else** | Leaves it alone and fights with a sword or axe. Jabs with it only when it is the only weapon it has. |
+
+- **How it becomes a spear main:** say so in its personality when you set it up ("a spear main", "fights with a lance"), or set `behavior.mainWeapon` to `spear` (in game: `!set behavior.mainWeapon spear`). The same setting takes `sword`, `axe`, `mace` or `trident` to put that weapon first.
+- **Lance passes:** on its own saddled horse, with a spear, a main or an expert doesn't get off for the fight straight away. It lowers the spear, rides straight at the target at a gallop looking down the spear, through and out the other side, turns and comes again (up to five passes). It pulls up before a drop, lava or a wall, and gets down to finish on foot.
+- **Jab:** from 2 to 4.5 blocks. **Charge:** the game works the damage out from the closing speed, so it is for dives, horses and (for a main) a run-up of 7 blocks or more. **Lunge** (the enchantment): a jab from further out, when it isn't hungry.
+- **What it knows but doesn't do:** attribute swapping with a spear (reach swaps, lunge swaps). The notes explain it, and knowing it is part of why an expert carries a spear at all. The same-tick swap itself isn't built: I couldn't confirm the exact order of the two packets from here, and a wrong guess would just waste hits.
+- **Could not be confirmed:** how the game sends a jab (a "stab" action, written from memory of the 1.21.11 protocol). If four jabs in a row hit nothing, it stops using the jab for that fight and attacks normally with the spear instead. The lance pass has only run on a simulated field.
 
 ## Watching, talking, and showing the way
 

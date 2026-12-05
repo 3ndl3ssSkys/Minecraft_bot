@@ -81,7 +81,7 @@ function potionType (item) {
 const baseEffect = (type) => String(type || '').replace(/^(long|strong)_/, '')
 
 /** Everything combat-relevant the bot is carrying. */
-function readKit (bot) {
+function readKit (bot, main = null) {
   const offSlot = safe(() => bot.getEquipmentDestSlot('off-hand'))
   const offhand = offSlot !== undefined ? bot.inventory.slots[offSlot] : null
   const all = offhand ? [...bot.inventory.items(), offhand] : bot.inventory.items()
@@ -120,7 +120,8 @@ function readKit (bot) {
     // Prefer the strong variant.
     if (!bucket[key] || /^strong_/.test(type)) bucket[key] = i
   }
-  kit.melee = kit.sword || kit.axe || kit.trident || kit.mace || kit.spear || null
+  // Its own weapon first, when it has made one its own; the spear last for everyone else.
+  kit.melee = (main && kit[main]) || kit.sword || kit.axe || kit.trident || kit.mace || kit.spear || null
   return kit
 }
 
@@ -233,11 +234,18 @@ function aimAtEntity (bot, entity, profile) {
   return aim
 }
 
+/**
+ * In a fight the camera follows the aim with a lag (look.js). Before anything that goes where it points (a throw, a
+ * jab, a bucket), wait until it is really there.
+ */
+const aimed = (bot, maxMs) => bot._human?.settle?.(maxMs)
+
 /** Throw a throwable (splash potion, pearl, wind charge, snowball) at a point or entity, or at your own feet. */
 async function throwItem (bot, item, target, profileName, aimErrorDeg = 0) {
   await hold(bot, item)
   if (target === 'feet') {
     await bot.look(bot.entity.yaw, -Math.PI / 2, true)
+    await aimed(bot)
   } else {
     const profile = PROJECTILES[profileName]
     const aim = target.position && target.id !== undefined
@@ -246,6 +254,7 @@ async function throwItem (bot, item, target, profileName, aimErrorDeg = 0) {
     if (!aim) return false
     const [ey, ep] = aimNoise(aimErrorDeg)
     await bot.look(aim.yaw + ey, aim.pitch + ep, true)
+    await aimed(bot)
   }
   bot.activateItem()
   await sleep(80)
@@ -260,7 +269,7 @@ function aimNoise (deg) {
 }
 
 /** Full ability when no intelligence profile is given (tests, scripts). */
-const FULL_PROFILE = { skill: 1, reactionMs: 60, aimErrorDeg: 0, missChance: 0, cooldownDiscipline: 1, critChance: 1, maceQuality: 1, can: () => true }
+const FULL_PROFILE = { skill: 1, reactionMs: 60, aimErrorDeg: 0, missChance: 0, cooldownDiscipline: 1, critChance: 1, maceQuality: 1, can: () => true, mainWeapon: null, spear: spear.abilities('main', 7) }
 
 /** Drink or eat something (potion, golden apple...). */
 async function consume (bot, item, signal) {
@@ -298,6 +307,7 @@ async function fight (ctx, entity, style, maxSeconds) {
   const { bot, signal, log } = ctx
   const prof = ctx.intel?.combatProfile?.() || FULL_PROFILE
   const can = prof.can
+  const sp = prof.spear || spear.abilities('none', 0)
   const started = Date.now()
   const startHealth = bot.health
   const end = started + maxSeconds * 1000
@@ -308,7 +318,7 @@ async function fight (ctx, entity, style, maxSeconds) {
   if (tactics.flee) return { outcome: 'fled', hitsLanded: 0, hitsTaken: 0, healthLost: 0, durationMs: 0, used }
 
   let target = entity
-  let kit = readKit(bot)
+  let kit = readKit(bot, prof.mainWeapon)
   let kitAt = Date.now()
   const s = {
     hitsLanded: 0, hitsTaken: 0, lastAttack: 0, lastSwap: 0, targetSwingAt: 0, comboStep: 0,
@@ -375,14 +385,18 @@ async function fight (ctx, entity, style, maxSeconds) {
   const swap = async (item) => { lowerShield(); if (await hold(bot, item)) s.lastSwap = Date.now() }
 
   try {
-    if (bot.vehicle) await require('./riding').getOff(bot).catch(() => {}) // this loop fights on foot
+    if (bot.vehicle) {
+      // On its own horse with a spear, and knowing how: lance passes first. Then down, the rest is on foot.
+      if (kit.spear && sp.mounted && spear.supported(bot) && !tactics.onlyRanged) used.charges += await lancePasses(ctx, target, kit, s, style)
+      if (bot.vehicle) await require('./riding').getOff(bot).catch(() => {})
+    }
     if (style.shield !== false && kit.shield && !offhandShield() && !(kit.offhand?.name === 'totem_of_undying')) {
       await bot.equip(kit.shield, 'off-hand').catch(() => {})
     }
 
     while (Date.now() < end) {
       throwIfAborted(signal)
-      if (Date.now() - kitAt > 2000) { kit = readKit(bot); kitAt = Date.now() }
+      if (Date.now() - kitAt > 2000) { kit = readKit(bot, prof.mainWeapon); kitAt = Date.now() }
 
       // --- Target gone?
       if (!target.isValid || !bot.entities[target.id]) {
@@ -448,7 +462,7 @@ async function fight (ctx, entity, style, maxSeconds) {
           if (item) { await consume(bot, item, signal).catch(() => {}); if (/golden_apple/.test(item.name)) used.gaps++; else if (/potion/.test(item.name)) used.potions++ }
           s.resetHealed = true
           s.resetUntil = Date.now() + (item && !/golden_apple|potion/.test(item.name) ? 3000 : 600) // plain food: a moment for it to heal
-          kit = readKit(bot); kitAt = Date.now()
+          kit = readKit(bot, prof.mainWeapon); kitAt = Date.now()
           continue
         }
         // A good player turns on someone glued to their back: the hit they didn't see coming.
@@ -466,7 +480,7 @@ async function fight (ctx, entity, style, maxSeconds) {
       if (now >= s.nextSustainAt) {
         const usedSomething = await sustain(ctx, kit, s, target, d, used, { stopMoving, lowerShield, can })
         s.nextSustainAt = Date.now() + prof.reactionMs // slower players notice low health later
-        if (usedSomething) { kit = readKit(bot); kitAt = Date.now(); s.nextSustainAt += 400; continue }
+        if (usedSomething) { kit = readKit(bot, prof.mainWeapon); kitAt = Date.now(); s.nextSustainAt += 400; continue }
       }
       // --- Buff up before a serious fight, while there's still distance.
       if (!s.buffed && can('preBuffs') && (tactics.player || tactics.fire || entity.name === 'warden') && d > 6) {
@@ -476,7 +490,7 @@ async function fight (ctx, entity, style, maxSeconds) {
           const effect = { strength: 'Strength', swiftness: 'Speed', fire_resistance: 'FireResistance' }[w]
           if (kit.drink[w] && !hasEffect(bot, effect)) { stopMoving(); await consume(bot, kit.drink[w], signal); used.potions++ }
         }
-        kit = readKit(bot)
+        kit = readKit(bot, prof.mainWeapon)
         continue
       }
 
@@ -487,7 +501,7 @@ async function fight (ctx, entity, style, maxSeconds) {
         if (kit.windCharge && bot.entity.onGround && horiz < 3.5 && now - s.lastAttack > 1200) {
           s.nextMaceAt = now + 3500
           if (await maceSmash(ctx, target, kit, s, prof.maceQuality)) used.smashes++
-          kit = readKit(bot)
+          kit = readKit(bot, prof.mainWeapon)
           continue
         }
         if (above >= 3 && horiz < 4 && bot.entity.velocity.y < -0.3) {
@@ -507,7 +521,7 @@ async function fight (ctx, entity, style, maxSeconds) {
         const shot = await shoot(ctx, target, kit, s, style, prof)
         if (shot) used.arrows++
         s.nextBowAt = Date.now() + 150
-        kit = readKit(bot)
+        kit = readKit(bot, prof.mainWeapon)
         continue
       }
 
@@ -522,24 +536,27 @@ async function fight (ctx, entity, style, maxSeconds) {
           s.nextOffensiveAt = now + 6000
           await throwItem(bot, pick, target, 'splash', prof.aimErrorDeg)
           used.potions++
-          kit = readKit(bot)
+          kit = readKit(bot, prof.mainWeapon)
           continue
         }
       }
 
       // --- Cobweb under an approaching player.
       if (kit.cobweb && can('cobweb') && tactics.player && used.webs < 2 && d <= 3.2 && now - s.lastAttack > 300) {
-        if (await webTarget(bot, target, kit)) { used.webs++; kit = readKit(bot); continue }
+        if (await webTarget(bot, target, kit)) { used.webs++; kit = readKit(bot, prof.mainWeapon); continue }
       }
 
       // --- Spear: reach. Lower it on the way in, poke from outside their reach, lunge to close the gap (spear.js).
-      const spearOnly = Boolean(kit.spear && kit.melee === kit.spear && can('spearJab') && spear.supported(bot) && !s.stabBroken)
-      if (kit.spear && can('spearJab') && spear.supported(bot) && !s.stabBroken && !tactics.onlyRanged && now >= s.backOffUntil) {
+      // Who uses it (spear.role): a spear main fights with it; someone who knows its tricks uses it next to a real
+      // weapon; anyone else only jabs with it when it's all they have.
+      const spearUse = Boolean(kit.spear && spear.supported(bot) && !s.stabBroken && (kit.melee === kit.spear ? sp.jab : sp.role !== 'none'))
+      const spearOnly = spearUse && kit.melee === kit.spear
+      if (spearUse && !tactics.onlyRanged && now >= s.backOffUntil) {
         const holding = bot.heldItem?.name === kit.spear.name
         const move = spear.plan({
           d, only: spearOnly, los: canSee(bot, target), name: kit.spear.name, holding,
           sinceJabMs: now - s.lastJabAt, sinceSwapMs: now - s.lastSwap, sinceChargeMs: now - s.lastChargeAt,
-          canPoke: can('spearPoke'), canCharge: can('spearCharge'), canLunge: can('spearLunge'),
+          canPoke: sp.poke, canCharge: sp.charge, runUp: sp.runUp, canLunge: sp.lunge,
           falling: !bot.entity.onGround && bot.entity.velocity.y < -0.5, gliding: Boolean(bot.entity.elytraFlying),
           lunge: (kit.spear.enchants || []).find((e) => e.name === 'lunge')?.lvl || 0, food: bot.food, closing: s.closing
         })
@@ -553,7 +570,8 @@ async function fight (ctx, entity, style, maxSeconds) {
           if (bot.pathfinder.goal) bot.pathfinder.setGoal(null)
           lowerShield()
           await bot.lookAt(target.position.offset(0, (target.height || 1.8) * 0.6, 0), true)
-          await abortableSleep(55, signal) // the look has to reach the server before the stab does
+          await aimed(bot, 250) // the point has to be on them,
+          await abortableSleep(55, signal) // and the look has to reach the server before the stab does
           if (Math.random() < prof.missChance) bot.swingArm('right')
           else spear.jab(bot)
           s.lastJabAt = s.lastAttack = Date.now()
@@ -734,6 +752,7 @@ async function maceSmash (ctx, target, kit, s, quality = 1) {
   // Sloppier players don't throw it perfectly straight down, so the launch drifts.
   const sloppy = (1 - quality) * 0.5
   await bot.look(bot.entity.yaw + (Math.random() - 0.5) * sloppy, -Math.PI / 2 + Math.random() * sloppy, true)
+  await aimed(bot, 300)
   bot.setControlState('jump', true)
   await sleep(60)
   bot.activateItem() // burst under us
@@ -808,11 +827,44 @@ async function shoot (ctx, target, kit, s, style, prof = FULL_PROFILE) {
   if (!aim) { if (!crossbow) bot.deactivateItem(); return false }
   const [ey, ep] = aimNoise(prof.aimErrorDeg)
   await bot.look(aim.yaw + ey, aim.pitch + ep, true)
+  await aimed(bot, 300)
   if (crossbow) bot.activateItem()
   else bot.deactivateItem() // release
   s.lastAttack = Date.now()
   await sleep(100)
   return true
+}
+
+/**
+ * On a horse with a spear: lance passes. Spear lowered, straight at them at a gallop, through and out the other
+ * side, turn, again. The game works the damage out from the closing speed, and a horse has plenty. Up to five
+ * passes, fewer when it's getting hurt or the horse can't get through. Returns how many connected.
+ */
+async function lancePasses (ctx, target, kit, s, style) {
+  const { bot, signal, log } = ctx
+  const riding = require('./riding')
+  const rider = new riding.Rider(bot, { log })
+  if (rider.kind() !== 'steed' || !rider.drives()) return 0
+  await hold(bot, kit.spear)
+  s.lastSwap = Date.now()
+  let hits = 0
+  for (let pass = 0; pass < 5 && target.isValid && bot.vehicle && bot.health > (style.retreatHealth ?? 7); pass++) {
+    throwIfAborted(signal)
+    const hpBefore = playerHealth(bot, target)
+    const hitsBefore = s.jabHitsAt
+    let run = null
+    bot.activateItem()
+    try {
+      run = await rider.charge(target, { signal, onTick: () => { s.lastJabAt = Date.now() } })
+    } catch (err) {
+      if (err.code === 'ABORTED') throw err
+      log?.debug?.(`lance pass ended: ${err.message}`)
+    } finally { try { bot.deactivateItem() } catch { /* nothing held any more */ } }
+    const hpAfter = playerHealth(bot, target)
+    if (s.jabHitsAt > hitsBefore || (hpBefore !== null && hpAfter !== null && hpAfter < hpBefore) || !target.isValid) hits++
+    if (!run?.passed) break
+  }
+  return hits
 }
 
 /**
@@ -856,6 +908,7 @@ async function webTarget (bot, target, kit) {
   try {
     await hold(bot, kit.cobweb)
     await bot.lookAt(below.position.offset(0.5, 1, 0.5), true)
+    await aimed(bot, 300)
     await bot.placeBlock(below, new Vec3(0, 1, 0))
     return true
   } catch {
@@ -868,6 +921,7 @@ async function douse (bot, bucket) {
   try {
     await hold(bot, bucket)
     await bot.look(bot.entity.yaw, -Math.PI / 2, true)
+    await aimed(bot, 300)
     bot.activateItem()
     await sleep(350)
     const empty = bot.inventory.items().find((i) => i.name === 'bucket')
