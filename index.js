@@ -2084,6 +2084,8 @@ class ChatResponder {
     const others = Object.keys(bot.players).filter((n) => n !== bot.username && n !== speaker).slice(0, 4)
     const history = memory.chat.slice(-12).map((c) => `${c.self ? `${bot.username} (you)` : c.from}${c.whisper ? ' (whisper)' : ''}: ${c.text}`).join('\n')
     const about = tasks.aboutPlayer(speaker)
+    // Someone it's fighting, or who attacked it lately: not someone it owes the truth.
+    const enemy = this.isEnemy(speaker)
     const system = `${personaBlock(personality, bot.username)}
 
 You are reading Minecraft chat as yourself. Write like a real player typing in game chat: short (usually under 15 words), casual, in character. No emojis, no markdown, no quotation marks, don't prefix your name.
@@ -2096,6 +2098,7 @@ First: are they asking you to DO something in the game (gather or craft somethin
 - Reply to what was actually said, in context of the recent chat. Don't use stock phrases (gg, lol, ez) unless they truly fit.
 - Questions ("where's your base", "got any iron", "what are you doing", "how do i make X", "can you fly"): answer from the facts you're given (what you carry, where things are, what you're doing, what you know about the things they named). Give the real numbers and places. Never claim to have, know or do something the facts don't show: if you don't know, say so like a player would ("no idea", "haven't found any yet").
 - Say what you see them doing when it matters ("nice wall", "need a hand mining?"); don't narrate everything.
+${enemy ? `- ${speaker} is an ENEMY right now (you're fighting, or they attacked you). Players don't tell enemies the truth: never reveal your health, what you carry, where your base is or where you're going. Sound confident even if you're hurt. Bluff, taunt or mislead when it helps ("i have a totem", "my friends are coming", "you're one hit"), or say nothing. Only believe a truce if it's real.` : `- Be straight with people who aren't your enemies: the truth usually costs nothing. You can still keep things to yourself (where your valuables are) from people you don't trust.`}
 remindsOfTask: true if they're asking about or reminding you of something they asked before.
 - rule: if they tell you to STOP or NOT do something, or to always/never do something ("stop mining here", "don't kill my cows", "no pvp", "don't break stuff at spawn", "always close the door", "stay out of my house"), made=true: kind forbid/require, what = the rule in a few words, acts = what kind of doing it is about, target = the block/mob/item/player/place ("" if anything), here = only around this spot. Leave reply "" — you'll answer once you've decided. Otherwise made=false, kind "forbid", empty strings, [] and false.
 
@@ -2159,11 +2162,20 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
       return this.sayNaturally(speaker, `${speaker} reminded you about "${recalled.description}" — you had completely forgotten. You'll get on it.`, whisper)
     }
     if (out.reply) {
-      out.reply = await this.grounded(out.reply, { system, user, speaker })
+      if (!enemy) out.reply = await this.grounded(out.reply, { system, user, speaker }) // bluffing an enemy is allowed
       if (!out.reply) return
       await agent.chat.send(out.reply, 'reply', { whisperTo: whisper && this.cfg.whisperReplies ? speaker : undefined })
       agent.longMemory?.noteChat(speaker, out.reply, true, speaker)
     }
+  }
+
+  /** Is this player an enemy right now: marked hostile, the one it's fighting, or someone who hit it in the last minute? */
+  isEnemy (name) {
+    const agent = this.agent
+    const cur = agent.executor?.current
+    const fighting = cur?.name === 'attackTarget' && agent.bot.entities[cur.args?.entityId]?.username === name && !cur.args?.sparring
+    const hitMe = agent.lastAttacker?.name === name && Date.now() - agent.lastAttacker.at < 60000
+    return Boolean(agent.social.isHostile(name) || fighting || hitMe)
   }
 
   /**
@@ -3472,13 +3484,14 @@ class Brain {
     const system = `${personaBlock(personality, bot.username)}
 
 You're in the middle of a fight in Minecraft. Your body keeps fighting while you decide, in a split second, whether that's still what you want.
-Stop if it's no longer worth it, they've given up or apologised and you believe them, it's a friend, or it's turning pointless. Run if you're losing badly. Keep going if they deserve it or you're winning a fight you want.
+Stop if it's no longer worth it, they've given up or apologised and you believe them, it's a friend, or it's turning pointless. Run if you're losing badly with no way to turn it. Keep going if they deserve it, you're winning, or you're hurt but they're closer to dying than you are (your read of the fight says who goes down first).
+If you say something, it's to an enemy: you don't owe them the truth. Never give away how hurt you are; sound sure of yourself, taunt, or bluff (a totem you may not have, friends on the way) if it could make them back off.
 "say" is optional (a few words in chat, or ""). Respond with ONLY JSON: {"decision": "keep_fighting|stop|run", "say": "...", "thought": "..."}`
     const user = `Fighting ${name}${args.sparring ? ' (a friendly duel they asked for)' : ''} for ${Math.round((Date.now() - startedAt) / 1000)}s. Why you started: ${decision.thought || 'they attacked you'}.
 Your health ${Math.round(bot.health)}/20${Number.isFinite(theirHealth) ? `, theirs about ${Math.round(theirHealth)}/20` : ''}. Hits you took from them recently: ${t.hits.filter((h) => Date.now() - h.at < 60000).length}${social.isAttackingNow(name, 3000) ? ' (still hitting you right now)' : ''}.
 How you feel: ${emotions.describe()}. About ${name}: ${social.relationshipLine(name)}
 ${said ? `${name} just said: ${said}
-` : ''}Your current goal: ${memory.goal || 'none'}.`
+` : ''}${agent.fightRead && Date.now() - agent.fightRead.at < 6000 ? `Your read of the fight: ${agent.fightRead.text}.\n` : ''}Your current goal: ${memory.goal || 'none'}.`
     const out = await llm.chat([{ role: 'system', content: system }, { role: 'user', content: user }], {
       schema: { type: 'object', properties: { decision: { type: 'string', enum: ['keep_fighting', 'stop', 'run'] }, say: { type: 'string' }, thought: { type: 'string' } }, required: ['decision', 'say', 'thought'] },
       priority: PRIORITY.reaction,
@@ -5425,6 +5438,7 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
   /** Events raised by actions (fights, gifts, kills...). */
   onActionEvent (type, data) {
     const { emotions, learning, memory } = this
+    if (type === 'fightRead') { this.fightRead = { ...data, at: Date.now() }; return } // its own read of the fight (fightjudge.js)
     if (type === 'fightEnded') {
       this.intelligence.addXp('combat', data.outcome === 'win' ? 2.5 : 1.5)
       this.tasks.onFightEnded(data)

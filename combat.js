@@ -1,5 +1,6 @@
 'use strict'
 
+
 /**
  * combat.js — how the bot actually fights.
  *
@@ -280,6 +281,16 @@ function playerHealth (bot, e) {
   return Number.isFinite(v) && v > 0 && v <= 40 ? v : null
 }
 
+const fightjudge = require('./fightjudge')
+const { ownDps, MOBS: THREAT_MOBS } = require('./threat')
+const ARMOR_TOTAL = { leather: 7, golden: 11, chainmail: 12, iron: 15, diamond: 20, netherite: 20, turtle: 8 }
+
+/** How much of a hit armor takes off (0..0.8), from the pieces' names. */
+function armorCut (names) {
+  const points = (names || []).filter(Boolean).reduce((a, n) => a + (ARMOR_TOTAL[String(n).split('_')[0]] || 0) / 4, 0)
+  return Math.min(0.8, points * 0.04)
+}
+
 async function fight (ctx, entity, style, maxSeconds) {
   const { bot, signal, log } = ctx
   const prof = ctx.intel?.combatProfile?.() || FULL_PROFILE
@@ -300,7 +311,41 @@ async function fight (ctx, entity, style, maxSeconds) {
     hitsLanded: 0, hitsTaken: 0, lastAttack: 0, lastSwap: 0, targetSwingAt: 0, comboStep: 0,
     jumping: false, jumpAt: 0, wtapUntil: 0, backOffUntil: 0, strafeDir: Math.random() < 0.5 ? 'left' : 'right',
     nextStrafeSwitch: 0, shieldUp: false, nextSustainAt: 0, nextGapAt: 0, nextOffensiveAt: 0, nextMaceAt: 0,
-    nextBowAt: 0, buffed: false, splitKills: 0
+    nextBowAt: 0, buffed: false, splitKills: 0,
+    // Reading the fight (fightjudge.js): damage each way, tactical retreats.
+    dmgTaken: 0, dmgDealt: 0, lastHp: bot.health, lastTheirHp: null, nextJudgeAt: 0, resetUntil: 0, resetHealed: false, resets: 0, pushedLow: 0, lastCall: null, chasedSince: 0
+  }
+  const fightStart = Date.now()
+  const slotName = (d) => safe(() => bot.inventory.slots[bot.getEquipmentDestSlot(d)]?.name)
+  /** Everything the judge needs, from what the fight has shown so far. */
+  const judgeView = (kit, d) => {
+    const elapsed = (Date.now() - fightStart) / 1000
+    const myCut = armorCut(['head', 'torso', 'legs', 'feet'].map(slotName))
+    const isPlayer = target.type === 'player'
+    const theirCut = isPlayer ? armorCut((target.equipment || []).slice(2).map((i) => i?.name)) : 0
+    const mob = THREAT_MOBS[target.name]
+    const weapon = kit.mace && style.mace ? 'mace' : (kit.melee?.name || '')
+    const foods = bot.registry.foodsByName || {}
+    const food = bot.inventory.items().some((i) => foods[i.name] && !/rotten|spider_eye|poisonous|pufferfish|golden_apple/.test(i.name))
+    return {
+      myHp: bot.health,
+      theirHp: playerHealth(bot, target),
+      theirMax: mob?.hp || 20,
+      elapsed,
+      dealtObserved: elapsed >= 3 ? s.dmgDealt / elapsed : null,
+      takenObserved: elapsed >= 3 ? s.dmgTaken / elapsed : null,
+      dealtEst: ownDps({ weapon, skill: prof.skill }) * (1 - theirCut),
+      takenEst: (isPlayer ? ownDps({ weapon: target.heldItem?.name || '', skill: 0.6 }) : (mob ? mob.dmg * mob.rate : 3)) * (1 - myCut),
+      sustain: { gaps: can('gaps') ? (kit.gap?.count || 0) + (kit.egap?.count || 0) : 0, healPots: (kit.drink.healing ? 1 : 0) + (kit.splash.healing ? 1 : 0), totem: Boolean(kit.totem && (can('totemSwap') || slotName('off-hand') === 'totem_of_undying')), food },
+      // Most mobs are slower than a sprinting player; another player isn't, and neither are a few fast mobs.
+      escape: { pearl: Boolean(kit.pearl && can('pearlEscape')), faster: !isPlayer && !/spider|enderman|phantom|piglin_brute|hoglin|ravager|warden|vex|breeze|blaze|ghast/.test(target.name || ''), chased: d < 10 },
+      skill: prof.skill,
+      level: prof.level ?? 7,
+      risk: ctx.config?.mind?.riskTolerance ?? 0.5,
+      retreatHealth: style.retreatHealth,
+      resets: s.resets,
+      friendly: Boolean(style.sparStop)
+    }
   }
   let outcome = 'timeout'
 
@@ -350,13 +395,64 @@ async function fight (ctx, entity, style, maxSeconds) {
         const th = playerHealth(bot, target)
         if (th !== null && th <= style.sparStop) { outcome = 'spar_won'; break }
       }
-      if (bot.health <= style.retreatHealth && bot.health < startHealth && !kit.totem && !kit.gap && !kit.drink.healing && !kit.splash.healing) {
-        outcome = 'fled'
-        break
-      }
       const d = dist()
       if (d > 32) { outcome = 'escaped'; break }
       const now = Date.now()
+      // What the fight is showing: damage taken and dealt so far.
+      if (bot.health < s.lastHp) s.dmgTaken += s.lastHp - bot.health
+      s.lastHp = bot.health
+      const th = playerHealth(bot, target)
+      if (th !== null) { if (s.lastTheirHp !== null && th < s.lastTheirHp) s.dmgDealt += s.lastTheirHp - th; s.lastTheirHp = th }
+      // Push, back off to heal, or get out? (fightjudge.js) Twice a second, once it has taken a hit.
+      if (now >= s.nextJudgeAt && bot.health < startHealth && !style.sparStop) {
+        s.nextJudgeAt = now + 500
+        const view = judgeView(kit, d)
+        const call = fightjudge.judge(view)
+        if (call.call !== s.lastCall?.call || now - (s.lastCall?.at || 0) > 4000) {
+          if (call.call !== 'push' || bot.health <= style.retreatHealth) log?.debug?.(`fight read: ${fightjudge.describe(view, call)}`)
+          ctx.notify?.('fightRead', { text: fightjudge.describe(view, call), call: call.call, why: call.why, winChance: call.winChance, target: target.username || target.name })
+          s.lastCall = { ...call, at: now }
+        }
+        if (call.call === 'flee') { outcome = 'fled'; s.fledWhy = call.why; break }
+        if (call.call === 'push' && bot.health <= style.retreatHealth) s.pushedLow++
+        if (call.call === 'reset' && now >= s.resetUntil) {
+          s.resets++
+          s.resetUntil = now + 6500
+          s.resetHealed = false
+          log?.info?.(`Backing off to heal (${Math.round(bot.health)} hp), then back in.`)
+        }
+      }
+      // --- A tactical retreat: break away, heal, come back (it isn't running away).
+      if (now < s.resetUntil) {
+        lowerShield()
+        if (bot.pathfinder.goal) bot.pathfinder.setGoal(null)
+        const away = bot.entity.position.minus(target.position)
+        const run = async () => {
+          await bot.lookAt(bot.entity.position.plus(away.scaled(6 / Math.max(0.5, d))).offset(0, 1.6, 0), true)
+          setStrafe(null)
+          bot.setControlState('back', false); bot.setControlState('forward', true); bot.setControlState('sprint', true); bot.setControlState('jump', bot.entity.onGround)
+        }
+        if (!s.resetHealed && d >= 8) {
+          // Room to breathe: eat the best thing it has.
+          stopMoving()
+          const foods = bot.registry.foodsByName || {}
+          const item = kit.gap || kit.egap || kit.drink.healing || bot.inventory.items().filter((i) => foods[i.name] && !/rotten|spider_eye|poisonous|pufferfish/.test(i.name)).sort((a, b) => (foods[b.name].foodPoints || 0) - (foods[a.name].foodPoints || 0))[0]
+          if (item) { await consume(bot, item, signal).catch(() => {}); if (/golden_apple/.test(item.name)) used.gaps++; else if (/potion/.test(item.name)) used.potions++ }
+          s.resetHealed = true
+          s.resetUntil = Date.now() + (item && !/golden_apple|potion/.test(item.name) ? 3000 : 600) // plain food: a moment for it to heal
+          kit = readKit(bot); kitAt = Date.now()
+          continue
+        }
+        // A good player turns on someone glued to their back: the hit they didn't see coming.
+        if (!s.resetHealed && target.type === 'player' && (prof.level ?? 7) >= 4 && d < 3.2) {
+          s.chasedSince ||= now
+          if (now - s.chasedSince > 1200 && (s.lastCall?.winChance ?? 0) >= 0.35) { s.resetUntil = 0; s.chasedSince = 0; s.feints = (s.feints || 0) + 1; continue }
+        } else s.chasedSince = 0
+        await run()
+        await abortableSleep(50, signal)
+        continue
+      }
+      if (s.resetUntil && now >= s.resetUntil) { s.resetUntil = 0; bot.setControlState('jump', false) }
 
       // --- Sustain: stay alive first.
       if (now >= s.nextSustainAt) {
@@ -364,8 +460,6 @@ async function fight (ctx, entity, style, maxSeconds) {
         s.nextSustainAt = Date.now() + prof.reactionMs // slower players notice low health later
         if (usedSomething) { kit = readKit(bot); kitAt = Date.now(); s.nextSustainAt += 400; continue }
       }
-      if (bot.health <= style.retreatHealth && bot.health < startHealth) { outcome = 'fled'; break }
-
       // --- Buff up before a serious fight, while there's still distance.
       if (!s.buffed && can('preBuffs') && (tactics.player || tactics.fire || entity.name === 'warden') && d > 6) {
         s.buffed = true
@@ -520,7 +614,7 @@ async function fight (ctx, entity, style, maxSeconds) {
     if (kit.sword || kit.melee) await hold(bot, kit.sword || kit.melee).catch(() => {})
   }
   log?.debug?.(`fight used: ${JSON.stringify(used)}`)
-  return { outcome, hitsLanded: s.hitsLanded, hitsTaken: s.hitsTaken, healthLost: Math.max(0, Math.round(startHealth - bot.health)), durationMs: Date.now() - started, used }
+  return { outcome, hitsLanded: s.hitsLanded, hitsTaken: s.hitsTaken, healthLost: Math.max(0, Math.round(startHealth - bot.health)), durationMs: Date.now() - started, used, resets: s.resets, pushedLow: s.pushedLow > 0, feints: s.feints || 0, fledWhy: s.fledWhy || '' }
 }
 
 /** Healing, totems and golden apples. Returns true if it spent time using something. */
@@ -789,6 +883,6 @@ function describeKit (bot) {
 }
 
 module.exports = {
-  fight, readKit, describeKit, availableStyles, gearPower, ownPower, opponentPower, boldness, attackCooldown, potionType, hasEffect, isBlocking, solveAim,
+  fight, readKit, describeKit, armorCut, availableStyles, gearPower, ownPower, opponentPower, boldness, attackCooldown, potionType, hasEffect, isBlocking, solveAim,
   throwItem, consume, douse, pearlEscape, hold, isOnFire, PROJECTILES, UNDEAD, MOB_TACTICS, ActionError
 }

@@ -1073,7 +1073,8 @@ const ACTIONS = {
       ctx.notify?.('fightEnded', { key, label, style: style.name, isPlayer: entity.type === 'player', ...result })
       const broke = describeToolBreak(ctx, weaponBefore)
       const usedList = Object.entries(result.used || {}).filter(([, n]) => n).map(([k, n]) => `${n} ${k}`).join(', ')
-      const stats = `${result.hitsLanded} hits landed, ${result.hitsTaken} taken, style ${style.name}${usedList ? `, used ${usedList}` : ''}`
+      const tactics = [result.resets ? `backed off to heal ${result.resets}x and went back in` : '', result.pushedLow ? 'kept pushing while low because the fight could still be won' : '', result.feints ? 'turned on them mid-retreat' : ''].filter(Boolean).join(', ')
+      const stats = `${result.hitsLanded} hits landed, ${result.hitsTaken} taken, style ${style.name}${usedList ? `, used ${usedList}` : ''}${tactics ? `; ${tactics}` : ''}`
 
       switch (result.outcome) {
         case 'spar_won':
@@ -1094,7 +1095,7 @@ const ACTIONS = {
             if (bot.health <= 6 && entity.isValid && (ctx.intel?.can('pearlEscape') ?? true) && await combat.pearlEscape(ctx, entity)) note = ' Pearled away.'
             else await ACTIONS.retreat.run(ctx, { entityId: id, distance: 18 })
             await ACTIONS.eatFood.run(ctx, {})
-            note += ' Retreated and ate to recover.'
+            note += ` Retreated and ate to recover${result.fledWhy ? ` (${result.fledWhy})` : ''}.`
           } catch (err) {
             if (err.code === 'ABORTED') throw err
             note = ` Retreated (${err.message})`

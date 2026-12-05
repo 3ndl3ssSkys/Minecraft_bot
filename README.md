@@ -284,6 +284,8 @@ You can also pin a version with `"server": { "version": "26.1" }`. If you're kic
 | `observe.js` | The compact description of a moment that a fine-tuned model reads, and that every training example (the bot's, the code's, yours) is written in |
 | `scripts/record.js` | `npm run record`: plays you through to your server and records your decisions and movement as training data |
 | `requests.js` / `activity.js` / `experience.js` / `chatcontext.js` | Requests → actions; what players are doing; learning from outcomes and requests; the facts behind every reply |
+| `fightjudge.js` | Reading a fight: push while hurt, back off to heal, leave, or fight when cornered |
+| `nether.js` / `stations.js` / `animals.js` / `guide.js` | Nether portals; brewing and the anvil; taming and mounting; leading a player somewhere |
 | `trading.js` | Villager trading (read offers, buy, sell) and enchanting at a table |
 | `prep.js` | What a player of its level brings on a trip (food, torches, a fresh pickaxe, blocks) |
 | `farming.js` | Crop fields (seeds from grass, tilling by water, planting), harvesting and replanting its own fields, breeding animals |
@@ -902,7 +904,7 @@ Everything is saved to `data/brain.json` every 30s and on shutdown, so relations
 ## Knowledge (`knowledge.js`)
 
 The bot knows Minecraft the way an experienced player does:
-- **Know-how:** about 80 hand-written facts on progression, tool tiers, ore heights (1.18+), food and farming, brewing ingredients, enchanting, villagers, the Nether and the End, combat items, mob behaviour, dangers and building. The most relevant few are added to each decision prompt based on its goal, task, inventory and surroundings.
+- **Know-how:** 111 hand-written notes on progression, tool tiers, ore heights (1.18+), food and farming, brewing ingredients, enchanting, villagers, the Nether and the End, combat items, mob behaviour, dangers and building. The most relevant few are added to each decision prompt based on its goal, task, inventory and surroundings.
 - **Game data:** precise answers from the server version's own data — recipes ("6 planks (any wood) + 1 iron_ingot → shield"), smelting, which blocks drop an item and the minimum tool, mob drops, stack size, durability, food value and blast resistance.
 - **What every thing is and does** (`itemsense.js`): something useful for every block and item in the version it plays (checked for 1.16.5, 1.20.4, 1.21.4 and 26.1):
   - what it is and does: containers, each villager's workstation, redstone parts, lights, climbable, falling and harmful blocks, crops, ores, tools, armor, dyes, templates, potion ingredients;
@@ -955,6 +957,54 @@ Anything else is handed to the small model to pick one of its actions.
 - **Outcomes:** every action's result is filed with the situation: above ground or underground, day or night, which pickaxe. Decisions see "mineBlock iron_ore (underground, night, wooden pickaxe): failed 3 of 3 times (NO_SUITABLE_TOOL)", or what reliably works.
 - **Requests:** a request the model worked out, once done successfully, is remembered, and the next one like it is done straight away. One that keeps failing is forgotten.
 - **New things:** the first time it sees a creature or block, it notes what it knows about it (or that it has no idea), gets curious, and thinks that moment through properly.
+
+## Reading a fight, and bluffing (`fightjudge.js`)
+
+The old rule was "run at 7 health". Now it reads the fight twice a second from what the fight is showing: the damage going each way, how long each side lasts at that rate, and what it can still fall back on (a totem, golden apples, healing potions, food).
+
+- **Push while hurt** when the other one goes down first ("3 hearts, but they're one hit from dead"), or when it has a totem or an apple to use.
+- **Back off, heal, come back** (a tactical retreat, not running away): it breaks away, eats the best thing it has once there's room, and goes back in. From Advanced level, if the other player stays glued to its back, it turns on them instead.
+- **Leave early** when it's simply outmatched, before it's too hurt to get away (Complicated level and up).
+- **Fight when cornered:** if it can't outrun what's chasing it and has no pearl, it turns and fights.
+- **Nerve** comes from `mind.riskTolerance`: the same close fight, a bold bot stays in and a careful one leaves.
+- **By level:** Beginners don't read fights at all and panic at low health; the better the player, the less it misjudges who's winning.
+- **Afterwards** it knows what it did ("backed off to heal once and went back in", "kept pushing while low because the fight could still be won"), and the mid-fight check-in sees the same read.
+
+**Truth and bluffing:** with friends and strangers it tells the truth, and its replies are checked against the facts. With an enemy (someone marked hostile, someone it's fighting, or someone who hit it in the last minute; not a sparring partner) it plays like a player: it never gives away its health, gear or base, sounds confident when hurt, and may taunt or bluff. The truth check is off for enemies.
+
+**What it knows about fighting and the game's quirks** (`knowledge.js`, 111 notes, each with the level a player needs to know it):
+- **Level 1–2:** attack cooldown, crits, shields and axes, mob habits.
+- **Level 3–4:**
+  - sprint resetting (w-tap), strafing, counting hits before running, healing mid-fight, pearls, bows;
+  - jump resets and high ground, feints, hit timing;
+  - mace numbers, spears (including the 26.1 change), dirty tricks, potions, Nether mobs.
+- **Level 5–6:**
+  - stun slams, crystal and anchor PvP, elytra-mace dives, the ender dragon;
+  - attribute swapping (works up to 26.1, changed in 26.2, often patched or banned on servers).
+- **Bugs and quirks:**
+  - boats trapping mobs, soft landings, ghost blocks, crawling, anvil costs, bubble elevators;
+  - quasi-connectivity, villager cure discounts (once since 1.20.2), ominous bottles, spawning rules, ice boat roads;
+  - pearl and portal chunk loaders, TNT and carpet dupers (with the server-rules warning);
+  - bedrock breaking and sand dupers (top level only).
+
+## The Nether, brewing, the anvil, pets (`nether.js`, `stations.js`, `animals.js`)
+
+- **`buildNetherPortal`:** 10 obsidian in a 4x5 frame on a flat free spot next to it, corners from any cheap block, lit with flint and steel. It says what's missing otherwise.
+- **`enterPortal`:** walks into the nearest portal (or one it remembers) and waits for the other side; it works both ways. Portals are on its mental map.
+- **By itself:** fully geared (a diamond pickaxe, at the highest knowledge levels), its menu goes: obsidian → flint and steel → build the portal → go through. In the Nether: look for a fortress for blaze rods, leave when hurt or starving, come back with 6 rods.
+- **`brewPotion`:** an effect by name (healing, swiftness, strength, fire resistance, regeneration, night vision, water breathing, leaping, slow falling, poison, weakness), with `long`, `strong` or `splash`. It knows the stages (nether wart, the ingredient, the modifier) and that blaze powder is the fuel, and lists what's missing.
+- **`useAnvil`:** repair or combine an item with another of its kind, its material or an enchanted book, and/or rename it.
+- **`tameAnimal`:** a wolf with bones, a cat with raw fish, a parrot with seeds, or a horse, donkey, mule or llama by getting on until it accepts. Never someone else's pet.
+- **`mountUp` / `dismount`:** get in a boat or minecart or on an animal, as a passenger. It can't steer a boat or a horse: the game moves vehicles on the rider's side and the bot's client library doesn't simulate that.
+- **Not automated:** the End (it knows about eyes of ender, strongholds and the dragon, but has no routine for them).
+
+## Watching, talking, and showing the way
+
+- **Learning by watching:** seeing a player mine, chop, farm, build or fight gives a little practice in that skill and sometimes a fact that fits. It also notes where the ore or trees they worked were. "Watch me" or "let me show you" makes it follow and study, which teaches more.
+- **Conversations that carry over:** when a chat goes quiet, it keeps one line about what was said and anything left open ("he's going to show me his castle"). Next time, that's in front of it.
+- **Its own questions:** now and then, by curiosity, it asks a nearby player about what they're building or mining, about an item they hold that it doesn't know, or about something left open last time.
+- **Directions:** "where's the village?" gets "about 424 blocks north-east", from itself and from where you stand. It gives coordinates only if it knows them.
+- **`guidePlayer`:** "take me to your base" (or the village, trees, the portal, coordinates): it walks ahead in short legs, looks back and waits for you, and stops politely if you don't follow.
 
 ## Villager trading and enchanting (`trading.js`)
 
@@ -1034,6 +1084,10 @@ Food that keeps coming, like a player's first farm:
 | `explore` | `distance?, direction?` |
 | `plantCrops` / `harvestCrops` / `breedAnimals` | `crop?, size? / radius?, anyField? / animal?` |
 | `tradeWithVillager` / `enchantItem` | `want, count? / itemName, slot?` |
+| `buildNetherPortal` / `enterPortal` | — |
+| `brewPotion` / `useAnvil` | `effect, modifier? / itemName, withItem?, name?` |
+| `tameAnimal` / `mountUp` / `dismount` | `animal / target? / —` |
+| `guidePlayer` | `playerName, place` |
 | `mineBlock` | `blockType, count?, maxDistance?`: finds the block, paths to it, equips the best tool, mines it, collects the drops |
 | `placeBlock` | `blockType, x, y, z` |
 | `craftItem` | `itemName, count?`: uses a nearby crafting table automatically |

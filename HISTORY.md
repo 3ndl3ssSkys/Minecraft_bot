@@ -1089,6 +1089,43 @@ Its split (a fast hands layer plus a slow brain with task memory) is the same de
 - Longer conversations: topics that carry over ("as I said earlier"), and asking its own questions out of curiosity.
 - Maps and directions for other players ("the village is 300 blocks north-east of spawn").
 
+## 43. The six ideas from §42, built
+
+**Asked:** "yes build those".
+
+**Built:**
+- **The Nether** (`nether.js`): `buildNetherPortal` and `enterPortal`, with the strategy road there and back. The End is knowledge only.
+- **Brewing and the anvil** (`stations.js`).
+- **Taming and mounting** (`animals.js`). It can't steer vehicles: Mineflayer doesn't simulate them.
+- **Learning by watching** (`Agent.learnFromWatching`): skill practice, facts, and where others mined; "watch me" makes it study.
+- **Conversations:** `ChatResponder.noteConversation` / `summarize` keeps a line and an open thread in `social.profile().lastTalk` and long memory; `SmallTalk.curiousAbout` asks real questions.
+- **Directions:** `places.resolve` / `directions`, `chatcontext.whereLines`, and the `guidePlayer` action.
+- Request rules for all of it.
+
+**Tested:** `test/world.test.js` with fakes: the frame order is always placeable, a site is found beside it, the portal is built, lit and gone through; brew plans and anvil pairs; taming a wolf, a pet that's someone's, mounting; place names, directions from two points, a guided walk and a player who stops following; the Nether options.
+
+**Not verified:** any of it on a real server.
+
+## 44. Act like a player: bluffing, judging a fight, and what veterans know
+
+**Asked** (mid-work): there are times to tell the truth (usually) and times to bluff, as in a battle; sometimes you push even when you're low because you can still win or outlast them; it has to decide intelligently when to fight, when to retreat tactically, and what to do in a fight. This is 26.1 vanilla with a lot of fighting expertise to execute by skill level. It should also know the game's bugs by skill level: research them and put them in its knowledge.
+
+**Built:**
+- **`fightjudge.js`**, replacing the fixed "run at retreatHealth" in combat.js: push / reset / flee from observed damage rates, reserves, escape options, nerve (`mind.riskTolerance`) and skill (noise; beginners keep the panic rule). The reset is a real maneuver (run, eat, return), with a feint turn for good players. The read goes to the mid-fight check-in and the result text.
+- **Bluffing:** `ChatResponder.isEnemy` (hostile, being fought, or hit it within a minute; not a spar). Enemies get the "you don't owe them the truth" rules in the reply and fight check-in prompts, and the truth check from §42 is skipped for them.
+- **Knowledge:** 42 notes added (111 total), tiered.
+  - 22 on fighting, including the count-hits-before-running rule, feints, stun slams, attribute swapping and spears.
+  - 20 on bugs and quirks, including quasi-connectivity, dupers, chunk loaders and bedrock breaking.
+
+**Research:** minecraft.wiki couldn't be opened from the cloud session, so facts were checked through web searches.
+- **Confirmed:** axes disable shields for 5 s (100 ticks); attribute swapping works through 1.21.11 and was changed in 26.2; spears have a jab and a speed-based charge, Lunge costs hunger, and 26.1 made the dismount speed stricter; pearls load chunks since 1.21.2 while the thrower is online; portals load 3x3 chunks for 15 s; TNT duping is allowed in vanilla; carpet/rail duping is patched on Paper.
+- **Unclear:** whether a sand duper works on 26.1 (a mod "restores" it, videos claim new designs). The note says to test first.
+- **From general knowledge, not re-verified:** the mace fall numbers, crit rules, anvil costs, spawning rules.
+
+**Tested:** `test/fightjudge.test.js`: 14 fight situations, armor, who is an enemy, and knowledge by level.
+
+**Not verified:** a real fight with the judgment in the loop (flying-squid has no PvP damage); how well the real model bluffs.
+
 ## Where it stands now
 
 **Next for the user:**
