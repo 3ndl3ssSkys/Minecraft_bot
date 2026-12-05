@@ -9,7 +9,7 @@ A Minecraft Java Edition player that plays on its own and talks like a real pers
 **Plays the game**
 - **Survival:** explores, mines (strip mining at the right depths), crafts, smelts, farms food, builds shelters, sleeps, and keeps its gear and hotbar in order like a regular player.
 - **Builds:** designs its own buildings from reusable pieces, fitted to the terrain and different every time.
-- **Fights:** bows with ballistics, axe and sword combos, maces, potions, totems, pearls, mob tactics. Spears only for a bot that mains them or knows their tricks, like real players. Plays PvP with you for fun (stops at 3 hearts and says gg), and plays PvP minigames with team awareness.
+- **Fights:** bows with ballistics, axe and sword combos, maces, potions, totems, pearls, mob tactics. Spears only for a bot that mains them, knows their tricks, or got curious and is teaching itself one, like real players. Plays PvP with you for fun (stops at 3 hearts and says gg), and plays PvP minigames with team awareness.
 - **Moves like a person on mouse and keyboard:** human camera flicks and WASD, sprint-jumping, real parkour. Its skill shows: a Beginner fumbles, a Master is smooth.
 - **Travels and finishes the game:** steers boats and its own saddled horse, builds a nether portal, mines ancient debris, follows eyes of ender to the stronghold, opens the end portal and fights the dragon.
 - **Never stands around thinking:** while the model works on a decision, the body gets on with the best thing to do and only changes course if the answer says so.
@@ -292,6 +292,9 @@ You can also pin a version with `"server": { "version": "26.1" }`. If you're kic
 | `riding.js` | Steering boats and horses: the vehicle's motion simulated on the bot's side, a route over water or land, the packets a player's game sends |
 | `ender.js` | The End: eyes of ender to the stronghold, the portal frame, the dragon fight, home through the fountain |
 | `spear.js` | Spears (1.21.11+): who uses one at all (a spear main, or someone who knows its tricks), and when to jab, charge or lunge |
+| `natural.js` | Moving like a person: straight lines across open ground, sliding to a stop, being pushed by others, closing doors behind it |
+| `hands.js` | Changing what it holds takes a hotbar key, or opening the inventory for things in the backpack |
+| `crafting.js` | Crafting by hand: ingredients clicked into the grid one by one, taking only what the server shows |
 | `trading.js` | Villager trading (read offers, buy, sell) and enchanting at a table |
 | `prep.js` | What a player of its level brings on a trip (food, torches, a fresh pickaxe, blocks) |
 | `farming.js` | Crop fields (seeds from grass, tilling by water, planting), harvesting and replanting its own fields, breeding animals |
@@ -411,6 +414,42 @@ How it looks around and walks is modelled on how people use a mouse and WASD:
 - **Tracking in fights:** it follows where the target was a moment ago, about 220 ms behind for a beginner and 60 ms for a master. When it falls behind it catches up in one quick move, and the crosshair wanders a little. Measured at 90°/s: about 22° behind for a beginner, 6° for a master.
 - **Idle:** standing around, it glances at people and creatures nearby now and then, or along the horizon.
 
+### Moving like a person (`natural.js`, `motion.js`, `hands.js`, `crafting.js`)
+
+What other players see of its body, beyond the mouse and the keys:
+
+| What | How it behaves now | Setting |
+| --- | --- | --- |
+| **Arriving** | It lets go of the keys and slides to a stop over a few ticks, wherever on the block that happens to be. Before, it stopped dead and snapped to the exact middle of the block. On a ledge, next to lava, and before digging or placing it still lines up exactly. | `behavior.naturalStops` |
+| **Routes** | Across open ground it walks a straight line at any angle. Before, routes went block to block in a zigzag. Around walls, pits, water, lava and cactus the careful block route stays. | `behavior.straightPaths` |
+| **Head while walking** | Every 4 to 11 seconds it glances at a person or creature nearby, or off to the side, while its feet keep the route (the keys make up for where the head points). | `behavior.lively` |
+| **People** | It looks at whoever speaks to it, also in the middle of walking or waiting. Following someone, it faces them when it has caught up; walking up to someone, it ends looking at them. | |
+| **Standing** | It doesn't stand like a statue: a step and back (only where the ground is safe), a crouch, a flick through the hotbar, an arm swing, every 9 to 28 seconds. While it waits for a furnace, a route or the person it follows, its head still moves. | `behavior.lively` |
+| **Sprint-jumping** | Chosen per stretch, not on every short straight: it needs a long clear line, is likelier the better it is at parkour, and it doesn't hop next to people or along a ledge. In a hurry (running away, low health) it always does. | `behavior.sprintJump` |
+| **Bodies** | Players and creatures push it, as they push any player, and its routes go around them. Before, it walked straight through people. | `behavior.pushedByOthers` |
+| **Doors** | It closes the doors and gates it opened once it is through, with a look back: almost always at home and in someone's village or base, more often at night, otherwise about one time in three. | `behavior.closeDoors` |
+| **Ditches** | Placing a block to get across counts like six steps now, so it walks around a small gap instead of bridging it. | `behavior.pathfinding.placeCost` |
+| **Changing items** | Something on the hotbar is one number key (about 0.1 to 0.2 s). Something in the backpack means opening the inventory (about half a second for an expert, over a second for a beginner). Beginners sometimes hit the key next to the right one first. Reflex saves stay instant. | `behavior.hotbar` |
+| **Looking up from work** | While it mines, crafts or walks, a monster it has noticed gets dealt with before it lands a hit. Before, it only reacted between actions or once it was hurt. | `behavior.watchWhileBusy` |
+| **Field of view** | It only sees what is on its screen. See [Senses](#senses-senses). | `senses.fieldOfView` |
+
+**Crafting by hand** (`crafting.js`, `behavior.craftByHand`): it opens the grid (its own 2x2 or a crafting table), picks an ingredient up and clicks it into its cells one at a time, at a pace that fits its level (a beginner about three clicks a second, an expert up to ten). Then it waits for the server to show what comes out, takes it, puts it away, and repeats.
+- It takes nothing unless the result is the item it wanted, and it always leaves the grid and the cursor empty.
+- A whole stack of one ingredient (logs into planks) goes in with one click, and what wasn't needed comes back at the end.
+- If the clicks make nothing, Mineflayer's instant craft is tried for the rest, and the result is checked against the real inventory either way.
+- Why this is better than before: Mineflayer's own craft puts everything in within one tick and takes the result without waiting for the server. On the vanilla 26.1 server that left ingredients lying in the grid with nothing made. Other players can't see inside the window; what they see is how long it stands at the table, and a server sees clicks at a human rate.
+
+**Measured on the local test server** (flying-squid 1.16.5, flat ground):
+
+| | Before | Now |
+| --- | --- | --- |
+| A 17.7-block diagonal | 20.3 blocks walked, up to 1.2 off the straight line | 17.8 blocks walked, at most 0.4 off |
+| Speed at arrival, tick by tick | 0.15, then 0 | 0.15, 0.08, 0.05, 0.03, 0.01… |
+| 30 seconds of waiting | nothing moves | the head moves, one small step and back, a flick through the hotbar |
+| A hotbar switch | the same tick | 0.08 to 0.14 s |
+
+Only the walking, stopping, standing and hotbar numbers above were measured live. Doors, pushing, the field of view, crafting by hand and backpack switches are covered by tests with stand-ins, and nothing here has run on a real vanilla server yet.
+
 ### Server manners and rules (`etiquette.js`, `etiquette`)
 
 - **Rules people give it:** "don't kill my cows", "stop mining here", "no pvp" and "always close the door" become standing rules. It also reads rules from signs ("no griefing", "keep out") and from server announcements.
@@ -507,6 +546,7 @@ In game (owner): `!mind like a medieval knight`, `!mind style explorer`, `!mind 
 ## Senses (`senses`)
 
 - **Sight** (`realisticSight`): it only perceives entities it has line of sight to (glass and leaves don't block), or ones right next to it. Things it loses sight of are remembered for 20 seconds ("last seen…").
+  - **Field of view** (`fieldOfView`): it sees what is on its screen, about 60° to each side and 40° up and down, a little wider for sharper players. Something behind its back has to be heard, bump into it, or have been seen a moment ago (it keeps track of that for 4 to 10 seconds, then it's only a memory of where it was). A noise it can't see the source of (a groan, footsteps, a bowstring, a door) turns its head, and so does knowing something is behind it. Off = it sees all around, as before.
   - **Invisibility works**, unless the invisible player's armor or held item shows, their potion swirls are visible close in front of it, or they're bumping into it.
   - **Any part counts:** a block is seen if any part of a face it's turned towards is in view (the top of a chest over a low wall, a log behind a gap in the leaves), anywhere within range, not only what it looks straight at. A creature is seen if its head, middle, feet or either side shows (a zombie's legs under a leaf canopy). Barely visible things far away are easier to miss for weaker players.
   - It only knows about ores and other blocks it has actually seen. A block sealed in rock with no open side is unknown to it (mineBlock skips it; stripMine digs to find ores).
@@ -1045,9 +1085,15 @@ On versions that have them (1.21.11 and later, so 26.1). Hardly anyone makes a s
 | --- | --- |
 | **A spear main** (it chose the spear as its weapon) | Makes one instead of a sword and upgrades it (stone, iron, diamond). Fights with it first, keeps people on the end of it, opens with a charge on foot, lunges. It is two levels ahead of others with it, because that is what it practises. |
 | **Someone who knows its tricks** (top knowledge levels, or told in chat, and a good fighter) | Doesn't make one. If it has one, it uses it next to its real weapon: a poke from outside sword reach, a lunge to close the gap, a charge when diving onto someone, lance passes from a horse. |
+| **Someone trying one out** (it got curious, see below) | Makes one stone or iron spear once it has a sword and a pickaxe, and practises on monsters it can take. Jabs only at first and misses a lot; pokes from range after 20 hits, the charge and the lunge after 50, a run-up and the saddle after 100. Puts it away in the middle of a fight that is going badly. |
 | **Everyone else** | Leaves it alone and fights with a sword or axe. Jabs with it only when it is the only weapon it has. |
 
 - **How it becomes a spear main:** say so in its personality when you set it up ("a spear main", "fights with a lance"), or set `behavior.mainWeapon` to `spear` (in game: `!set behavior.mainWeapon spear`). The same setting takes `sword`, `axe`, `mace` or `trident` to put that weapon first.
+- **Trying one out of curiosity:** a bot that likes new things can decide to make a spear and learn it.
+  - **How it starts:** every ten minutes of play there is a small chance it gets the itch: about 1% for an incurious bot, 10 to 20% for a curious one (`mind.curiosity`, traits like curious, adventurous or creative, a fighter's playstyle). Seeing a player carry a spear, hearing one talked up in chat, or learning its tricks raises that. "Make a spear and see what it's like" then appears among its options. A spear it finds or is given may be kept to try as well.
+  - **Practice:** it only practises when it's healthy (7 hearts or more), on monsters, and on players only in a friendly spar until it has 50 hits. Below 5 hearts the spear goes away and its real weapon comes out.
+  - **How it ends:** every fight moves how much it likes the spear. Clean wins raise it; putting it away, losing or running lower it. After three fights it can't stand it gives up ("not for me") and doesn't think about spears again for three hours. With 50 or more hits and a real liking for it, the spear becomes its weapon and it is a spear main from then on (unless you set `behavior.mainWeapon`). All of this is saved.
+  - **It knows it:** its hints and its chat facts say where it stands ("trying out a spear, 14 hits in, getting the hang of it"), so it can talk about it truthfully.
 - **Lance passes:** on its own saddled horse, with a spear, a main or an expert doesn't get off for the fight straight away. It lowers the spear, rides straight at the target at a gallop looking down the spear, through and out the other side, turns and comes again (up to five passes). It pulls up before a drop, lava or a wall, and gets down to finish on foot.
 - **Jab:** from 2 to 4.5 blocks. **Charge:** the game works the damage out from the closing speed, so it is for dives, horses and (for a main) a run-up of 7 blocks or more. **Lunge** (the enchantment): a jab from further out, when it isn't hungry.
 - **What it knows but doesn't do:** attribute swapping with a spear (reach swaps, lunge swaps). The notes explain it, and knowing it is part of why an expert carries a spear at all. The same-tick swap itself isn't built: I couldn't confirm the exact order of the two packets from here, and a wrong guess would just waste hits.

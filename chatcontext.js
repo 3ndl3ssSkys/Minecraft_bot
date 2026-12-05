@@ -97,6 +97,7 @@ function factsBlock (v = {}) {
   const d = v.doing || {}
   const doing = [d.action ? `right now: ${d.action}` : null, d.task ? `for ${d.task}` : null, d.job ? d.job : null, d.goal ? `goal: ${d.goal}${d.step ? ` (now: ${d.step})` : ''}` : null, d.queued?.length ? `later: ${d.queued.join('; ')}` : null].filter(Boolean)
   lines.push(`What you're doing: ${doing.join('; ') || 'nothing in particular'}.`)
+  for (const n of v.notes || []) lines.push(`About you lately: ${n}`)
   if (v.lastTalk) lines.push(`Last time you two talked (${v.lastTalk.when}): ${v.lastTalk.summary}${v.lastTalk.open ? ` Still open: ${v.lastTalk.open}` : ''}`)
   if (v.directions?.length) lines.push(`Directions they asked about: ${v.directions.join('; ')}.`)
   if (v.recent?.length) lines.push(`What you did lately (and why): ${v.recent.slice(-4).join('; ')}.`)

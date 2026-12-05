@@ -35,6 +35,7 @@ const RAW = /^(beef|porkchop|mutton|chicken|rabbit|cod|salmon|potato)$/
  *   stronghold? ({ distance } once the eyes led to the portal room), framesEmpty?, endPortalOpen?, dragonKilled?, dragonNear?,
  *   exitPortalNear? (the fountain's portal is lit, in the End),
  *   mainWeapon? (the weapon it has made its own, e.g. 'spear'), spears? (this version has spears),
+ *   trySpear? ({ again } when it wants to try a spear, or is practising and lost its spear),
  *   tools (Set of available action names), goalItem? ({ item, count, anyWood } from the current step)
  * @returns {Array<{ id, why, action: { name, args }, urgent?: boolean }>} best first, at most 5
  */
@@ -198,6 +199,12 @@ function options (v) {
     }
     else add(item, why, 'obtainItem', { itemName: item, count: count || 1 })
     added++
+  }
+  // Something new: a curious player makes a spear to see how it handles (spear.Practice). Only with the basics in
+  // hand; the choice is the model's.
+  if (v.trySpear && v.spears && overworld && pick >= 1 && sword >= 1) {
+    const item = pick >= 2 && (inv.iron_ingot || 0) >= 1 ? 'iron_spear' : 'stone_spear'
+    add('try_spear', v.trySpear.again ? 'your spear is gone: make another to keep practising' : 'something new: make a spear and see how it handles (hardly anyone uses one, and you are curious)', 'obtainItem', { itemName: item, count: 1 })
   }
   // A base once the basics are covered.
   if (tier >= 1 && !v.homeKnown && pick >= 1 && sword >= 1) add('base', 'a home base to come back to', 'planBuilding', { purpose: 'house', concept: 'small cozy wooden house', size: 'small' })

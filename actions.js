@@ -26,6 +26,7 @@ const { ActionError, sleep, abortError, throwIfAborted, abortableSleep, normaliz
 const combat = require('./combat')
 const { COMBAT_STYLES } = require('./learning')
 const { chooseArrangement, tryLayout, key: layoutKey } = require('./recipes')
+const { craftByClicks, clickTime, findTime } = require('./crafting')
 const knowledge = require('./knowledge')
 const building = require('./building')
 const { signText } = require('./containers')
@@ -146,23 +147,39 @@ async function craftVerified (ctx, recipe, count, table) {
   const want = (recipe.result.count || 1) * count
   await returnGrid(ctx)
   const before = inventorySummary(bot)[name] || 0
+  const made = () => (inventorySummary(bot)[name] || 0) - before
+  const short = () => Math.ceil((want - Math.max(0, made())) / (recipe.result.count || 1))
+  const byHand = ctx.config?.behavior?.craftByHand !== false
   let failure = null
-  try { await bot.craft(recipe, count, table) } catch (err) { failure = err }
+  // The normal way: its own clicks into the grid, at a player's pace, taking what the server shows (crafting.js).
+  if (byHand) {
+    await craftByHand(ctx, recipe, count, table)
+    await returnGrid(ctx)
+    if (made() >= want) return made()
+    ctx.log?.debug?.(`craft of ${name} by hand: expected ${want}, got ${made()}; trying the quick way for the rest`)
+  }
+  try { await bot.craft(recipe, short(), table) } catch (err) { failure = err }
   await sleep(400) // the server's corrections arrive
   await returnGrid(ctx)
-  let got = (inventorySummary(bot)[name] || 0) - before
-  if (got >= want) return got
-  ctx.log?.debug?.(`craft of ${name}: expected ${want}, got ${got}${failure ? ` (${failure.message})` : ''}; crafting by hand`)
-  got += await craftByHand(ctx, recipe, Math.ceil((want - Math.max(0, got)) / (recipe.result.count || 1)), table)
-  await returnGrid(ctx)
-  if (got <= 0) throw failure || new Error(`the server didn't make any ${name}`)
-  return got
+  if (made() >= want) return made()
+  if (!byHand) {
+    ctx.log?.debug?.(`craft of ${name}: expected ${want}, got ${made()}${failure ? ` (${failure.message})` : ''}; crafting by hand`)
+    await craftByHand(ctx, recipe, short(), table)
+    await returnGrid(ctx)
+  }
+  if (made() <= 0) throw failure || new Error(`the server didn't make any ${name}`)
+  return made()
 }
 
-/** The recipe laid out cell by cell, waiting for the server's result each time (recipes.js tryLayout). */
+/**
+ * The recipe clicked into the grid like a player does it, waiting for the server's result each time (crafting.js).
+ * The pace comes from how practised it is (`behavior.menuTime: false` = no waiting between clicks).
+ */
 async function craftByHand (ctx, recipe, crafts, table) {
   const { bot, signal } = ctx
-  const nameOf = (id) => bot.registry.items[id]?.name || null
+  const timed = ctx.config?.behavior?.menuTime !== false && ctx.intel?.level
+  const skill = timed ? Math.max(0, Math.min(1, (ctx.intel.level('survival') ?? 3) / 7)) : 1
+  const pause = timed ? (kind) => abortableSleep(kind === 'find' ? findTime(skill) : clickTime(skill), signal).catch(() => {}) : undefined
   let win
   let opened = null
   if (table) {
@@ -175,23 +192,17 @@ async function craftByHand (ctx, recipe, crafts, table) {
   } else {
     win = { window: bot.inventory, w: 2, h: 2, first: 1, result: 0, invStart: bot.inventory.inventoryStart, invEnd: bot.inventory.inventoryEnd }
   }
-  const cells = new Array(win.w * win.h).fill(null)
-  if (recipe.inShape) {
-    recipe.inShape.forEach((row, y) => row.forEach((ing, x) => { if (ing && ing.id !== -1) cells[y * win.w + x] = nameOf(ing.id) }))
-  } else {
-    (recipe.ingredients || []).forEach((ing, i) => { cells[i] = nameOf(ing.id) })
-  }
   let made = 0
+  bot._inMenu = true // its eyes are on the menu: no looking around meanwhile (look.js idle)
   try {
-    for (let i = 0; i < crafts; i++) {
-      throwIfAborted(signal)
-      const out = await tryLayout(bot, win, cells, { wait: 1500 }).catch(() => null)
-      if (!out) break
-      made += out.count
-    }
+    const out = await craftByClicks(bot, win, recipe, crafts, { signal, pause, wait: 1500 })
+    made = out.made
+    if (out.why) ctx.log?.debug?.(`crafting by hand stopped after ${out.crafts} of ${crafts}: ${out.why}`)
   } finally {
+    bot._inMenu = false
     if (opened) { try { bot.closeWindow(opened) } catch { /* already closed */ } }
   }
+  throwIfAborted(signal)
   return made
 }
 
@@ -770,6 +781,8 @@ const ACTIONS = {
       const distance = bot.entity.position.distanceTo(entity.position)
       assertTravelDistance(ctx, distance)
       await gotoGoal(ctx, new goals.GoalFollow(entity, range), { timeoutMs: travelTimeout(ctx, distance), label: name })
+      // Having walked up to someone, it looks at them.
+      if (entity.isValid) await Promise.resolve(bot._human?.glance ? bot._human.glance(entity, 900) : bot.lookAt(entity.position.offset(0, 1.5, 0))).catch(() => {})
       return `Reached ${name}.`
     }
   },
@@ -787,9 +800,15 @@ const ACTIONS = {
       bot.pathfinder.setGoal(goal, true)
       try {
         const end = Date.now() + duration * 1000
+        let facedAt = 0
         while (Date.now() < end) {
           await abortableSleep(500, signal)
           if (!entity.isValid) return `Lost track of ${name}.`
+          // Caught up and standing: it turns to the person it is with, instead of staring the way it came.
+          if (!bot.pathfinder.isMoving() && Date.now() - facedAt > 2500 && entity.position.distanceTo(bot.entity.position) < 6) {
+            facedAt = Date.now()
+            Promise.resolve(bot._human?.glance ? bot._human.glance(entity, 1200) : bot.lookAt(entity.position.offset(0, 1.5, 0))).catch(() => {})
+          }
           // Stopped to type: stand still, then catch up.
           if (ctx.isPaused?.()) {
             bot.pathfinder.setGoal(null)

@@ -43,6 +43,8 @@ Every outside source this project has drawn on, with a short note on what was ta
 | [Backported Spears (Modrinth)](https://modrinth.com/mod/backported-spears) | A description of the 1.21.11 behaviour it copies: swaps bypass the spear's minimum attack charge; a fast charge knocks riders off. A mod page, so second-hand. |
 | EndlessSkys (the project's owner), in conversation | That very few players craft a spear at all: only a spear main, or someone who knows the swaps or the mounted charge, uses one. This set who uses spears in `spear.js`. |
 
+| EndlessSkys, in conversation | That a bot could get curious, make a spear and want to learn it. This became the learner role and the practice model (`spear.Practice`). The numbers in it (hits per stage, the chance of getting curious, when it gives up) are this project's own choices, not from a source. |
+
 ## The spear's network packet
 
 | Source | What was used |
@@ -103,6 +105,18 @@ Used for `look.js` (mouse movement by level) and `scripts/analyze-motion.js`.
 | Mouse sensitivity surveys of competitive players (no link recorded) | About 35 to 60 cm per full turn, so a 180° turn needs a lift of the mouse: the swipe-and-lift above a level-dependent angle. |
 | Anti-cheat documentation and discussions: Grim, TruthfulAC, VoidAC (no links recorded) | Rotations are checked against a real sensitivity step; Mineflayer already rounds to 0.15°. |
 | EndlessSkys' own recorded play (`npm run record`) | Meant as the reference for aim speed and accuracy (`behavior.aimProfile`). Not yet recorded. |
+
+### Body movement (`natural.js`, `motion.js`, `hands.js`, `crafting.js`, the field of view in `senses.js`)
+
+| Source | What was used |
+| --- | --- |
+| The game's own entity code (`Entity.push`), from memory; no link, not re-checked against the 26.1 code | How two bodies push each other apart: along the line between them, 0.05 blocks per tick scaled by the overlap. |
+| [mineflayer-pathfinder](https://github.com/PrismarineJS/mineflayer-pathfinder) source (`index.js`, `lib/movements.js`), read from `node_modules` | `fullStop` (zero velocity and a snap to the block centre) and when it runs; `placeCost`, `entityCost`, exclusion areas; the node arrival window. |
+| [prismarine-windows](https://github.com/PrismarineJS/prismarine-windows) and Mineflayer's `inventory.js` and `craft.js`, read from `node_modules` | Which window clicks Mineflayer predicts correctly, that a cursor correction from the server is dropped, and that `bot.craft` writes the result slot itself. This decided which clicks `crafting.js` uses. |
+| String pulling (path smoothing) and pure-pursuit steering, standard techniques; no link | Straightening grid routes into any-angle lines, and steering the feet toward a point further along the route. |
+| The game's default field of view (70, up to 110 "Quake Pro") on a 16:9 screen, from memory; worked out by hand | About 51° to each side at 70 and more at higher settings: the 59 to 66° view cone. |
+| This project's own measurements on flying-squid 1.16.5 | Distance walked against the straight line, speed tick by tick at arrival, movement during a wait, time per hotbar switch (README, "Moving like a person"). |
+| No source | Click and key timings (hotbar key 0.07 to 0.19 s, inventory visit 0.45 to 1.25 s, 3 to 10 menu clicks a second), how often it glances, fidgets or closes a door. These are estimates of ordinary play, to be replaced by EndlessSkys' own recordings (`npm run record`). |
 
 ## Models and training
 

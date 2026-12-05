@@ -318,7 +318,15 @@ async function fight (ctx, entity, style, maxSeconds) {
   if (tactics.flee) return { outcome: 'fled', hitsLanded: 0, hitsTaken: 0, healthLost: 0, durationMs: 0, used }
 
   let target = entity
-  let kit = readKit(bot, prof.mainWeapon)
+  // Trying a spear out (spear.Practice): it fights with it while the fight is safe, and puts it away when it isn't.
+  const practice = { on: false, putAway: false }
+  const weaponNow = () => (practice.on ? 'spear' : prof.mainWeapon)
+  let kit = readKit(bot, weaponNow())
+  if (sp.role === 'learner' && kit.spear && spear.supported(bot) && !tactics.onlyRanged && bot.health >= 14 && (!tactics.player || style.sparStop || (sp.stage ?? 0) >= 3)) {
+    practice.on = true
+    kit = readKit(bot, weaponNow())
+    log?.info?.('A fight to practise the spear on.')
+  }
   let kitAt = Date.now()
   const s = {
     hitsLanded: 0, hitsTaken: 0, lastAttack: 0, lastSwap: 0, targetSwingAt: 0, comboStep: 0,
@@ -326,7 +334,7 @@ async function fight (ctx, entity, style, maxSeconds) {
     nextStrafeSwitch: 0, shieldUp: false, nextSustainAt: 0, nextGapAt: 0, nextOffensiveAt: 0, nextMaceAt: 0,
     nextBowAt: 0, buffed: false, splitKills: 0,
     // The spear (spear.js): when it last jabbed and charged, jabs that hit nothing, the last distance (for closing speed).
-    lastJabAt: 0, lastChargeAt: 0, jabMisses: 0, jabHitsAt: 0, stabBroken: false, lastD: null, lastDAt: 0, closing: 0,
+    lastJabAt: 0, lastChargeAt: 0, jabMisses: 0, jabHitsAt: 0, jabHits: 0, stabBroken: false, lastD: null, lastDAt: 0, closing: 0,
     // Reading the fight (fightjudge.js): damage each way, tactical retreats.
     dmgTaken: 0, dmgDealt: 0, lastHp: bot.health, lastTheirHp: null, nextJudgeAt: 0, resetUntil: 0, resetHealed: false, resets: 0, pushedLow: 0, lastCall: null, chasedSince: 0
   }
@@ -365,7 +373,7 @@ async function fight (ctx, entity, style, maxSeconds) {
   let outcome = 'timeout'
 
   const onHurt = (e) => {
-    if (e === target && Date.now() - s.lastJabAt < 450) s.jabHitsAt = Date.now()
+    if (e === target && Date.now() - s.lastJabAt < 450) { if (s.jabHitsAt < s.lastJabAt) s.jabHits++; s.jabHitsAt = Date.now() }
     if (e === target && Date.now() - s.lastAttack < 400) s.hitsLanded++
     if (e === bot.entity) s.hitsTaken++
   }
@@ -396,7 +404,7 @@ async function fight (ctx, entity, style, maxSeconds) {
 
     while (Date.now() < end) {
       throwIfAborted(signal)
-      if (Date.now() - kitAt > 2000) { kit = readKit(bot, prof.mainWeapon); kitAt = Date.now() }
+      if (Date.now() - kitAt > 2000) { kit = readKit(bot, weaponNow()); kitAt = Date.now() }
 
       // --- Target gone?
       if (!target.isValid || !bot.entities[target.id]) {
@@ -462,7 +470,7 @@ async function fight (ctx, entity, style, maxSeconds) {
           if (item) { await consume(bot, item, signal).catch(() => {}); if (/golden_apple/.test(item.name)) used.gaps++; else if (/potion/.test(item.name)) used.potions++ }
           s.resetHealed = true
           s.resetUntil = Date.now() + (item && !/golden_apple|potion/.test(item.name) ? 3000 : 600) // plain food: a moment for it to heal
-          kit = readKit(bot, prof.mainWeapon); kitAt = Date.now()
+          kit = readKit(bot, weaponNow()); kitAt = Date.now()
           continue
         }
         // A good player turns on someone glued to their back: the hit they didn't see coming.
@@ -480,7 +488,7 @@ async function fight (ctx, entity, style, maxSeconds) {
       if (now >= s.nextSustainAt) {
         const usedSomething = await sustain(ctx, kit, s, target, d, used, { stopMoving, lowerShield, can })
         s.nextSustainAt = Date.now() + prof.reactionMs // slower players notice low health later
-        if (usedSomething) { kit = readKit(bot, prof.mainWeapon); kitAt = Date.now(); s.nextSustainAt += 400; continue }
+        if (usedSomething) { kit = readKit(bot, weaponNow()); kitAt = Date.now(); s.nextSustainAt += 400; continue }
       }
       // --- Buff up before a serious fight, while there's still distance.
       if (!s.buffed && can('preBuffs') && (tactics.player || tactics.fire || entity.name === 'warden') && d > 6) {
@@ -490,7 +498,7 @@ async function fight (ctx, entity, style, maxSeconds) {
           const effect = { strength: 'Strength', swiftness: 'Speed', fire_resistance: 'FireResistance' }[w]
           if (kit.drink[w] && !hasEffect(bot, effect)) { stopMoving(); await consume(bot, kit.drink[w], signal); used.potions++ }
         }
-        kit = readKit(bot, prof.mainWeapon)
+        kit = readKit(bot, weaponNow())
         continue
       }
 
@@ -501,7 +509,7 @@ async function fight (ctx, entity, style, maxSeconds) {
         if (kit.windCharge && bot.entity.onGround && horiz < 3.5 && now - s.lastAttack > 1200) {
           s.nextMaceAt = now + 3500
           if (await maceSmash(ctx, target, kit, s, prof.maceQuality)) used.smashes++
-          kit = readKit(bot, prof.mainWeapon)
+          kit = readKit(bot, weaponNow())
           continue
         }
         if (above >= 3 && horiz < 4 && bot.entity.velocity.y < -0.3) {
@@ -521,7 +529,7 @@ async function fight (ctx, entity, style, maxSeconds) {
         const shot = await shoot(ctx, target, kit, s, style, prof)
         if (shot) used.arrows++
         s.nextBowAt = Date.now() + 150
-        kit = readKit(bot, prof.mainWeapon)
+        kit = readKit(bot, weaponNow())
         continue
       }
 
@@ -536,20 +544,27 @@ async function fight (ctx, entity, style, maxSeconds) {
           s.nextOffensiveAt = now + 6000
           await throwItem(bot, pick, target, 'splash', prof.aimErrorDeg)
           used.potions++
-          kit = readKit(bot, prof.mainWeapon)
+          kit = readKit(bot, weaponNow())
           continue
         }
       }
 
       // --- Cobweb under an approaching player.
       if (kit.cobweb && can('cobweb') && tactics.player && used.webs < 2 && d <= 3.2 && now - s.lastAttack > 300) {
-        if (await webTarget(bot, target, kit)) { used.webs++; kit = readKit(bot, prof.mainWeapon); continue }
+        if (await webTarget(bot, target, kit)) { used.webs++; kit = readKit(bot, weaponNow()); continue }
       }
 
       // --- Spear: reach. Lower it on the way in, poke from outside their reach, lunge to close the gap (spear.js).
       // Who uses it (spear.role): a spear main fights with it; someone who knows its tricks uses it next to a real
       // weapon; anyone else only jabs with it when it's all they have.
-      const spearUse = Boolean(kit.spear && spear.supported(bot) && !s.stabBroken && (kit.melee === kit.spear ? sp.jab : sp.role !== 'none'))
+      if (practice.on && (bot.health <= 10 || s.stabBroken)) {
+        // This stopped being a fight to learn in: the weapon it knows comes out.
+        practice.on = false
+        practice.putAway = true
+        kit = readKit(bot, weaponNow())
+        log?.info?.('Putting the spear away for this one.')
+      }
+      const spearUse = Boolean(kit.spear && spear.supported(bot) && !s.stabBroken && (kit.melee === kit.spear ? sp.jab : (sp.role === 'main' || sp.role === 'expert')))
       const spearOnly = spearUse && kit.melee === kit.spear
       if (spearUse && !tactics.onlyRanged && now >= s.backOffUntil) {
         const holding = bot.heldItem?.name === kit.spear.name
@@ -572,7 +587,7 @@ async function fight (ctx, entity, style, maxSeconds) {
           await bot.lookAt(target.position.offset(0, (target.height || 1.8) * 0.6, 0), true)
           await aimed(bot, 250) // the point has to be on them,
           await abortableSleep(55, signal) // and the look has to reach the server before the stab does
-          if (Math.random() < prof.missChance) bot.swingArm('right')
+          if (Math.random() < prof.missChance + (sp.clumsy || 0)) bot.swingArm('right') // wide of them
           else spear.jab(bot)
           s.lastJabAt = s.lastAttack = Date.now()
           used.jabs++
@@ -689,7 +704,7 @@ async function fight (ctx, entity, style, maxSeconds) {
     if (kit.sword || kit.melee) await hold(bot, kit.sword || kit.melee).catch(() => {})
   }
   log?.debug?.(`fight used: ${JSON.stringify(used)}`)
-  return { outcome, hitsLanded: s.hitsLanded, hitsTaken: s.hitsTaken, healthLost: Math.max(0, Math.round(startHealth - bot.health)), durationMs: Date.now() - started, used, resets: s.resets, pushedLow: s.pushedLow > 0, feints: s.feints || 0, fledWhy: s.fledWhy || '' }
+  return { outcome, hitsLanded: s.hitsLanded, hitsTaken: s.hitsTaken, healthLost: Math.max(0, Math.round(startHealth - bot.health)), durationMs: Date.now() - started, used, spear: used.jabs || used.charges ? { jabs: used.jabs, hits: s.jabHits, charges: used.charges, practised: practice.on || practice.putAway, putAway: practice.putAway, broken: s.stabBroken } : null, resets: s.resets, pushedLow: s.pushedLow > 0, feints: s.feints || 0, fledWhy: s.fledWhy || '' }
 }
 
 /** Healing, totems and golden apples. Returns true if it spent time using something. */

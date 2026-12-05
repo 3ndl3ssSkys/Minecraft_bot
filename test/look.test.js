@@ -99,8 +99,59 @@ async function track (skill) {
   }
   return err / 39 / DEG
 }
+// Walking: the head is free. A look asked for while the feet are on a path turns the camera there and the keys
+// keep the feet going the same way; then the eyes come back to the path.
+async function headWhileWalking () {
+  const { Vec3 } = require('vec3')
+  const b = new EventEmitter()
+  const keys = {}
+  b.entity = { yaw: 0, pitch: 0, position: new Vec3(0.5, 64, 0.5) } // yaw 0 looks north (-z)
+  b.look = async (yaw, pitch) => { b.entity.yaw = yaw; b.entity.pitch = pitch }
+  b.setControlState = (k, v) => { keys[k] = v }
+  b.getControlState = (k) => Boolean(keys[k])
+  b.blockAt = (pos) => ({ name: pos.y < 64 ? 'stone' : 'air', boundingBox: pos.y < 64 ? 'block' : 'empty', position: pos })
+  const nodes = Array.from({ length: 12 }, (_, i) => Object.assign(new Vec3(0.5, 64, -i - 0.5), { toBreak: [], toPlace: [] }))
+  b.pathfinder = { isMoving: () => true }
+  const look = require(path.join(__dirname, '..', 'look.js'))
+  look.installHumanInput(b, { skill: () => 0.6, lively: () => false })
+  b.emit('path_update', { path: nodes })
+  const tick = () => { keys.forward = true; b.look(0, 0); b.emit('physicsTick') } // the pathfinder: forward, look at the next node
+  for (let i = 0; i < 10; i++) tick()
+  assert.ok(Math.abs(b.entity.yaw) < 0.05 && keys.forward && !keys.left && !keys.right, 'walking north, looking north')
+  // Someone speaks from the east (+x): the right-hand side.
+  const speaker = { position: new Vec3(8.5, 64, 0.5), height: 1.8 }
+  let arrived = null
+  b._human.glance(speaker, 400).then((ok) => { arrived = ok })
+  let turned = 0
+  let strafed = false
+  for (let i = 0; i < 40; i++) {
+    tick()
+    turned = Math.max(turned, Math.abs(b.entity.yaw))
+    if (keys.left && !keys.forward && !keys.back) strafed = true // looking right while going north: the A key alone
+    await new Promise((r) => setTimeout(r, 5))
+  }
+  assert.equal(arrived, true, 'the look arrives while it walks')
+  assert.ok(turned > 80 * DEG, `the head turned to them (${(turned / DEG).toFixed(0)} degrees)`)
+  assert.ok(strafed, 'and the keys kept the feet on the path')
+  await new Promise((r) => setTimeout(r, 500))
+  for (let i = 0; i < 40; i++) tick()
+  assert.ok(Math.abs(b.entity.yaw) < 12 * DEG && keys.forward, 'then the eyes are back on the way ahead')
+  // Small idle movements only go where the whole body has floor.
+  const flat = { entity: { yaw: 0, position: new Vec3(0.5, 64, 0.5) }, blockAt: b.blockAt, swingArm () {}, setQuickBarSlot () {}, quickBarSlot: 0 }
+  const pillar = { ...flat, blockAt: (pos) => ({ name: pos.y < 64 && Math.floor(pos.x) === 0 && Math.floor(pos.z) === 0 ? 'stone' : 'air', boundingBox: pos.y < 64 && Math.floor(pos.x) === 0 && Math.floor(pos.z) === 0 ? 'block' : 'empty', position: pos }) }
+  let steps = 0
+  for (let i = 0; i < 200; i++) {
+    const f = look.planFidget(flat)
+    if (f && f[0].key !== 'sneak') steps++
+    const g = look.planFidget(pillar)
+    assert.ok(!g || g[0].key === 'sneak', 'on a pillar top it never steps off')
+  }
+  assert.ok(steps > 40, 'on open floor it shifts about')
+}
+
 ;(async () => {
   await settles()
+  await headWhileWalking()
   const eb = await track(0.08)
   const em = await track(0.97)
   assert.ok(em < eb, `a master tracks closer (${em.toFixed(1)}° vs ${eb.toFixed(1)}° behind)`)

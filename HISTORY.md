@@ -1193,6 +1193,49 @@ Its split (a fast hands layer plus a slow brain with task memory) is the same de
 
 **Not verified:** a mounted charge or any spear hit on a real server; what other players actually see of the turns now.
 
+## 47. Learning the spear out of curiosity; moving like a person; crafting by hand
+
+**Asked:**
+1. "i mean it could be learning and trying new things and make a spear and want to learn how to use it..."
+2. "make everything more natural, and i wonder if having it actually properly use crafting table/slots would be good"
+
+**Built, spear:**
+- A fourth role, **learner**. `spear.Practice` (saved): interest grows from seeing a player hold a spear, chat that talks spears up, and learning its tricks; every 10 minutes of play it rolls for an itch (`0.01 + 0.25·(curiosity − 0.3) + 0.06` for open traits `+ 0.05` for a fighter `+ 0.35·interest`). While it itches, strategy offers `try_spear` (a stone or iron spear, once it has a sword and a pickaxe). A spear that ends up in its pockets some other way may be kept to try too.
+- What it can do comes from hits landed: 6 (less clumsy), 20 (pokes from range), 50 (charge, lunge), 100 (run-up, mounted). Extra misses at first (30%, 15%, 6%).
+- It practises only when healthy (14+), on monsters, and on players only in spars until 50 hits; at 10 health or a jab that doesn't work, the spear goes away mid-fight.
+- Each fight moves its liking. Three fights and a liking ≤ 0.2: it gives up, and stays off spears for 3 hours. 50+ hits and a liking ≥ 0.8: it takes to it, and `mainWeapon()` returns `spear` unless a weapon was set.
+- Its hints and chat facts carry where it stands ("About you lately: …").
+
+**Built, movement** (the ten giveaways from §46):
+1. **Dead stop and snap:** `natural.installNaturalStop` gives velocity and position back after the pathfinder's `fullStop`, so it slides to rest. Kept hard before digging/placing nodes, on ledges and next to hazards.
+2. **Grid routes:** `natural.smoothPath` straightens open-ground stretches into any-angle lines with a swept-body check.
+3. **Head on the path:** glances while walking (the keys compensate), every 4–11 s.
+4. **Never faces people:** a glance at the speaker even mid-action; `followPlayer` faces the player when caught up; `moveToPlayer` ends looking at them.
+5. **Sprint-jumps:** chosen per stretch (parkour level, a long line, nobody within 5 blocks, no ledge, already facing down it).
+6. **Walks through bodies:** the game's push formula each tick; `entityCost` 4.
+7. **Awareness:** `senses.inView` (59–66° to each side, 43° up and down): behind its back it has to hear it, touch it or have just seen it ('behind me' for 4–10 s, then memory); unseen noises turn its head. `Brain.noticeDanger` runs the reflexes twice a second during actions.
+8. **Item switching:** `hands.js` (hotbar key 70–190 ms, inventory visit 0.45–1.25 s, the neighbouring key by mistake for beginners).
+9. **Statue idle:** fidgets (a safe step and back, sneak dips, a hotbar flick, an arm swing) and head movement while waiting.
+10. **Doors and ditches:** doors closed behind it by place and time of day; `placeCost` 1 → 6.
+
+**Built, crafting:** `crafting.js`. Answer given to the user: yes. Mineflayer's `bot.craft` already clicks slots, but all in one tick, and it writes the result itself without waiting for the server; that is how ingredients were left in the grid on vanilla 26.1. Now the bot lays the recipe out click by click at its level's pace, waits for the server's result, takes only the wanted item, and empties the grid. `bot.craft` is the fallback. Other players can't see window clicks; they see the time at the table.
+
+**Found on the way:**
+- Steering the feet at the look-ahead node first made sprint-jumping weave (30 blocks walked for 21): the camera swung to a node beside it. Fixed by skipping near nodes and a longer reach while hopping.
+- `senses.perceive`'s 400 ms cache ignored the radius asked for.
+- `hands.js` turned skill 0 into 0.5 (`Number(x) || 0.5`).
+
+**Measured live** (flying-squid 1.16.5, flat world, brain paused, actions run directly):
+- A 17.7-block diagonal: 20.3 blocks walked and up to 1.2 off the line before; 17.8 and at most 0.4 now. Three trips: 3 soft stops, 0 hard.
+- Arrival speed per tick: 0.153 → 0 before; 0.153, 0.084, 0.046, 0.025, 0.014… now.
+- Forced sprint-jumping: 20.4–22.8 blocks for 20.3–21.3 straight.
+- Hotbar switches: 82–140 ms at level advanced.
+- A 30 s wait: 44 head directions, 2 ticks forward and 2 back (0.43 from its spot, back on it at the end), one hotbar flick.
+
+**Tested:** `test/natural.test.js`, `test/hands.test.js`, `test/craft.test.js`, `test/sight.test.js` (§9), `test/look.test.js`, `test/motion.test.js`, `test/endgame.test.js`. Full suite and `npm run check` pass.
+
+**Not verified:** anything on a real vanilla server. Not run live at all: doors, pushing, the field of view, noticing danger mid-action, spear practice, crafting by hand (flying-squid answers no inventory clicks; it falls back to `bot.craft` there) and backpack switches. The push formula and the default field of view are from memory of the game.
+
 ## Where it stands now
 
 **Next for the user:**
@@ -1200,7 +1243,7 @@ Its split (a fast hands layer plus a slow brain with task memory) is the same de
 2. Restart Ollama so the `setx` settings apply.
 3. `npm run doctor`, to see the new real timings with the compact prompt.
 4. The local test server is the vanilla 26.1 one (START-HERE step 4: Java 25, Mojang's `server.jar`, EULA, `online-mode=false` on that fresh world only).
-5. `npm start`, then join and talk to it. Things from §45 worth trying first: put it in a boat and ask it to sail somewhere; give it a spear and spar; ask it to stay under water.
+5. `npm start`, then join and talk to it. For §47, watch how it moves: walk with it, stand next to it, talk to it while it works, walk into it, and let it craft at a table (nothing should be left in the grid). Things from §45 worth trying first: put it in a boat and ask it to sail somewhere; give it a spear and spar; ask it to stay under water.
 6. Measure the models you have, with Andy-4-micro for comparison: `ollama pull sweaterdog/andy-4:micro-q8_0`, then `npm run compare-models -- qwen3:4b-instruct qwen3:1.7b sweaterdog/andy-4:micro-q8_0`.
 7. For good training data: `npm run record -- --server localhost:25565 --level advanced`, join `localhost:25566`, play, say `goal: ...` in chat (TRAINING.md). Then `npm run analyze-motion`.
 

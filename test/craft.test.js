@@ -6,6 +6,7 @@
 const path = require('path')
 const assert = require('assert')
 const { craftVerified, returnGrid } = require(path.join(__dirname, '..', 'actions.js'))
+const { craftByClicks, layout, clickTime, findTime, batch } = require(path.join(__dirname, '..', 'crafting.js'))
 const registry = require('minecraft-data')('1.21.4')
 
 const ID = (n) => registry.itemsByName[n].id
@@ -91,6 +92,113 @@ const planks = { result: { id: ID('birch_planks'), count: 4 }, inShape: [[{ id: 
     assert.ok(gridEmpty(bot))
     assert.equal(count(bot, 'birch_planks'), 8)
     assert.equal(count(bot, 'birch_log'), 3)
+  }
+  // 4. By hand is the normal way now: Mineflayer's instant craft isn't even called when the clicks do the job.
+  {
+    const bot = fakeBot()
+    bot.inventory.slots[20] = item('birch_log', 5)
+    bot.craft = async () => { throw new Error('the quick way should not be needed') }
+    const made = await craftVerified({ bot, log: { debug () {} } }, planks, 3, null)
+    assert.equal(made, 12, 'three crafts of planks')
+    assert.equal(count(bot, 'birch_log'), 2, 'three logs used')
+    assert.ok(gridEmpty(bot) && !bot.inventory.selectedItem, 'grid and cursor empty afterwards')
+  }
+  // 5. Switched off (`behavior.craftByHand: false`): the quick way first, by hand only when that made nothing.
+  {
+    const bot = fakeBot()
+    bot.inventory.slots[20] = item('birch_log', 4)
+    let quick = 0
+    bot.craft = async () => { quick++; await bot.clickWindow(20, 0, 0); await bot.clickWindow(1, 1, 0); await bot.putSelectedItemRange(); await bot.clickWindow(0, 0, 0); await bot.putSelectedItemRange() }
+    const made = await craftVerified({ bot, log: { debug () {} }, config: { behavior: { craftByHand: false } } }, planks, 1, null)
+    assert.equal(made, 4)
+    assert.equal(quick, 1, 'the quick way was used')
+  }
+  // 6. The clicks themselves.
+  const inv2 = (bot) => ({ window: bot.inventory, w: 2, h: 2, first: 1, result: 0, invStart: 9, invEnd: 45 })
+  const sticks = { result: { id: ID('stick'), count: 4 }, inShape: [[{ id: ID('birch_planks') }], [{ id: ID('birch_planks') }]] }
+  {
+    // A big batch of one ingredient: the whole stack goes in with one click, the rest comes back.
+    const bot = fakeBot()
+    bot.inventory.slots[20] = item('birch_log', 20)
+    const out = await craftByClicks(bot, inv2(bot), planks, 8)
+    assert.equal(out.made, 32); assert.equal(out.crafts, 8); assert.equal(out.why, null)
+    assert.equal(count(bot, 'birch_log'), 12, 'what was not needed came back')
+    assert.ok(gridEmpty(bot))
+    assert.ok(out.clicks <= 2 + 8 * 2 + 1, `no click per log (${out.clicks} clicks)`)
+  }
+  {
+    // The same item in two cells: one into each, round after round.
+    const bot = fakeBot()
+    bot.inventory.slots[20] = item('birch_planks', 7)
+    const out = await craftByClicks(bot, inv2(bot), sticks, 3)
+    assert.equal(out.made, 12, 'three crafts of sticks')
+    assert.equal(count(bot, 'birch_planks'), 1, 'six planks used')
+    assert.ok(gridEmpty(bot) && !bot.inventory.selectedItem)
+  }
+  {
+    // Ingredients spread over two stacks, and fewer than asked for: it makes what it can and says why it stopped.
+    const bot = fakeBot()
+    bot.inventory.slots[20] = item('birch_planks', 1); bot.inventory.slots[30] = item('birch_planks', 3)
+    const out = await craftByClicks(bot, inv2(bot), sticks, 5)
+    assert.equal(out.made, 8, 'two crafts from four planks')
+    assert.match(out.why, /out of ingredients/)
+    assert.equal(count(bot, 'birch_planks'), 0)
+  }
+  {
+    // The grid shows something else than it wanted: it takes nothing and puts everything back.
+    const bot = fakeBot()
+    bot.inventory.slots[20] = item('birch_log', 2)
+    const wrong = { result: { id: ID('stick'), count: 4 }, inShape: [[{ id: ID('birch_log') }]] }
+    const out = await craftByClicks(bot, inv2(bot), wrong, 1)
+    assert.equal(out.made, 0)
+    assert.match(out.why, /makes birch_planks, not stick/)
+    assert.equal(count(bot, 'birch_log'), 2, 'the logs are back')
+    assert.equal(count(bot, 'birch_planks'), 0, 'and nothing was taken')
+    assert.ok(gridEmpty(bot))
+  }
+  {
+    // A server that never answers (flying-squid): nothing made, nothing lost, and it doesn't wait forever.
+    const bot = fakeBot()
+    bot.inventory.slots[20] = item('birch_log', 2)
+    const real = bot.clickWindow
+    bot.clickWindow = async (...a) => { await real(...a); bot.inventory.slots[0] = null }
+    const t0 = Date.now()
+    const out = await craftByClicks(bot, inv2(bot), planks, 1, { wait: 200 })
+    assert.equal(out.made, 0); assert.match(out.why, /nothing came out/)
+    assert.ok(Date.now() - t0 < 1500, 'gave up quickly')
+    assert.equal(count(bot, 'birch_log'), 2)
+  }
+  {
+    // It takes its time like a person: a pause before every click, longer when it has to find the next ingredient.
+    const bot = fakeBot()
+    bot.inventory.slots[20] = item('birch_planks', 2)
+    const kinds = []
+    const out = await craftByClicks(bot, inv2(bot), sticks, 1, { pause: async (k) => { kinds.push(k) } })
+    assert.equal(out.made, 4)
+    assert.equal(kinds.filter((k) => k === 'find').length, 1, 'one look for the planks')
+    assert.ok(kinds.filter((k) => k === 'click').length >= 3, 'and a beat before each click')
+    // Stopped half-way (a hit, a new order): everything goes back.
+    const bot2 = fakeBot()
+    bot2.inventory.slots[20] = item('birch_planks', 2)
+    const signal = { aborted: false }
+    let n = 0
+    const cut = await craftByClicks(bot2, inv2(bot2), sticks, 1, { signal, pause: async () => { if (++n === 3) signal.aborted = true } })
+    assert.equal(cut.made, 0); assert.equal(count(bot2, 'birch_planks'), 2, 'the planks are back in the inventory'); assert.ok(gridEmpty(bot2))
+  }
+  {
+    // Layouts and pace.
+    const nameOf = (id) => registry.items[id]?.name
+    const P = { id: ID('birch_planks') }; const S = { id: ID('stick') }; const none = { id: -1 }
+    const pickaxe = { result: { id: ID('wooden_pickaxe'), count: 1 }, inShape: [[P, P, P], [none, S, none], [none, S, none]] }
+    assert.equal(layout(pickaxe, 2, 2, nameOf), null, 'a pickaxe does not fit the 2x2 grid')
+    assert.deepEqual(layout(pickaxe, 3, 3, nameOf), ['birch_planks', 'birch_planks', 'birch_planks', null, 'stick', null, null, 'stick', null])
+    assert.deepEqual(layout({ result: {}, ingredients: [P, S] }, 2, 2, nameOf), ['birch_planks', 'stick', null, null], 'loose ingredients fill the grid in order')
+    assert.equal(batch(['a', null, null, null], 20, { a: 30 }), 20, 'one cell: all at once')
+    assert.equal(batch(['a', 'a', null, null], 20, { a: 30 }), 4, 'several cells: a few rounds at a time')
+    assert.equal(batch(['a', 'a', null, null], 20, { a: 3 }), 1, 'no more than the materials allow')
+    assert.ok(clickTime(0, () => 0.5) > 2.5 * clickTime(1, () => 0.5), 'a beginner clicks much slower than an expert')
+    assert.ok(clickTime(1, () => 0) >= 60, 'nobody clicks faster than a person can')
+    assert.ok(findTime(0.5, () => 0.5) > clickTime(0.5, () => 0.5), 'finding the item takes longer than a click')
   }
   console.log('All craft checks passed')
 })().catch((err) => { console.error(err); process.exit(1) })

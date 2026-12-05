@@ -5,36 +5,60 @@
  *
  *   sprint-jumping  experienced players sprint-jump down long straight flat stretches (it's faster); beginners
  *                   just walk (sprinting itself is unlocked by skill elsewhere). Only on a straight, flat path with
- *                   headroom, never in water, never hungry. Nodes flown over mid-jump are dropped from the path, or the
- *                   pathfinder would turn back for them.
+ *                   headroom, never in water, never hungry, never through a group of people or along a drop. Whether
+ *                   it bounces down a stretch is decided per stretch (more often for better players, always when in
+ *                   a hurry). Nodes flown over mid-jump are dropped from the path, or the pathfinder would turn
+ *                   back for them.
  *   ender eyes      players who know endermen never look one in the face: a look that would land on an enderman's
  *                   head is lowered to its feet (see adjustLook, used by look.js).
  */
 
 const { Vec3 } = require('vec3')
 
-/** Next nodes form a straight, flat line ahead, at the bot's level, with nothing to dig or place. */
+/**
+ * Next nodes form a straight, flat line ahead, at the bot's level, with nothing to dig or place. The line may run
+ * at any angle (natural.js straightens paths): every step has to point the way the whole stretch does.
+ */
 function straightFlat (path, pos, n = 4) {
   if (!path || path.length < n) return false
   const y = Math.floor(pos.y + 0.01)
   const nodes = path.slice(0, n)
-  if (nodes.some((p) => Math.floor(p.y) !== y || (p.toBreak && p.toBreak.length) || (p.toPlace && p.toPlace.length))) return false
-  const dir = { x: Math.sign(nodes[1].x - nodes[0].x), z: Math.sign(nodes[1].z - nodes[0].z) }
-  if (!dir.x && !dir.z) return false
+  if (nodes.some((p) => Math.floor(p.y) !== y || (p.toBreak && p.toBreak.length) || (p.toPlace && p.toPlace.length) || p.parkour)) return false
+  const lx = nodes.at(-1).x - nodes[0].x
+  const lz = nodes.at(-1).z - nodes[0].z
+  const line = Math.hypot(lx, lz)
+  if (line < n - 2) return false
   for (let i = 1; i < nodes.length; i++) {
-    if (Math.sign(nodes[i].x - nodes[i - 1].x) !== dir.x || Math.sign(nodes[i].z - nodes[i - 1].z) !== dir.z) return false
+    const dx = nodes[i].x - nodes[i - 1].x
+    const dz = nodes[i].z - nodes[i - 1].z
+    const step = Math.hypot(dx, dz)
+    if (step < 0.3 || (dx * lx + dz * lz) / (step * line) < 0.985) return false // a bend (over 10 degrees off the line)
   }
   // heading roughly along the line (not about to turn)
   const tx = nodes.at(-1).x - pos.x
   const tz = nodes.at(-1).z - pos.z
   const len = Math.hypot(tx, tz)
   if (len < 3) return false
-  const along = (tx * dir.x + tz * dir.z) / (len * Math.hypot(dir.x, dir.z))
-  return along > 0.93
+  return (tx * lx + tz * lz) / (len * line) > 0.93
+}
+
+/** A drop of two or more right beside one of the next few nodes: no place to bounce along. */
+function ledgeAhead (bot, path, n = 4) {
+  for (const p of path.slice(0, n)) {
+    const x = Math.floor(p.x)
+    const y = Math.floor(p.y)
+    const z = Math.floor(p.z)
+    for (const [ox, oz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const b1 = bot.blockAt(new Vec3(x + ox, y - 1, z + oz))
+      const b2 = bot.blockAt(new Vec3(x + ox, y - 2, z + oz))
+      if (b1 && b2 && b1.boundingBox === 'empty' && b2.boundingBox === 'empty') return true
+    }
+  }
+  return false
 }
 
 /** Nodes behind it now (flown over mid-jump): safe to drop. */
-function passedNodes (path, pos) {
+function passedNodes (path, pos, sideMax = 0.6) {
   let n = 0
   while (path.length - n > 1) {
     const a = path[n]
@@ -45,20 +69,30 @@ function passedNodes (path, pos) {
     const len = Math.hypot(dx, dz) || 1
     const ahead = ((pos.x - a.x) * dx + (pos.z - a.z) * dz) / len // how far past node a, along the path
     const side = Math.abs((pos.x - a.x) * dz - (pos.z - a.z) * dx) / len
-    if (ahead > 0.2 && side < 0.6 && Math.abs(pos.y - a.y) < 2) n++
+    if (ahead > 0.2 && side < sideMax && Math.abs(pos.y - a.y) < 2 && !(b.toBreak && b.toBreak.length) && !(b.toPlace && b.toPlace.length) && !a.parkour && !b.parkour && (sideMax >= 0.6 || Math.floor(a.y) === Math.floor(b.y))) n++
     else break
   }
   return n
 }
 
-function installMotion (bot, { canSprintJump = () => false } = {}) {
+/**
+ * @param {object} o
+ *   canSprintJump()  it knows how and may (skill, setting)
+ *   chance()         0..1: how likely it bounces down a given straight stretch. Decided once per stretch, so the
+ *                    same player sometimes does and sometimes just runs.
+ *   hurry()          running from something or racing: always, and on shorter stretches
+ *   crowded()        people right around it: nobody bunny-hops through a group
+ */
+function installMotion (bot, { canSprintJump = () => false, chance = () => 1, hurry = () => false, crowded = () => false } = {}) {
   if (bot._motion) return bot._motion
   let path = null
   let jumping = false
+  let stretch = null // { jump } for the straight stretch it is on; null between stretches
+  let offStraight = 0
   bot.on('path_update', (r) => { path = r?.path || null })
-  bot.on('goal_reached', () => { path = null })
+  bot.on('goal_reached', () => { path = null; stretch = null })
   bot.on('path_reset', () => { path = null })
-  bot.on('path_stop', () => { path = null })
+  bot.on('path_stop', () => { path = null; stretch = null })
   bot.on('physicsTick', () => {
     const e = bot.entity
     if (!e || !path || !path.length || !bot.pathfinder?.isMoving?.()) { jumping = false; return }
@@ -66,14 +100,36 @@ function installMotion (bot, { canSprintJump = () => false } = {}) {
       if (jumping) { const n = passedNodes(path, e.position); if (n) path.splice(0, n) }
       return
     }
+    // On the ground too: walking toward a point a few steps on (look.js) can pass a node just outside the
+    // pathfinder's 0.35 window. Behind it is behind it.
+    { const n = passedNodes(path, e.position, 0.5); if (n) path.splice(0, n) }
     // On the ground: jump again if the next stretch is straight and flat. (The pathfinder sets jump itself every
     // tick, so there is nothing to release: when this says no, its own choice stands.)
-    jumping = canSprintJump() && bot.getControlState('sprint') && bot.getControlState('forward') && !e.isInWater && !e.isInLava &&
-      (bot.food ?? 20) > 6 && straightFlat(path, e.position) && headroom(bot, path)
+    const rushed = safely(hurry)
+    const able = canSprintJump() && bot.getControlState('sprint') && bot.getControlState('forward') && !e.isInWater && !e.isInLava &&
+      (bot.food ?? 20) > 6 && straightFlat(path, e.position, rushed ? 4 : 6) && facing(e, path, rushed ? 4 : 6) && headroom(bot, path)
+    if (!able) {
+      jumping = false
+      if (++offStraight > 12) stretch = null // the stretch is over: the next one is a new choice
+      return
+    }
+    offStraight = 0
+    if (!stretch) stretch = { jump: rushed || Math.random() < Math.max(0, Math.min(1, Number(safely(chance)) || 0)) }
+    jumping = (stretch.jump || rushed) && !safely(crowded) && !ledgeAhead(bot, path)
     if (jumping) bot.setControlState('jump', true)
   })
   bot._motion = { straightFlat, passedNodes }
   return bot._motion
+}
+
+function safely (fn) { try { return fn() } catch { return false } }
+
+/** Is it looking down the stretch (within 15 degrees)? A jump goes where the body faces: turn first, then bounce. */
+function facing (e, path, n) {
+  const last = path[Math.min(n, path.length) - 1]
+  const yaw = Math.atan2(-(last.x - e.position.x), -(last.z - e.position.z))
+  const off = Math.abs(((e.yaw - yaw + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI)
+  return off < 15 * Math.PI / 180
 }
 
 function headroom (bot, path) {
@@ -108,4 +164,4 @@ function adjustLook (bot, yaw, pitch) {
   return [yaw, pitch]
 }
 
-module.exports = { installMotion, straightFlat, passedNodes, adjustLook }
+module.exports = { installMotion, straightFlat, passedNodes, adjustLook, ledgeAhead }

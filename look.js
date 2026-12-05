@@ -20,9 +20,19 @@
  *     Players curve around corners with W+A/D while the mouse catches up; they don't stop and spin.
  *   - Key combos don't flicker every tick, and sprint starts a moment after walking does (the double-tap/ctrl).
  *   - Narrow ledges, parkour jumps and blocks to dig or place switch back to exact steering: careful players line up.
+ *   - The head is free while the feet walk: every few seconds it glances at someone nearby or off to the side
+ *     (more often for better players), and any look asked for meanwhile (a speaker, a door to close: glance())
+ *     turns the camera there while the keys keep the feet on the path. Past ~70° to the side that means A or D
+ *     alone, so it drops out of the sprint, as a person does when looking over a shoulder.
+ *
+ * Standing (idle() says 'full' or 'head'):
+ *   - Glances, as before. With 'full' (nothing to do) the body fidgets too, now and then: a step to the side and
+ *     back, a dip of the knees, a flick through the hotbar, a swing at nothing. Never onto anything but solid,
+ *     harmless floor.
  */
 
 const { Vec3 } = require('vec3')
+const { clearLine } = require('./natural')
 
 const TAU = Math.PI * 2
 const DEG = Math.PI / 180
@@ -149,6 +159,9 @@ function pickKeys (camYaw, moveYaw) {
  *   combat()   true while fighting: the crosshair tracks instead of flicking
  *   adjust(yaw, pitch) → [yaw, pitch]: where it may look (motion.js: never into an enderman's eyes)
  *   keyboard() true to steer paths with the movement keys (behavior.humanKeys)
+ *   idle()     'full' (nothing to do: glances and fidgets), 'head' or true (standing in some wait: glances only), false
+ *   glanceAt() something worth a look right now (an entity), or null
+ *   lively()   false to keep the head on the path while walking and the feet still when idle
  */
 function installHumanInput (bot, o = {}) {
   if (bot._human) return bot._human
@@ -180,6 +193,38 @@ function installHumanInput (bot, o = {}) {
   const wander = { y: 0, p: 0 } // the crosshair never sits perfectly still on a moving target
   let lastLookAt = Date.now()
   let nextGlance = rand(3000, 7000)
+  let hold = null // { point | yaw, pitch, until }: something the eyes stay on for a moment, walking or not
+  let nextWalkGlance = Date.now() + rand(3000, 9000)
+  let fidget = null // [{ key | null, ticks }]: a small movement in progress
+  let fidgetKey = null
+  let nextFidget = Date.now() + rand(8000, 20000)
+  const lively = () => !o.lively || safe(o.lively) !== false
+  const aimOf = (h) => {
+    const e = bot.entity
+    if (!h.point) return { yaw: h.yaw, pitch: h.pitch }
+    const p = h.point.position
+    const dx = p.x - e.position.x
+    const dz = p.z - e.position.z
+    return { yaw: Math.atan2(-dx, -dz), pitch: Math.atan2(p.y + (h.point.height || 0) * 0.85 - (e.position.y + 1.62), Math.max(0.3, Math.hypot(dx, dz))) }
+  }
+  // Is the straight line to a node a few steps on walkable with the whole body (natural.clearLine)? Checked every few ticks.
+  const lineTo = { node: null, tick: 0, ok: false }
+  const openTo = (node) => {
+    const e = bot.entity
+    if (!node || typeof bot.blockAt !== 'function') return false
+    if (lineTo.node !== node || movingTicks - lineTo.tick >= 4 || movingTicks < lineTo.tick) {
+      const y = Math.floor(node.y + 0.01) // the node's level: mid-hop the bot itself is a block higher
+      lineTo.node = node
+      lineTo.tick = movingTicks
+      lineTo.ok = e.position.y >= y - 0.01 && e.position.y < y + 1.4 && Boolean(safe(() => clearLine(bot, e.position, node, y, bot.pathfinder?.movements || null)))
+    }
+    return lineTo.ok
+  }
+  const endFidget = () => {
+    if (fidgetKey) { try { bot.setControlState(fidgetKey, false) } catch { /* gone */ } }
+    fidgetKey = null
+    fidget = null
+  }
 
   bot.on('path_update', (r) => { path = r?.path || null })
   for (const ev of ['goal_reached', 'path_reset', 'path_stop']) bot.on(ev, () => { path = null; walk = null })
@@ -222,11 +267,44 @@ function installHumanInput (bot, o = {}) {
     if (!e || !enabled()) return
     // 1. Walking a path: camera eases toward where it's going, keys make up the difference.
     const pathing = walk && Date.now() - walk.at < 250 && bot.pathfinder?.isMoving?.()
+    if (fidget && (pathing || job || pursuit)) endFidget()
     if (pathing) {
       movingTicks++
-      if (safe(precise) || exactSteering(bot, path)) { send(walk.moveYaw, 0); combo = null; return }
+      if (safe(precise) || exactSteering(bot, path)) { send(walk.moveYaw, 0); combo = null; hold = null; return }
       const s = skill()
-      const ahead = lookAhead(e.position, path, walk.moveYaw)
+      const moving = bot.getControlState('forward') || bot.getControlState('back')
+      // The feet head for a point a few steps on, not for the centre of the next block: chasing each block in turn
+      // makes it weave (worst while sprint-jumping, when the keys barely steer). Only where the way there is open.
+      // Bouncing along at a sprint it looks much farther down the line: a hop is over four blocks, and aiming closer
+      // than that swings it from side to side.
+      const hopping = bot.getControlState('sprint') && (e.onGround === false || bot.getControlState('jump'))
+      const ahead = lookAhead(e.position, path, walk.moveYaw, hopping ? 10 : 5)
+      const feetYaw = ahead.far && openTo(ahead.node) ? ahead.yaw : walk.moveYaw
+      // A look at something while walking: the mouse goes there, the keys keep the feet on the path.
+      if (job) {
+        const [y, p] = job.pts[job.i++]
+        send(y, p)
+        if (moving) applyKeys(y, feetYaw)
+        if (job.i >= job.pts.length) finish()
+        return
+      }
+      const now = Date.now()
+      if (hold && now > hold.until) hold = null
+      if (!hold && now > nextWalkGlance && lively()) {
+        // Now and then the eyes leave the path: someone or something nearby, or just what's off to the side.
+        nextWalkGlance = now + rand(4000, 11000) * (1.4 - 0.6 * s)
+        const t = o.glanceAt ? safe(o.glanceAt) : null
+        if (t && t.position) hold = { point: t, until: now + rand(350, 900) }
+        else if (Math.random() < 0.6) hold = { yaw: walk.moveYaw + (Math.random() < 0.5 ? -1 : 1) * rand(25, 70) * DEG, pitch: rand(-10, 4) * DEG, until: now + rand(300, 700) }
+      }
+      if (hold) {
+        const t = aimOf(hold)
+        const dy = wrap(t.yaw - e.yaw)
+        const stepY = Math.sign(dy) * Math.min(Math.abs(dy) * (0.3 + 0.3 * s) * rand(0.85, 1.15), (16 + 34 * s) * DEG)
+        send(e.yaw + stepY, e.pitch + (t.pitch - e.pitch) * 0.3)
+        if (moving) applyKeys(e.yaw + stepY, feetYaw)
+        return
+      }
       walkPitch.drift += (gauss() * 0.4 - walkPitch.drift * 0.05) * DEG // the view wanders a little
       const base = -(22 - 14 * s) * DEG // where the eyes rest while walking: beginners watch their feet, good players the way ahead
       const targetPitch = Math.max(-0.9, Math.min(0.3, base + walkPitch.drift + ahead.slope))
@@ -235,11 +313,12 @@ function installHumanInput (bot, o = {}) {
       const max = (10 + 30 * s) * DEG
       const stepY = Math.sign(dy) * Math.min(Math.abs(dy) * k, max)
       send(e.yaw + stepY, e.pitch + (targetPitch - e.pitch) * 0.2)
-      if (bot.getControlState('forward') || bot.getControlState('back')) applyKeys(e.yaw + stepY, walk.moveYaw)
+      if (moving) applyKeys(e.yaw + stepY, feetYaw)
       return
     }
     movingTicks = 0
     combo = null
+    hold = null
     // 2. A flick in progress.
     if (job) {
       const [y, p] = job.pts[job.i++]
@@ -273,7 +352,25 @@ function installHumanInput (bot, o = {}) {
     pursuit = null
     // 4. Nothing to look at: glance around now and then, like a player standing still (at someone nearby, or a
     //    relaxed look along the horizon). Only when nothing it's doing needs the aim.
-    if (o.idle && safe(o.idle) && Date.now() - lastLookAt > nextGlance) {
+    const mode = o.idle ? safe(o.idle) : false
+    if (fidget) {
+      // A small movement in progress: hold the key its few ticks, pause, step back.
+      if (mode !== 'full') { endFidget(); return }
+      const ph = fidget[0]
+      if (ph.key && fidgetKey !== ph.key) { fidgetKey = ph.key; bot.setControlState(ph.key, true) }
+      if (--ph.ticks <= 0) {
+        if (fidgetKey) { bot.setControlState(fidgetKey, false); fidgetKey = null }
+        fidget.shift()
+        if (!fidget.length) fidget = null
+      }
+      return
+    }
+    if (mode === 'full' && lively() && Date.now() > nextFidget) {
+      nextFidget = Date.now() + rand(9000, 28000)
+      fidget = planFidget(bot)
+      if (fidget) return
+    }
+    if (mode && Date.now() - lastLookAt > nextGlance) {
       lastLookAt = Date.now()
       nextGlance = rand(2500, 8000)
       const target = o.glanceAt ? safe(o.glanceAt) : null
@@ -316,26 +413,87 @@ function installHumanInput (bot, o = {}) {
     if (pursuit && off() > 8 * DEG) { await raw.call(bot, pursuit.yaw, pursuit.pitch, true).catch(() => {}); return false }
     return true
   }
-  bot._human = { raw, busy: () => Boolean(job), cancel: finish, planFlick, pickKeys, settle }
+  /**
+   * Look at something for a moment, whatever the feet are doing: an entity, a { position } or a point. Walking, the
+   * camera goes there and stays `holdMs` while the keys keep it on the path; standing, it is a plain look. Resolves
+   * when the eyes have arrived (false when it couldn't look: a reflex, a ledge).
+   */
+  const glance = (target, holdMs = 600) => {
+    if (!bot.entity || !enabled() || !target) return Promise.resolve(false)
+    const point = target.position ? target : (Number.isFinite(target.x) ? { position: target, height: 0 } : null)
+    if (!point || safe(precise) || safe(combat)) return Promise.resolve(false)
+    const mine = { point, until: Date.now() + holdMs + 600 }
+    hold = mine
+    const t = aimOf(mine)
+    return bot.look(t.yaw, t.pitch || 1e-4, false).then(() => { if (hold === mine) mine.until = Date.now() + holdMs; return true }, () => false)
+  }
+  bot._human = { raw, busy: () => Boolean(job), cancel: finish, planFlick, pickKeys, settle, glance }
   bot._smoothLook = bot._human
   return bot._human
 }
 
-/** Where to look while walking: a few steps ahead (around gentle bends), and up or down a slope. */
-function lookAhead (pos, path, moveYaw) {
+const OPPOSITE = { left: 'right', right: 'left', forward: 'back', back: 'forward' }
+const KEY_OFF = { forward: 0, left: 90 * DEG, back: 180 * DEG, right: -90 * DEG }
+const ticksOf = (a, b) => Math.round(rand(a, b))
+
+/**
+ * A small idle movement, as phases of [{ key, ticks }]: mostly a step to the side (and back), sometimes a dip of
+ * the knees. A flick through the hotbar or a swing at nothing happens here and now and returns null. Steps only
+ * onto solid, harmless floor with room for the whole body (natural.clearLine).
+ */
+function planFidget (bot) {
+  const e = bot.entity
+  const r = Math.random()
+  if (r < 0.55) {
+    const y = Math.floor(e.position.y + 0.01)
+    for (const key of ['left', 'right', 'back', 'forward'].sort(() => Math.random() - 0.5)) {
+      const a = e.yaw + KEY_OFF[key]
+      const to = { x: e.position.x - Math.sin(a) * 0.9, z: e.position.z - Math.cos(a) * 0.9 }
+      if (!safe(() => clearLine(bot, e.position, to, y))) continue
+      const ticks = ticksOf(3, 5)
+      const out = [{ key, ticks }]
+      if (Math.random() < 0.6) out.push({ key: null, ticks: ticksOf(8, 26) }, { key: OPPOSITE[key], ticks })
+      return out
+    }
+    return null
+  }
+  if (r < 0.7) return Math.random() < 0.5 ? [{ key: 'sneak', ticks: ticksOf(3, 8) }] : [{ key: 'sneak', ticks: ticksOf(2, 4) }, { key: null, ticks: ticksOf(2, 4) }, { key: 'sneak', ticks: ticksOf(2, 4) }]
+  if (r < 0.9 && typeof bot.setQuickBarSlot === 'function' && !bot.currentWindow && Number.isInteger(bot.quickBarSlot)) {
+    // Thumbing through the hotbar and back.
+    const was = bot.quickBarSlot
+    const other = (was + (Math.random() < 0.5 ? 1 : 8) * ticksOf(1, 2)) % 9
+    safe(() => bot.setQuickBarSlot(other))
+    setTimeout(() => { if (bot.quickBarSlot === other && !bot.currentWindow) safe(() => bot.setQuickBarSlot(was)) }, rand(250, 700)).unref?.()
+    return null
+  }
+  safe(() => bot.swingArm('right'))
+  return null
+}
+
+/**
+ * Where to look while walking: a few steps ahead (around gentle bends), and up or down a slope.
+ * A node it is already level with (closer than 0.8, with a plain node on the same level after it) is not something
+ * to look at: turning to a block centre beside you is what makes a walk weave. → { yaw, slope, node, far }.
+ */
+function lookAhead (pos, path, moveYaw, reach = 5) {
   if (!path || !path.length) return { yaw: moveYaw, slope: 0 }
-  let target = path[0]
-  for (let i = 1; i < Math.min(path.length, 4); i++) {
+  const plainNode = (n) => n && !n.parkour && !(n.toBreak && n.toBreak.length) && !(n.toPlace && n.toPlace.length)
+  const yawTo = (n) => Math.atan2(-(n.x - pos.x), -(n.z - pos.z))
+  let first = 0
+  while (first < path.length - 1 && first < 2 && Math.hypot(path[first].x - pos.x, path[first].z - pos.z) < 0.8 &&
+    plainNode(path[first]) && plainNode(path[first + 1]) && Math.floor(path[first].y) === Math.floor(path[first + 1].y)) first++
+  let target = path[first]
+  const base = first === 0 ? moveYaw : yawTo(target)
+  for (let i = first + 1; i < Math.min(path.length, first + reach); i++) {
     const n = path[i]
-    const yaw = Math.atan2(-(n.x - pos.x), -(n.z - pos.z))
-    if (Math.abs(wrap(yaw - moveYaw)) > 50 * DEG) break
+    if (Math.abs(wrap(yawTo(n) - base)) > 50 * DEG) break
     target = n
   }
   const dx = target.x - pos.x
   const dz = target.z - pos.z
   const dist = Math.hypot(dx, dz)
   if (dist < 0.3) return { yaw: moveYaw, slope: 0 }
-  return { yaw: Math.atan2(-dx, -dz), slope: Math.atan2(Math.floor(target.y) - Math.floor(pos.y + 0.01), Math.max(2, dist)) * 0.7 }
+  return { yaw: Math.atan2(-dx, -dz), slope: Math.atan2(Math.floor(target.y) - Math.floor(pos.y + 0.01), Math.max(2, dist)) * 0.7, node: target, far: target !== path[0] && dist >= 1.5 }
 }
 
 /** Places where a person lines up carefully: a parkour jump, something to dig or place, a ledge with a drop beside it. */
@@ -364,4 +522,4 @@ function turnSpeed (skill) {
   return Math.round(25 + 45 * Math.max(0, Math.min(1, skill || 0)))
 }
 
-module.exports = { installHumanInput, installSmoothLook: installHumanInput, planFlick, flickTime, pickKeys, lookAhead, minJerk, turnSpeed, wrap, COMBOS }
+module.exports = { installHumanInput, installSmoothLook: installHumanInput, planFlick, flickTime, pickKeys, lookAhead, minJerk, turnSpeed, wrap, COMBOS, planFidget }

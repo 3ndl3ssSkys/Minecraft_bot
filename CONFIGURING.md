@@ -383,6 +383,7 @@ In game: `!obey`, `!obey Steve 0.8`, `!obey player 0.2`, `!obey who trusted`, `!
   - `auto` reads its personality: "a spear main" or "fights with an axe" there makes that its weapon. With nothing said it fights with the best sword or axe, like most players.
   - Only a **spear main** makes spears and fights with one first. Any other bot leaves spears alone, unless it's a good fighter who knows what they're for (then it uses one it happens to have next to its real weapon, and charges with it from a horse).
   - Example: `npm run set -- behavior.mainWeapon spear`, or in game `!set behavior.mainWeapon spear`.
+  - **Trying a spear out:** a curious bot (`mind.curiosity` above about 0.5, or traits like curious, adventurous, creative) may decide on its own to make a spear and learn it. It starts clumsy, gets better with every hit, and ends up either giving it up or making it its weapon. Low curiosity: it almost never does. Setting `mainWeapon` to anything but `auto` keeps its weapon fixed.
 
 ---
 
@@ -401,6 +402,34 @@ Falls, lava, drowning and being hit are handled instantly in code, at its skill 
   - It uses `respawnCommand` (e.g. `"/kill"`, if the server allows it), otherwise lava or a big drop nearby. The reflexes stand down while it does.
   - Never on hardcore worlds, at most once every 10 minutes.
   - `allowRespawnOnPurpose: false` turns it off.
+
+---
+
+## Moving and behaving like a person
+
+All of these are on by default. Turn one off if it gets in the way, in `config.local.json` or in game with `!set`:
+
+```json
+"behavior": { "naturalStops": true, "straightPaths": true, "lively": true, "pushedByOthers": true, "closeDoors": true, "hotbar": true, "craftByHand": true, "menuTime": true, "watchWhileBusy": true },
+"senses": { "fieldOfView": true }
+```
+
+| Setting | On | Off |
+| --- | --- | --- |
+| `behavior.naturalStops` | slides to a stop where it arrives | stops dead on the middle of the block |
+| `behavior.straightPaths` | straight lines across open ground | block-to-block routes |
+| `behavior.lively` | looks around while walking, shifts about while standing | head on the route, still when standing |
+| `behavior.pushedByOthers` | players and creatures push it | it walks through them |
+| `behavior.closeDoors` | closes doors behind it (most of the time at home and in villages) | leaves them open |
+| `behavior.hotbar` | switching items takes a key press, or an inventory visit | instant |
+| `behavior.craftByHand` | clicks ingredients into the grid and waits for the result | Mineflayer's instant craft first |
+| `behavior.menuTime` | menus take time, more for beginners | no waiting in menus |
+| `behavior.watchWhileBusy` | notices a monster coming while it works | reacts between actions or when hit |
+| `senses.fieldOfView` | sees only what is on its screen | sees all around |
+
+- `behavior.pathfinding.placeCost` (default 6): how many steps placing a block is worth when planning a route. Lower = it bridges and pillars more readily; higher = it walks around more.
+- `behavior.pathfinding.entityCost` (default 4): how much it avoids routing through creatures.
+- Example: `npm run set -- behavior.closeDoors false`, or in game `!set behavior.closeDoors false`.
 
 ---
 

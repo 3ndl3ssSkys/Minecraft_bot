@@ -37,6 +37,11 @@ const { Autopilot } = require('./basics')
 const { RecipeBook } = require('./recipes')
 const { nextAcquireStep, foodTarget } = require('./acquire')
 const F3_FACT = 'f3 coordinates debug screen' // knownFacts key (knowledge.js)
+// Actions that leave the eyes free while it stands (a glance around, a look at whoever speaks), and those that never do.
+// Actions that are already about the danger (or that it can't break off): no second look needed.
+const BUSY_WITH_DANGER = new Set(['attackTarget', 'retreat', 'eatFood', 'respawn', 'pillarUp', 'shelter', 'climbOut', 'fightDragon', 'enterPortal', 'enterEndPortal', 'sleep'])
+const HEAD_FREE = new Set(['wait', 'followPlayer', 'moveToPlayer', 'moveToBlock', 'explore', 'smeltItem', 'guidePlayer', 'collectDrops'])
+const EYES_BUSY = new Set(['attackTarget', 'retreat', 'parkour', 'fish', 'build', 'placeBlock', 'buildCircuit', 'fightDragon', 'rideTo', 'pillarUp', 'bridge'])
 const SPEAR_FACT = 'spear tricks reach swap lunge swap mounted charge' // knownFacts key: someone explained what a spear is good for
 const { judgeDrop } = require('./pickup')
 const { Vec3 } = require('vec3')
@@ -52,6 +57,8 @@ const { Research } = require('./research')
 const { BotViewer } = require('./viewer')
 const { installHumanInput } = require('./look')
 const { installMotion, adjustLook } = require('./motion')
+const { installNaturalStop, installSmoothPaths, installBodies, installDoors } = require('./natural')
+const { installHands } = require('./hands')
 const { TaskManager, KINDS: TASK_KINDS, EFFORTS, RISKS } = require('./tasks')
 const combat = require('./combat')
 const knowledge = require('./knowledge')
@@ -182,6 +189,7 @@ const DEFAULT_CONFIG = {
   senses: {
     realisticSight: true, // only see what's in line of sight (invisibility works); off = see everything nearby
     hearing: true, // notice sounds: mobs, footsteps, chests, doors, mining, combat
+    fieldOfView: true, // it sees what's on its screen; behind its back it has to hear it, bump into it or have just seen it
     particles: true, // notice particles close by in front of it
     particleRange: 10,
     suspicionThreshold: 1.0, // how much unexplained noise before it investigates
@@ -283,11 +291,19 @@ const DEFAULT_CONFIG = {
     commandPrefix: '!',
     startingGoal: '', // old name for goals.current (still works)
     menuTime: true, // crafting, furnaces, chests and armor take time in the menu, longer for beginners
+    craftByHand: true, // click ingredients into the grid one by one and take what the server shows (crafting.js); off = Mineflayer's instant craft first
     // The weapon it has made its own: 'auto' (what its personality says, e.g. "a spear main"; otherwise none: sword or axe like
     // most players) | sword | axe | mace | trident | spear. Only a spear main makes spears and fights with one first.
     mainWeapon: 'auto',
     sprintJump: true, // experienced players (parkour level 3+) sprint-jump along long straight flat paths, like real players do
     humanKeys: true, // walk paths with WASD like a person: the camera leads, W+A/D curve around corners (look.js)
+    // Moving like a person (natural.js, look.js). Each can be turned off on its own if a server dislikes it.
+    naturalStops: true, // arriving, it lets go of the keys and slides to a stop instead of halting dead on the block's centre
+    straightPaths: true, // across open ground it walks straight lines at any angle instead of block-to-block zigzags
+    pushedByOthers: true, // players and creatures push it like they push any player (it doesn't walk through people)
+    closeDoors: true, // closes the doors it opened behind it: nearly always at home and in villages, sometimes elsewhere
+    lively: true, // looks around while walking and shifts about when standing (a step, a crouch, a flick through the hotbar)
+    hotbar: true, // changing what it holds takes a keypress; things in the backpack take opening the inventory (hands.js)
     aimProfile: '', // a recording of your own aim (npm run record, then npm run analyze-motion): the bot turns at your speed and accuracy
     smoothTurning: true, // turn the head over a few ticks like a person instead of snapping (aiming and fights stay instant)
     nightShelter: true, // at nightfall: bed if it has one, otherwise dig in (skilled, armed players keep playing)
@@ -302,6 +318,7 @@ const DEFAULT_CONFIG = {
     autoEatBelow: 14,
     fleeHealthBelow: 6,
     interruptOnDamage: true,
+    watchWhileBusy: true, // look up from work: a monster it has seen coming is dealt with before it lands a hit
     autoEquipWeapon: true,
     autoCollectDrops: true,
     minToolDurability: 3,
@@ -315,6 +332,8 @@ const DEFAULT_CONFIG = {
       allow1by1towers: true,
       openDoors: true, // walk through doors instead of digging around them
       digCost: 4, // breaking blocks costs this many times more in route planning: doors and soft blocks win over bare-hand stone mining
+      placeCost: 6, // placing a block on the way costs this many steps: it walks around a ditch rather than bridging it
+      entityCost: 4, // a block someone stands in costs this many steps: it walks around people and animals when there is room
       thinkTimeoutMs: 10000,
       baseTimeoutMs: 15000,
       msPerBlock: 1200,
@@ -874,7 +893,7 @@ class Perception {
         // Players are only known by name if their name tag could be read (or was a moment ago).
         const name = kind === 'player' && !identified ? 'unknown player' : e.username || e.name
         const out = { id: e.id, kind, name, distance: Math.round(d * 10) / 10, position: pos3(pos) }
-        if (how !== 'sight') out.perceived = how === 'memory' ? `last seen ${ago(lastAt)}` : how
+        if (how !== 'sight') out.perceived = how === 'memory' ? `last seen ${ago(lastAt)}` : how === 'behind me' ? 'behind you (seen a moment ago)' : how
         if (invisible) out.invisible = true
         if (tag?.tag) out.nameTag = tag.tag
         if (tag?.tamed) out.tamed = true
@@ -888,14 +907,14 @@ class Perception {
           if (v) out.pickUp = `${v.take ? 'take' : 'leave'}: ${v.why}`
         }
         if (kind === 'player') {
-          if (how !== 'name tag through wall' && how !== 'memory') {
+          if (how !== 'name tag through wall' && how !== 'memory' && how !== 'behind me') {
             out.holding = e.heldItem?.name || null
             if (out.holding && WEAPON.test(out.holding)) out.armed = true
             if (e.crouching) out.crouching = true
           }
           if (identified) Object.assign(out, this.agent.social.annotate(e.username))
           // What they're up to (activity.js): mining, building, farming, fighting, running off...
-          if (identified && how !== 'name tag through wall' && how !== 'memory') { const a = describeActivity(this.agent.activity?.of(e.username)); if (a) out.doing = a }
+          if (identified && how !== 'name tag through wall' && how !== 'memory' && how !== 'behind me') { const a = describeActivity(this.agent.activity?.of(e.username)); if (a) out.doing = a }
           else out.note = "can't see their name tag"
         }
         return out
@@ -1027,6 +1046,7 @@ class Perception {
     const enemy = state.nearbyEntities.find((e) => e.kind === 'player' && e.hostile && e.distance < 16)
     if (enemy) h.push(`${enemy.name} has been hostile to you and is ${enemy.distance} blocks away${enemy.armed ? ', armed' : ''}.`)
     if (state.status.task) h.push(`You're doing something for ${state.status.task.for}: ${state.status.task.what}.`)
+    if (this.agent.spearPractice?.trying) h.push(this.agent.spearPractice.describe())
     return h
   }
 
@@ -2044,11 +2064,15 @@ class ChatResponder {
 
   lookAtSpeaker (username) {
     const { bot, executor } = this.agent
-    if (!this.cfg.lookAtSpeaker || executor.busy) return
+    if (!this.cfg.lookAtSpeaker) return
     const entity = bot.players[username]?.entity
-    if (entity && entity.position.distanceTo(bot.entity.position) < 16) {
-      bot.lookAt(entity.position.offset(0, entity.height, 0)).catch(() => {})
-    }
+    if (!entity || entity.position.distanceTo(bot.entity.position) >= 16) return
+    if (!executor.busy) { bot.lookAt(entity.position.offset(0, entity.height, 0)).catch(() => {}); return }
+    // Busy, but the eyes are free (walking somewhere, waiting on something): a look their way, as anyone gives when
+    // spoken to. Not with the hands full: a fight, a block being dug, a menu open.
+    const c = executor.current?.name
+    if (bot.targetDigBlock || bot.currentWindow || bot._inMenu || this.agent.reflexes?.busy || EYES_BUSY.has(c)) return
+    if (bot.pathfinder?.isMoving?.() || HEAD_FREE.has(c)) Promise.resolve(bot._human?.glance?.(entity, 1000)).catch(() => {})
   }
 
   async flush () {
@@ -2738,6 +2762,16 @@ const SETTABLE = {
   'mind.riskTolerance': num(0, 1),
   'mind.curiosity': num(0, 1),
   'senses.realisticSight': BOOL,
+  'senses.fieldOfView': BOOL,
+  'behavior.naturalStops': BOOL,
+  'behavior.straightPaths': BOOL,
+  'behavior.pushedByOthers': BOOL,
+  'behavior.closeDoors': BOOL,
+  'behavior.lively': BOOL,
+  'behavior.hotbar': BOOL,
+  'behavior.craftByHand': BOOL,
+  'behavior.menuTime': BOOL,
+  'behavior.watchWhileBusy': BOOL,
   'senses.hearing': BOOL,
   'senses.particles': BOOL,
   'senses.investigate': BOOL,
@@ -3444,6 +3478,23 @@ class Brain {
     this.wake()
   }
 
+  /**
+   * Looking up from its work: a monster it has noticed doesn't have to land a hit first. Checked twice a second
+   * while an action runs; the same reflexes as between actions decide whether anything needs doing.
+   */
+  noticeDanger () {
+    const { executor, config, bot } = this.agent
+    const cur = executor.current
+    if (!cur || config.behavior.watchWhileBusy === false || !bot?.entity || this.agent.dead) return false
+    if (BUSY_WITH_DANGER.has(cur.name) || this.agent.reflexes?.busy) return false
+    if (Date.now() - (this.noticedAt || 0) < 3000) return false
+    if (!this.reflex(true)) return false
+    this.noticedAt = Date.now()
+    executor.abort('noticed danger')
+    this.wake()
+    return true
+  }
+
   onDamage () {
     const { executor, config } = this.agent
     const current = executor.current?.name
@@ -3626,6 +3677,7 @@ ${said ? `${name} just said: ${said}
         this.onObtainResult(decision, result)
         this.onSeekResult(decision, result)
         safe(() => agent.experience.note(name, args, this.situation(), result)) // what works where (experience.js)
+        if ((name === 'obtainItem' || name === 'craftItem') && /_spear$/.test(String(args?.itemName || ''))) agent.spearWantedAt = Date.now() // a spear it set out to make is one it means to use
         // obtainItem only starts the job: its option is judged when the job ends (obtainStep's stop).
         if (name === 'obtainItem' && result.ok && this.obtain && decision.chosen) this.obtain.option = decision.chosen
         else this.noteOption(decision.chosen, result.ok)
@@ -4872,7 +4924,7 @@ class Agent {
     this.tasks = new TaskManager(this, saved.tasks)
     this.intelligence = new Intelligence(() => this.config.intelligence, saved.intelligence)
     // What kind of fighter it is, for the fight loop (intelligence.combatProfile).
-    this.intelligence.fighter = () => ({ mainWeapon: this.mainWeapon(), spearTricks: this.intelligence.knowledgeTier() >= 5 || Boolean(this.knownFacts?.has(SPEAR_FACT)) })
+    this.intelligence.fighter = () => ({ mainWeapon: this.mainWeapon(), spearTricks: this.intelligence.knowledgeTier() >= 5 || Boolean(this.knownFacts?.has(SPEAR_FACT)), spearTrying: Boolean(this.spearPractice?.trying), spearHits: this.spearPractice?.hits || 0 })
     this.parkour = new ParkourSkill(this, saved.parkour)
     this.longMemory = new LongTermMemory(this, saved.memories)
     this.recipes = new RecipeBook(this, saved.recipes)
@@ -4889,6 +4941,7 @@ class Agent {
     this.research = new Research(this, saved.research) // reading up online (Master and Impossible only)
     this.network = new Network(this)
     this.experience = new Experience(saved.experience) // what worked where, and requests it learned to do (experience.js)
+    this.spearPractice = new (require('./spear').Practice)(saved.spear) // trying a spear out, and how that's going (spear.js)
     this.activity = new Activity() // what the players around it are doing (activity.js)
     this.places = new Places(saved.places, () => Math.min(0.98, 0.35 + 0.1 * (this.intelligence?.level('survival') ?? 3)))
     this.knownFacts = new Set(saved.knownFacts || []) // facts above its level it has learned
@@ -4938,7 +4991,12 @@ class Agent {
     if (!this.knownFacts.has(SPEAR_FACT) && /\b(spear|lance)s?\b/i.test(text) && /(reach|lunge|attribute)[ -]?swap|swap(ping)? (to|from|with)|(on|from) (a |your |the )?(horse|camel|mount)|mounted|while riding/i.test(text)) {
       this.knownFacts.add(SPEAR_FACT)
       this.memory.addEvent('learned', `${from ? `${from} told you` : 'You learned'} what a spear is good for: swapping to it for the reach or the lunge, and charging with it from a horse.`)
+      this.spearPractice?.noteInterest(0.2, 'tricks') // knowing what it's for makes it worth a try
       this.learning.markDirty()
+    }
+    // Someone talking the spear up, or telling it to try one: that sticks, and a curious bot may act on it.
+    if (/\b(spear|lance)s?\b/i.test(text) && /\b(try|make|craft|use|using|get|should|fun|good|great|strong|underrated|love|like|main)\b/i.test(text) && !/\b(don'?t|never|bad|useless|trash|worst|weak)\b/i.test(text)) {
+      if (this.spearPractice?.noteInterest(0.2, `told:${from || 'someone'}`)) this.learning.markDirty()
     }
     for (const f of knowledge.learnFrom(text, this.knowledgeOpts(), chance)) {
       this.knownFacts.add(f.keys)
@@ -5075,6 +5133,7 @@ class Agent {
         queued: (tasks.queued?.() || []).slice(0, 3).map((q) => `${q.description} for ${q.from}`)
       },
       places: s.places || [],
+      notes: [this.spearPractice?.describe()].filter(Boolean),
       directions: safe(() => chatcontext.whereLines(message, this.places, { me, speakerPos: sp && visible ? sp.position : null, dim: String(bot.game?.dimension), coords: this.coordsKnown() })) || [],
       lastTalk: (() => { const lt = this.social.profile(speaker).lastTalk; return lt && Date.now() - lt.at > 5 * 60000 ? { ...lt, when: ago(lt.at) } : null })(),
       // What it did lately and why, for "why did you do that?" / "what happened?".
@@ -5133,6 +5192,13 @@ class Agent {
       tier: this.intelligence.knowledgeTier(),
       mainWeapon: this.mainWeapon(),
       spears: Boolean(bot.registry.itemsByName.wooden_spear),
+      // Curious about the spear right now (or practising and without one): the menu may offer making one.
+      trySpear: (() => {
+        const pr = this.spearPractice
+        if (!pr || !bot.registry.itemsByName.wooden_spear || bot.inventory.items().some((i) => /_spear$/.test(i.name))) return null
+        if (pr.trying) return pr.liking >= 0.4 ? { again: true } : null
+        return pr.itching() ? { again: false } : null
+      })(),
       freeSlots: bot.inventory.emptySlotCount(),
       bedKnown: Boolean(this.places?.bed),
       homeKnown: Boolean(this.places?.home),
@@ -5238,7 +5304,53 @@ class Agent {
     const set = String(this.config.behavior.mainWeapon || 'auto').toLowerCase()
     if (set !== 'auto') return set
     const p = this.personality || {}
-    return require('./spear').chosenWeapon([p.setupDescription, p.description, ...(Array.isArray(p.traits) ? p.traits : []), ...(Array.isArray(p.likes) ? p.likes : [])].filter((x) => typeof x === 'string').join('. '))
+    const said = require('./spear').chosenWeapon([p.setupDescription, p.description, ...(Array.isArray(p.traits) ? p.traits : []), ...(Array.isArray(p.likes) ? p.likes : [])].filter((x) => typeof x === 'string').join('. '))
+    // Nothing set and nothing said: a spear it tried out of curiosity and took to is its own choice.
+    return said || (this.spearPractice?.tookTo ? 'spear' : null)
+  }
+
+  /** Is its weapon fixed by a setting or its personality (so a tryout can't replace it)? */
+  weaponIsSet () {
+    const set = String(this.config.behavior.mainWeapon || 'auto').toLowerCase()
+    if (set !== 'auto') return true
+    const p = this.personality || {}
+    return Boolean(require('./spear').chosenWeapon([p.setupDescription, p.description, ...(Array.isArray(p.traits) ? p.traits : []), ...(Array.isArray(p.likes) ? p.likes : [])].filter((x) => typeof x === 'string').join('. ')))
+  }
+
+  /**
+   * The spear as something to try (spear.Practice). Hardly anyone uses one, but a curious player may want to see
+   * how it handles: interest from seeing one carried, the wish that comes up now and then, and what it does with a
+   * spear that lands in its pockets (one it made on purpose is one it means to use).
+   */
+  noteSpear (state) {
+    const { bot, memory } = this
+    const pr = this.spearPractice
+    if (!pr || !bot.registry.itemsByName.wooden_spear) return
+    const mind = { curiosity: this.config.mind?.curiosity ?? 0.5, traits: this.personality?.traits, playstyle: this.config.mind?.playstyle }
+    for (const e of state.nearbyEntities || []) {
+      if (e.kind === 'player' && /_spear$/.test(String(e.holding || '')) && pr.noteInterest(0.15, `saw:${e.name}`)) memory.addEvent('noticed', `${e.name} carries a spear. You don't see many of those.`)
+    }
+    const role = this.intelligence.combatProfile().spear.role
+    if (role === 'none' && pr.roll(mind) && !this.spearItchNoted) {
+      this.spearItchNoted = true
+      memory.addEvent('thought', "You've been wondering what a spear is like to fight with. Hardly anyone uses one.")
+      this.emotions.fromLabel?.('curious', 4)
+    }
+    if (!pr.itching()) this.spearItchNoted = false
+    const has = bot.inventory.items().some((i) => /_spear$/.test(i.name))
+    if (!has) { this.spearSeen = false; return }
+    if (this.spearSeen) return
+    this.spearSeen = true
+    if (role !== 'none') return
+    const meant = Date.now() - (this.spearWantedAt || 0) < 20 * 60000 || pr.itching()
+    if (!meant && !pr.keeps(mind)) return
+    pr.start(meant ? 'made one to try' : 'came by one')
+    memory.addEvent('decided', meant
+      ? "You made a spear to see how it handles. You'll try it on things that aren't dangerous and keep your usual weapon for the rest."
+      : "A spear came your way and you're curious enough to try it on things that aren't dangerous.")
+    this.emotions.fromLabel?.('curious', 5)
+    this.log.info('Trying out a spear.')
+    this.learning.markDirty()
   }
 
   /** Does it see its own coordinates? Only with the F3 screen: it has to know the key, and the server must not hide it. */
@@ -5608,6 +5720,14 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
     if (type === 'fightRead') { this.fightRead = { ...data, at: Date.now() }; return } // its own read of the fight (fightjudge.js)
     if (type === 'fightEnded') {
       this.intelligence.addXp('combat', data.outcome === 'win' ? 2.5 : 1.5)
+      // How the spear did, when it was used: practice adds up, and a tryout ends in taking to it or giving up.
+      const spearNews = this.spearPractice?.onFight(data.outcome, data.spear, { canMain: !this.weaponIsSet(), healthLost: data.healthLost || 0 })
+      if (spearNews) {
+        memory.addEvent(spearNews.event === 'gave_up' ? 'decided' : 'learned', spearNews.text)
+        if (spearNews.event === 'took') { emotions.stimulate({ joy: 0.3 }, 'the spear has become your weapon'); this.log.info('Took to the spear: it is its main weapon now.') }
+        if (spearNews.event === 'stage') emotions.stimulate({ joy: 0.12 }, 'you are getting better with the spear')
+        if (spearNews.event === 'gave_up') this.log.info('Gave up on the spear.')
+      }
       this.tasks.onFightEnded(data)
       this.tasks.distract(0.1)
       if (data.outcome === 'win') {
@@ -5692,16 +5812,33 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
     // With behavior.aimProfile (npm run analyze-motion on recordings of your play), it turns at your speed and accuracy.
     const aim = config.behavior.aimProfile ? safe(() => readJson(path.resolve(__dirname, config.behavior.aimProfile))) : null
     if (config.behavior.aimProfile && !Number.isFinite(aim?.aimSkill)) log.warn(`behavior.aimProfile: no usable aim measurements in ${config.behavior.aimProfile} (run npm run analyze-motion after recording some play).`)
+    bot.setMaxListeners(Math.max(bot.getMaxListeners(), 40)) // many small layers listen to every tick
     installHumanInput(bot, {
       enabled: () => config.behavior.smoothTurning !== false,
       keyboard: () => config.behavior.humanKeys !== false,
       skill: () => (Number.isFinite(aim?.aimSkill) ? aim.aimSkill : safe(() => this.intelligence.skill('parkour')) ?? 0.5),
       precise: () => Boolean(this.reflexes?.busy || this.executor?.current?.name === 'parkour'),
       combat: () => this.executor?.current?.name === 'attackTarget',
-      // Standing around (thinking, waiting): glance at people and things nearby now and then, as players do.
-      idle: () => { const c = this.executor?.current?.name; return (!c || c === 'wait') && !this.reflexes?.busy && !bot.pathfinder?.isMoving?.() },
+      // Standing around (thinking, waiting): glance at people and things nearby now and then, as players do. With
+      // nothing at all to do the body fidgets too ('full'); waiting on something, only the head moves ('head').
+      idle: () => {
+        const c = this.executor?.current?.name
+        if (this.reflexes?.busy || bot.pathfinder?.isMoving?.() || bot.targetDigBlock || bot.currentWindow || bot._inMenu || this.executor?.paused || this.dead) return false
+        if (!c || c === 'wait') return 'full'
+        return HEAD_FREE.has(c) ? 'head' : false
+      },
+      lively: () => config.behavior.lively !== false,
       glanceAt: () => {
+        // Whoever it is walking with comes first.
+        const cur = this.executor?.current
+        if ((cur?.name === 'followPlayer' || cur?.name === 'guidePlayer' || cur?.name === 'moveToPlayer') && Math.random() < 0.75) {
+          const who = bot.players[cur.args?.playerName]?.entity
+          if (who?.position && who.position.distanceTo(bot.entity.position) < 24) return who
+        }
         const seen = (safe(() => this.senses.perceive(bot, 16)) || []).filter((p) => p.how !== 'memory' && p.entity?.position)
+        // Something it knows is behind it gets a look over the shoulder.
+        const back = seen.find((p) => p.how === 'behind me' && (p.entity.type === 'player' || p.entity.kind === 'Hostile mobs'))
+        if (back && Math.random() < 0.8) return back.entity
         const player = seen.find((p) => p.entity.type === 'player')
         if (player && Math.random() < 0.7) return player.entity
         const mob = seen.find((p) => p.entity.type !== 'player' && p.entity.name !== 'item')
@@ -5710,8 +5847,38 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
       // Anyone who knows endermen never looks one in the eyes (unless it's fighting one anyway).
       adjust: (yaw, pitch) => this.executor?.current?.name !== 'attackTarget' && this.intelligence.knowledgeTier() >= 1 ? adjustLook(bot, yaw, pitch) : [yaw, pitch]
     })
+    // Changing what it holds takes a keypress, or opening the inventory for things in the backpack (hands.js).
+    installHands(bot, {
+      enabled: () => config.behavior.hotbar !== false,
+      skill: () => safe(() => this.intelligence.skill(this.executor?.current?.name === 'attackTarget' ? 'combat' : 'survival')) ?? 0.5,
+      precise: () => Boolean(this.reflexes?.busy || this.executor?.current?.name === 'parkour'),
+      pressure: () => ['attackTarget', 'retreat'].includes(this.executor?.current?.name)
+    })
     // Experienced players sprint-jump along straight flat stretches; beginners walk (motion.js).
-    installMotion(bot, { canSprintJump: () => config.behavior.sprintJump !== false && this.intelligence.level('parkour') >= 3 && this.intelligence.can('sprint', 'survival') })
+    installMotion(bot, {
+      canSprintJump: () => config.behavior.sprintJump !== false && this.intelligence.level('parkour') >= 3 && this.intelligence.can('sprint', 'survival'),
+      // Not every straight gets bounced down: more often the better it moves, always when running from something.
+      chance: () => Math.min(0.9, 0.3 + 0.15 * (this.intelligence.level('parkour') - 3)),
+      hurry: () => this.executor?.current?.name === 'retreat' || (bot.health ?? 20) <= 8,
+      crowded: () => Object.values(bot.players).some((p) => p.entity && p.username !== bot.username && p.entity.position.distanceTo(bot.entity.position) < 5)
+    })
+    // The body among other things (natural.js): arrivals that slide to a stop, straight lines over open ground,
+    // being pushed by whoever it bumps into, and doors closed behind it.
+    installNaturalStop(bot, { enabled: () => config.behavior.naturalStops !== false })
+    installSmoothPaths(bot, { enabled: () => config.behavior.straightPaths !== false })
+    installBodies(bot, { enabled: () => config.behavior.pushedByOthers !== false })
+    installDoors(bot, {
+      enabled: () => config.behavior.closeDoors !== false,
+      log,
+      glance: (point, ms) => (bot._human?.glance ? bot._human.glance(point, ms) : bot.lookAt(point)),
+      shouldClose: (block) => {
+        const dim = String(bot.game?.dimension)
+        const mine = safe(() => this.places.isHome(block.position, dim))
+        const theirs = !mine && Boolean(safe(() => this.etiquette.builtUp(block.position)))
+        const night = (bot.time?.timeOfDay ?? 0) > 12500
+        return Math.random() < (mine ? 0.95 : theirs ? 0.85 : night ? 0.6 : 0.35)
+      }
+    })
 
     const pf = config.behavior.pathfinding
     const movements = new Movements(bot)
@@ -5720,6 +5887,8 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
     movements.allowParkour = pf.allowParkour
     movements.canOpenDoors = pf.openDoors !== false
     movements.digCost = pf.digCost ?? 4
+    movements.placeCost = pf.placeCost ?? 6
+    movements.entityCost = pf.entityCost ?? 4
     movements.allowSprinting = pf.allowSprinting && this.intelligence.can('sprint', 'survival')
     // Good guest: don't dig through other players' builds while pathfinding.
     if (config.behavior.noGrief) {
@@ -5741,6 +5910,9 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
 
     this.perception = new Perception(this)
 
+    // While it works it still looks up: a monster it has noticed gets dealt with before it lands a hit.
+    this.intervals.push(setInterval(() => { safe(() => this.brain?.noticeDanger()) }, 500))
+
     // Periodic tick (every ~2s): fresh snapshot, body-language reading, feelings decay, forgiveness.
     this.intervals.push(setInterval(() => {
       if (!bot.entity || this.dead) return
@@ -5748,6 +5920,7 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
         const state = this.perception.snapshot()
         safe(() => this.noteSightings(state)) // trees, ores, water, animals, villages: where they were (places.js)
         safe(() => this.learnFromWatching(state)) // seeing others play teaches a little
+        safe(() => this.noteSpear(state)) // curiosity about the spear, and a spear it now carries
         if (Date.now() - (this.gameResearchAt || 0) > 20000) { this.gameResearchAt = Date.now(); safe(() => this.researchGame()) }
         if (Date.now() - (this.signRulesAt || 0) > 10000) { this.signRulesAt = Date.now(); safe(() => this.etiquette.readSigns(bot.entity.position)) } // "no griefing" signs become rules
         this.reactor.observe(state)

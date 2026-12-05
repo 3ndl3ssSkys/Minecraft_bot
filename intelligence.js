@@ -118,12 +118,12 @@ class Intelligence {
     // What kind of fighter it is (set by the agent: its chosen weapon, and whether it knows the spear's tricks).
     const f = this.fighter?.() || {}
     const level = this.level('combat')
-    const spearRole = spear.role({ main: f.mainWeapon === 'spear', level, knowsTricks: Boolean(f.spearTricks) })
+    const spearRole = spear.role({ main: f.mainWeapon === 'spear', level, knowsTricks: Boolean(f.spearTricks), trying: Boolean(f.spearTrying) })
     return {
       skill: s,
       level,
       mainWeapon: f.mainWeapon || null,
-      spear: spear.abilities(spearRole, level, UNLOCKS),
+      spear: spear.abilities(spearRole, level, UNLOCKS, { hits: f.spearHits || 0 }),
       reactionMs: Math.round(420 - 360 * s), // how long before it reacts to a swing / low health
       aimErrorDeg: 14 * Math.pow(1 - s, 1.3), // bow / throw inaccuracy
       missChance: 0.25 * (1 - s), // flailing swings that don't connect

@@ -295,4 +295,87 @@ const intelligence = require(path.join(root, 'intelligence.js'))
   assert.ok(/straight through/.test(facts('spear horse mounted', 5)) && !/straight through/.test(facts('spear horse mounted', 4)))
   assert.ok(/reach swap/.test(facts('spear reach swap lunge', 6)) && !/reach swap/.test(facts('spear reach swap lunge', 5)))
 }
+
+// ---- trying a spear out of curiosity ------------------------------------------------------------------------------------------
+{
+  const { Practice } = spear
+  // The wish to try one: rare for an incurious bot, common for a curious one, and interest adds to it.
+  const p = new Practice()
+  assert.ok(p.chance({ curiosity: 0.2 }) < 0.02)
+  assert.ok(p.chance({ curiosity: 0.9, traits: ['curious'] }) > 0.2)
+  const before = p.chance({ curiosity: 0.5 })
+  assert.ok(p.noteInterest(0.15, 'saw:Ann') && !p.noteInterest(0.15, 'saw:Ann'), 'one sighting counts once')
+  assert.ok(p.chance({ curiosity: 0.5 }) > before)
+  // The itch comes at most every ten minutes and lasts ten.
+  const t0 = Date.now()
+  assert.equal(p.roll({ curiosity: 1 }, t0 + 1000, () => 0), false, 'not before ten minutes of play')
+  assert.equal(p.roll({ curiosity: 1 }, t0 + 11 * 60000, () => 0), true)
+  assert.ok(p.itching(t0 + 15 * 60000) && !p.itching(t0 + 22 * 60000))
+  assert.equal(new Practice().roll({ curiosity: 0.5 }, t0 + 11 * 60000, () => 0.99), false)
+
+  // Trying it: a learner, whatever its level; what it can do comes from the hits it has landed.
+  assert.equal(spear.role({ level: 1, trying: true }), 'learner')
+  assert.equal(spear.role({ level: 5, knowsTricks: true, trying: true }), 'expert')
+  const green = spear.abilities('learner', 1, undefined, { hits: 0 })
+  assert.ok(green.jab && !green.poke && !green.charge && green.clumsy >= 0.25, 'a first-timer jabs, and misses a lot')
+  const some = spear.abilities('learner', 1, undefined, { hits: 25 })
+  assert.ok(some.poke && !some.charge && some.clumsy < 0.1)
+  const lots = spear.abilities('learner', 1, undefined, { hits: 120 })
+  assert.ok(lots.charge && lots.runUp && lots.lunge && lots.mounted && lots.clumsy === 0)
+  assert.deepEqual([0, 5, 6, 20, 50, 100].map(spear.stage), [0, 0, 1, 2, 3, 4])
+  // Practice counts for a main too: a low-level bot that took to the spear keeps what it learned.
+  assert.ok(spear.abilities('main', 0, undefined, { hits: 120 }).runUp && !spear.abilities('main', 0).runUp)
+
+  // Clean wins: it gets better, and once it can charge and likes the thing, it takes to it.
+  const q = new Practice()
+  assert.ok(q.start('made one to try') && !q.start('again'))
+  const events = []
+  for (let i = 0; i < 12 && !q.tookTo; i++) { const e = q.onFight('win', { jabs: 9, hits: 6, charges: 0, practised: true }, { healthLost: 2 }); if (e) events.push(e.event) }
+  assert.ok(events.includes('stage') && events[events.length - 1] === 'took', events.join(','))
+  assert.ok(q.tookTo && !q.trying && /became your weapon/.test(q.describe()))
+  // A set weapon stays: it keeps practising but the spear doesn't replace it.
+  const fixed = new Practice()
+  fixed.start('x')
+  for (let i = 0; i < 20; i++) fixed.onFight('win', { jabs: 9, hits: 6 }, { canMain: false })
+  assert.ok(fixed.trying && !fixed.tookTo)
+
+  // Fights that go badly: it puts it away for good, and the itch stays away for hours.
+  const r = new Practice()
+  r.noteInterest(0.5)
+  r.start('came by one')
+  let last = null
+  for (let i = 0; i < 4 && r.trying; i++) last = r.onFight('fled', { jabs: 5, hits: 1, putAway: true })
+  assert.equal(last.event, 'gave_up')
+  assert.ok(!r.trying && r.interest === 0)
+  assert.equal(r.roll({ curiosity: 1 }, Date.now() + 30 * 60000, () => 0), false, 'sore about it')
+  assert.equal(r.roll({ curiosity: 1 }, Date.now() + 4 * 3600000, () => 0), true, 'hours later it may wonder again')
+  // A server that never takes the jab: nothing to learn there.
+  const b = new Practice()
+  b.start('x')
+  assert.equal(b.onFight('win', { jabs: 4, hits: 0, broken: true }).event, 'gave_up')
+  // No spear in the fight: nothing changes. A fight won with one it had to use leaves an impression.
+  const n = new Practice()
+  assert.equal(n.onFight('win', null), null)
+  assert.equal(n.onFight('win', { jabs: 6, hits: 5 }).event, 'interest')
+  assert.ok(n.interest > 0 && n.hits === 5)
+  // Saved and restored.
+  const again = new Practice(JSON.parse(JSON.stringify(q.toJSON())))
+  assert.ok(again.tookTo && again.hits === q.hits)
+
+  // The fighter profile: a learner with its practice.
+  const i = new intelligence.Intelligence(() => ({ level: 'mediocre', learn: false }), {})
+  i.fighter = () => ({ mainWeapon: null, spearTricks: false, spearTrying: true, spearHits: 30 })
+  const prof = i.combatProfile().spear
+  assert.ok(prof.role === 'learner' && prof.poke && !prof.charge)
+
+  // The menu offers making one only when it's curious (or practising without one), and has the basics.
+  const base = { inv: { stone_pickaxe: 1, stone_sword: 1, cobblestone: 20, stick: 4, bread: 10 }, tier: 0, spears: true, food: 20, health: 20, tools: null }
+  const ids = (v) => strategy.options(v).map((o) => o.id)
+  assert.ok(!ids(base).includes('try_spear'))
+  assert.ok(ids({ ...base, trySpear: { again: false } }).includes('try_spear'))
+  assert.ok(!ids({ ...base, trySpear: { again: false }, spears: false }).includes('try_spear'), 'no spears in this version')
+  assert.ok(!ids({ ...base, inv: { bread: 10 }, trySpear: { again: false } }).includes('try_spear'), 'not before a pickaxe and a sword')
+  const row = strategy.options({ ...base, trySpear: { again: true } }).find((o) => o.id === 'try_spear')
+  assert.ok(/keep practising/.test(row.why) && row.action.args.itemName === 'stone_spear')
+}
 setTimeout(() => console.log('endgame tests passed'), 500)

@@ -29,6 +29,7 @@ const { facePoints } = require('./reach')
 const BLOCK_NORMALS = [new Vec3(0, 1, 0), new Vec3(0, -1, 0), new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec3(0, 0, -1)]
 
 /** Ways of perceiving that count as actually seeing something. */
+const TURNS_HEAD = new Set(['mob', 'danger', 'combat', 'player', 'steps', 'door', 'container', 'mining'])
 const SEEN = new Set(['sight', 'close', 'armor', 'swirls', 'tracked', 'tracked (invisible)', 'name tag through wall'])
 
 /** Decode a chat component / NBT / string name into plain text. */
@@ -107,7 +108,8 @@ class Senses {
     this.suspicion = 0
     this.suspicionAt = Date.now()
     this.lastInvestigateAt = 0
-    this.perceivedCache = { at: 0, list: [] }
+    this.perceivedCache = { at: 0, list: [], radius: 0 }
+    this.turnedAt = 0
   }
 
   get cfg () { return this.agent.config.senses }
@@ -296,8 +298,11 @@ class Senses {
    * 'sight', 'close', 'armor' (invisible but armor shows), 'swirls', 'heard', 'tracked' (impossible: through walls), 'memory'.
    */
   perceive (bot, radius) {
-    if (Date.now() - this.perceivedCache.at < 400) return this.perceivedCache.list
     const me = bot.entity.position
+    const cached = this.perceivedCache
+    if (Date.now() - cached.at < 400 && cached.radius >= radius) {
+      return cached.radius === radius ? cached.list : cached.list.filter((p) => p.entity?.position && p.entity.position.distanceTo(me) <= radius)
+    }
     const realistic = this.cfg.realisticSight
     const throughWalls = this.intel.can('seeThroughWalls', 'senses')
     const attention = this.intel.attention()
@@ -310,26 +315,40 @@ class Senses {
       let how = null
       let partial = false
       const invisible = this.isInvisible(e)
+      // On screen at all? Its head or its feet inside the view is enough.
+      const onScreen = this.inView(bot, head) || this.inView(bot, e.position.offset(0, 0.2, 0))
+      let behind = false
       if (!realistic || throughWalls) how = invisible ? 'tracked (invisible)' : 'tracked'
       else if (d <= 1.6) how = 'close'
       else if (invisible) {
         const gear = (e.equipment || []).some((x) => x && x.name)
         const inFront = d <= 8 && this.angleTo(bot, head) < 0.6
-        if (gear && this.canSee(bot, head)) how = 'armor'
+        if (gear && onScreen && this.canSee(bot, head)) how = 'armor'
         else if (inFront && this.hasSwirls(bot, e) && this.canSee(bot, head)) how = 'swirls'
       } else {
         // Any part of it counts: a zombie's legs under a leaf, a head over a wall. Barely visible and far away is
         // easier to miss, more so for weaker players.
-        const share = d <= 3 ? 1 : this.visibleShare(bot, e)
-        if (share > 0) how = d < 12 || Math.random() < attention + 0.3 + share * 0.3 ? 'sight' : null
-        if (how && share < 0.5) partial = true
+        if (!onScreen) behind = true
+        else {
+          const share = d <= 3 ? 1 : this.visibleShare(bot, e)
+          if (share > 0) how = d < 12 || Math.random() < attention + 0.3 + share * 0.3 ? 'sight' : null
+          if (how && share < 0.5) partial = true
+        }
       }
       // Vanilla draws players' name tags through walls unless they sneak.
-      if (!how && e.type === 'player' && !invisible && !e.crouching && d <= 64 && this.tagAllowed(bot, e.username)) how = 'name tag through wall'
+      if (!how && onScreen && e.type === 'player' && !invisible && !e.crouching && d <= 64 && this.tagAllowed(bot, e.username)) how = 'name tag through wall'
       if (!how && this.intel.can('soundTracking', 'senses')) {
         // Good players can place an unseen entity by its sounds.
         const sound = this.heard.find((h) => h.sourceId === e.id && Date.now() - h.at < 8000)
         if (sound) how = 'heard'
+      }
+      // It saw this a moment ago and then turned away: it still knows it's there, for a few seconds.
+      if (!how && behind) {
+        const prev = this.lastSeen.get(e.id)
+        if (prev && Date.now() - prev.at < 4000 + 6000 * attention) {
+          out.push({ entity: e, how: 'behind me', invisible, tag: prev.tag, partial: false, identified: e.type !== 'player' || Boolean(prev.identified) })
+          continue
+        }
       }
       if (how) {
         const tag = this.readTag(bot, e, how, d)
@@ -341,15 +360,31 @@ class Senses {
     // Things we lost sight of a moment ago: remembered position.
     for (const [id, m] of this.lastSeen) {
       if (Date.now() - m.at > 20000) { this.lastSeen.delete(id); continue }
-      if (!out.some((o) => o.entity.id === id) && bot.entities[id]) out.push({ entity: bot.entities[id], how: 'memory', lastPos: m.pos, lastAt: m.at, identified: bot.entities[id].type !== 'player' || m.identified, tag: m.tag })
+      if (!out.some((o) => o.entity.id === id) && bot.entities[id] && m.pos.distanceTo(me) <= radius) out.push({ entity: bot.entities[id], how: 'memory', lastPos: m.pos, lastAt: m.at, identified: bot.entities[id].type !== 'player' || m.identified, tag: m.tag })
     }
-    this.perceivedCache = { at: Date.now(), list: out }
+    this.perceivedCache = { at: Date.now(), list: out, radius }
     return out
   }
 
   // ---------------------------------------------------------------------------
   // Hearing
   // ---------------------------------------------------------------------------
+
+  /**
+   * Is this point on the screen? A game window shows about 56-66° to each side and 43° up and down
+   * (70-90 FOV on a wide monitor; sharper players run a wider one). Off with `senses.fieldOfView: false`.
+   */
+  inView (bot, point) {
+    if (this.cfg.fieldOfView === false || !Number.isFinite(bot.entity.yaw)) return true
+    const eye = bot.entity.position.offset(0, bot.entity.eyeHeight ?? 1.62, 0)
+    const d = point.minus(eye)
+    const flat = Math.hypot(d.x, d.z)
+    if (flat < 0.3) return true
+    const turn = Math.atan2(-d.x, -d.z) - bot.entity.yaw
+    const side = Math.abs(Math.atan2(Math.sin(turn), Math.cos(turn)))
+    const up = Math.abs(Math.atan2(d.y, flat) - bot.entity.pitch)
+    return side <= (56 + 10 * this.intel.attention()) * Math.PI / 180 && up <= 0.75
+  }
 
   onSound (bot, name, pos, volume, preset) {
     if (!this.cfg.hearing || !bot.entity || !pos) return
@@ -373,6 +408,11 @@ class Senses {
     this.heard.push(entry)
     if (this.heard.length > 40) this.heard.shift()
 
+    // A noise from something it can't see turns its head: a groan behind its back, footsteps, a bowstring.
+    if (this.cfg.fieldOfView !== false && !visible && dist <= 12 && TURNS_HEAD.has(c.kind) && Date.now() - this.turnedAt > 1500) {
+      this.turnedAt = Date.now()
+      try { bot._human?.glance?.(pos.offset(0, 1, 0), 500)?.catch?.(() => {}) } catch {}
+    }
     if (c.kind === 'container' && source?.type === 'player') this.agent.containers?.onOpenedBy(pos.floored(), source.username)
     if (c.kind === 'danger' && c.who === 'creeper' && dist < 7) this.agent.creeperAlert = { pos: pos.clone(), at: Date.now(), id: source?.id }
     if (!explained && c.weight > 0) this.raiseSuspicion(bot, c.weight, entry)
