@@ -129,7 +129,11 @@ class TaskManager {
       effort: EFFORTS.includes(raw.effort) ? raw.effort : 'medium',
       risk: RISKS.includes(raw.risk) ? raw.risk : 'low'
     }
-    if (raw.plan?.name) req.plan = { name: raw.plan.name, args: { ...(raw.plan.args || {}) }, needs: raw.plan.needs || '' } // the code knows how to do it
+    if (raw.plan?.name) { // the code knows how to do it (runs: how many times; first: a step before, like planning a house)
+      req.plan = { name: raw.plan.name, args: { ...(raw.plan.args || {}) }, needs: raw.plan.needs || '', ...(raw.plan.runs ? { runs: raw.plan.runs } : {}), ...(raw.plan.first ? { first: { name: raw.plan.first.name, args: { ...(raw.plan.first.args || {}) } } } : {}) }
+      if (raw.planSource) req.planSource = raw.planSource
+      if (raw.asked) req.asked = raw.asked
+    }
     if (['gather', 'craft', 'give_item'].includes(kind) && !req.count) req.count = 1
     if (['come', 'follow', 'protect'].includes(kind) && !req.target) req.target = from
     if (req.target.toLowerCase() === 'me') req.target = from
@@ -413,6 +417,8 @@ class TaskManager {
       sparring: Boolean(req.sparring),
       plan: req.plan || null,
       planRuns: 0,
+      asked: req.asked || '', // the words they used: a plan that works for them is remembered (experience.js)
+      planSource: req.planSource || null,
       effort: req.effort,
       minutes: req.minutes,
       commitCount: decision.commitCount ?? req.count,
@@ -544,6 +550,7 @@ class TaskManager {
     this.history.push(t)
     if (this.history.length > 25) this.history.shift()
     log.info(`Task #${t.id} (${t.description}) for ${t.from}: ${status}${t.partialReason ? ` — ${t.partialReason}` : ''}`)
+    try { this.agent.onTaskFinished?.(t, status) } catch { /* learning is a bonus */ }
     const data = { player: t.from, task: t.description, item: t.item, count: t.count, done: t.delivered || this.progress(t), reason: t.partialReason || '' }
     if (status === 'done') {
       memory.addEvent('task', `You finished ${t.description} for ${t.from}.`)
@@ -672,6 +679,7 @@ class TaskManager {
     const t = this.active()
     if (!t) return
     if (result.ok) t.lastProgressAt = now()
+    if (t.plan?.first && !t.firstDone && name === t.plan.first.name) { if (result.ok) t.firstDone = true; else if (result.code !== 'ABORTED' && ++t.attempts >= 3) { this.wrapUp(t, result.message || 'it kept not working'); return } }
     if (t.plan && name === t.plan.name) {
       if (result.ok) {
         t.planRuns++

@@ -27,7 +27,7 @@ const mineflayer = require('mineflayer')
 const mc = require('minecraft-protocol')
 const minecraftData = require('minecraft-data')
 const { pathfinder, Movements } = require('mineflayer-pathfinder')
-const { ActionExecutor, ACTIONS, describeToolList, performGesture, inventorySummary, durabilityLeft, returnGrid } = require('./actions')
+const { ActionExecutor, ACTIONS, describeToolList, performGesture, inventorySummary, durabilityLeft, returnGrid, SHORT: SHORT_DESCRIPTIONS } = require('./actions')
 const { EmotionEngine, LABEL_TO_CORE } = require('./emotions')
 const { SocialModel, WEAPON, PROMISE_KINDS } = require('./social')
 const { Learning, COMBAT_STYLES } = require('./learning')
@@ -890,6 +890,8 @@ class Perception {
             if (e.crouching) out.crouching = true
           }
           if (identified) Object.assign(out, this.agent.social.annotate(e.username))
+          // What they're up to (activity.js): mining, building, farming, fighting, running off...
+          if (identified && how !== 'name tag through wall' && how !== 'memory') { const a = describeActivity(this.agent.activity?.of(e.username)); if (a) out.doing = a }
           else out.note = "can't see their name tag"
         }
         return out
@@ -2075,6 +2077,8 @@ First: are they asking you to DO something in the game (gather or craft somethin
 - If not: isRequest=false, request kind "other" with empty strings and 0, and write your reply (or "" if it doesn't need one).
 - Advice, suggestions and comments are NOT requests ("you should get iron", "maybe mine at night", "nice base"): isRequest=false, and reply to what they actually said. If it fits what you're already doing (see Goal/Doing in your status), agree and say so; if it doesn't, say what you'd rather do first. Never answer a suggestion like a new job.
 - Reply to what was actually said, in context of the recent chat. Don't use stock phrases (gg, lol, ez) unless they truly fit.
+- Questions ("where's your base", "got any iron", "what are you doing", "how do i make X", "can you fly"): answer from the facts you're given (what you carry, where things are, what you're doing, what you know about the things they named). Give the real numbers and places. Never claim to have, know or do something the facts don't show: if you don't know, say so like a player would ("no idea", "haven't found any yet").
+- Say what you see them doing when it matters ("nice wall", "need a hand mining?"); don't narrate everything.
 remindsOfTask: true if they're asking about or reminding you of something they asked before.
 - rule: if they tell you to STOP or NOT do something, or to always/never do something ("stop mining here", "don't kill my cows", "no pvp", "don't break stuff at spawn", "always close the door", "stay out of my house"), made=true: kind forbid/require, what = the rule in a few words, acts = what kind of doing it is about, target = the block/mob/item/player/place ("" if anything), here = only around this spot. Leave reply "" — you'll answer once you've decided. Otherwise made=false, kind "forbid", empty strings, [] and false.
 
@@ -2090,8 +2094,11 @@ Respond with ONLY the JSON object.`
     const earlier = agent.longMemory?.earlierWith(speaker, 4, agent.sessionStart) || []
     const recalledLong = agent.longMemory?.forPrompt(`${speaker} ${said.join(' ')} ${memory.goal}`, 3) || []
     const remembered = `${earlier.length ? `Earlier chats with ${speaker} (previous sessions):\n${earlier.map((l) => `${l.self ? '(you) ' : ''}${l.text}`).join('\n')}\n` : ''}${recalledLong.length ? `Things you remember:\n${recalledLong.map((r) => `- ${r}`).join('\n')}\n` : ''}`
+    // Facts it can answer from, and what it knows about whatever the message names (chatcontext.js).
+    const facts = safe(() => chatcontext.factsBlock(agent.chatView(speaker))) || ''
+    const topics = safe(() => chatcontext.topicLines(bot.registry, said.join(' '), agent.knowledgeOpts())) || []
     const user = `Your status: ${briefStatus(agent.perception?.latest)}
-How you feel: ${emotions.describe()}
+${facts ? `Facts:\n${facts}\n` : ''}${topics.length ? `What you know about what they mentioned:\n${topics.map((t) => `- ${t}`).join('\n')}\n` : ''}How you feel: ${emotions.describe()}
 ${lately.length ? `What just happened:\n${lately.join('\n')}\n` : ''}How you feel about ${speaker}: ${social.relationshipLine(speaker)}
 ${about ? `Things between you and ${speaker}:\n${about}\n` : ''}${remembered}${others.length ? `Others online:\n${social.peopleSummary(others)}\n` : ''}Recent chat:
 ${history}
@@ -2169,6 +2176,15 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
     // Asked for something it's already doing (or that is its own plan anyway)? Just say so: no new task, no dice roll.
     const fit = rawReq.plan ? null : tasks.alignment(speaker, rawReq) // a direction the code carries out is always its own task
     if (fit) return this.answerAligned(speaker, fit, { whisper, message, dangerNote })
+    // Something the code can actually do for it (requests.js): never left to a vague task the model may not work out.
+    if (!rawReq.plan) {
+      const plan = await this.planRequest(speaker, rawReq, message).catch(() => null)
+      if (plan) {
+        log.info(`Request "${message || rawReq.description}" → ${plan.name}(${JSON.stringify(plan.args)})${plan.first ? ` after ${plan.first.name}` : ''} [${plan.source}]`)
+        rawReq = { ...rawReq, plan, planSource: plan.source, asked: message, ...(plan.description ? { description: plan.description } : {}) }
+        if (['come', 'follow', 'give_item', 'gather', 'craft', 'attack', 'protect'].includes(rawReq.kind) && plan.source !== 'help') rawReq.kind = 'other'
+      }
+    }
     const decision = tasks.appraise(speaker, rawReq)
     const req = decision.req
     log.info(`Request from ${speaker}: ${req.kind} "${req.description}" (effort ${req.effort}, risk ${req.risk}) → ${decision.outcome} (chance ${decision.chance}${decision.reason ? `, ${decision.reason}` : ''})`)
@@ -2199,6 +2215,38 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
     emotions.fromLabel(out.emotion, out.emotionIntensity)
     if (out.message) await agent.chat.send(out.message, 'reply', { whisperTo: whisper && this.cfg.whisperReplies ? speaker : undefined, fallback })
     return decision
+  }
+
+  /**
+   * What doing this request means, as one of its actions:
+   *   1. "help me" → what the speaker is doing (activity.js): help mine, chop, farm or fetch more of their building block;
+   *   2. a request it learned before (experience.js);
+   *   3. the rules (requests.js);
+   *   4. for anything else that isn't already code (gather, craft, give, come, follow, fight, protect): the model picks one
+   *      of its actions. If that works, it's learned.
+   * Returns a plan with .source, or null.
+   */
+  async planRequest (speaker, req, message) {
+    const agent = this.agent
+    const text = message || req.description || ''
+    const tools = agent.executor.availableTools()
+    const toolSet = new Set(tools)
+    const ok = (p) => p && toolSet.has(p.name) && (!p.first || toolSet.has(p.first.name))
+    if (/\bhelp (me|us|out)\b|\bgive (me|us) a hand\b|\bhelp with (this|that)\b/i.test(text) && !/\b(kill|fight|attack)\b/i.test(text)) {
+      const p = helpPlan(agent.activity?.of(speaker))
+      if (ok(p)) return { ...p, source: 'help' }
+    }
+    const learned = agent.experience.recallRequest(text)
+    if (ok(learned)) return { ...learned, source: 'learned' }
+    const h = agent.places?.home
+    const rule = requests.planFor(text, req, { tools: toolSet, home: h && h.dim === String(agent.bot.game?.dimension) ? { x: h.x, y: h.y, z: h.z } : null })
+    if (rule) return { ...rule, source: 'rule' }
+    if (!['build', 'explore', 'other'].includes(req.kind)) return null // the rest already has code behind it (tasks.js)
+    const list = tools.filter((n) => !/^(wait|chatMessage|knowledge|research|navigateMenus|readMenu|clickMenu|serverCommand|useHotbarItem|joinOwner|respawn)$/.test(n))
+      .map((n) => ({ name: n, params: ACTIONS[n]?.params, short: SHORT_DESCRIPTIONS[n] || String(ACTIONS[n]?.description || '').split(/[.(]/)[0].slice(0, 90) }))
+    const out = await agent.llm.chat(requests.pickPrompt(text, list), { priority: PRIORITY.reply, fast: true, maxTokens: 120, label: 'request-plan', signal: AbortSignal.timeout(10000) }).catch(() => null)
+    const picked = requests.checkPick(out, tools)
+    return picked ? { ...picked, source: 'picked' } : null
   }
 
   /**
@@ -3135,6 +3183,10 @@ const mindcraft = require('./mindcraft')
 const farming = require('./farming')
 const itemsense = require('./itemsense')
 const prep = require('./prep')
+const requests = require('./requests')
+const chatcontext = require('./chatcontext')
+const { Activity, describe: describeActivity, helpPlan } = require('./activity')
+const { Experience } = require('./experience')
 const normalizeArg = (v) => String(v || '').toLowerCase().trim().replace(/\s+/g, '_').replace(/^minecraft:/, '')
 
 /**
@@ -3411,6 +3463,7 @@ ${said ? `${name} just said: ${said}
         this.autopilot.onResult(decision, result)
         this.onObtainResult(decision, result)
         this.onSeekResult(decision, result)
+        safe(() => agent.experience.note(name, args, this.situation(), result)) // what works where (experience.js)
         // obtainItem only starts the job: its option is judged when the job ends (obtainStep's stop).
         if (name === 'obtainItem' && result.ok && this.obtain && decision.chosen) this.obtain.option = decision.chosen
         else this.noteOption(decision.chosen, result.ok)
@@ -3971,6 +4024,7 @@ ${said ? `${name} just said: ${said}
       }
     }
     t.prep = null
+    if (t.plan.first && !t.firstDone) return { name: t.plan.first.name, args: t.plan.first.args, why: `${t.from} asked: ${t.description} (first: ${t.plan.first.name})` }
     return { name: t.plan.name, args: t.plan.args, why: `${t.from} asked: ${t.description}` }
   }
 
@@ -4060,12 +4114,21 @@ ${said ? `${name} just said: ${said}
     if (!memory.goal) return 'no goal yet'
     if (memory.goal !== last.goal) return 'the goal changed'
     if (memory.failureStreak() >= 2) return 'things keep failing'
+    if (this.newThingAt && this.newThingAt > last.at) return 'something new'
     if (agent.tasks.active() && !last.task) return 'a task for someone'
     const prev = memory.actions.at(-1)
     if (prev && !prev.ok && this.lastSource === 'quick') return 'the quick pick failed'
     if (!options.some((o) => !this.optionFailedRecently(o.id))) return 'nothing on the menu works'
     if (Date.now() - last.at > (t.fullEverySeconds || 90) * 1000) return 'time to think things over'
     return null
+  }
+
+  /** The situation tags experience.js files outcomes under: where, when, what pickaxe. */
+  situation () {
+    const { bot, perception } = this.agent
+    const picks = ['wooden', 'stone', 'iron', 'golden', 'diamond', 'netherite']
+    const best = Math.max(-1, ...bot.inventory.items().filter((i) => /_pickaxe$/.test(i.name)).map((i) => picks.indexOf(i.name.split('_')[0])))
+    return Experience.situation({ layout: perception?.latest?.layout || '', time: bot.time?.timeOfDay ?? 6000, pickTier: best })
   }
 
   /** Remember how an option went: options that keep failing drop down the menu for a while (Agent.strategyOptions). */
@@ -4411,6 +4474,10 @@ ${said ? `${name} just said: ${said}
     // The best concrete options right now, worked out in code (strategy.js): a small model picks better than it invents.
     const options = agent.strategyOptions()
     if (options.length) nudges.push(`Good options right now (worked out for you):\n${strategy.describe(options).join('\n')}\nIf one fits, answer "choose" with its number (its action is filled in for you). Otherwise "choose": 0 and your own action.`)
+    // What it learned before in situations like this (experience.js): about the options and what it was just doing.
+    const tried = [...options.map((o) => o.action), ...memory.actions.slice(-2).map((a) => ({ name: a.action, args: a.args }))]
+    const learnedHere = safe(() => agent.experience.advice(tried, this.situation(), 3)) || []
+    if (learnedHere.length) nudges.push(`From experience:\n${learnedHere.map((l) => `- ${l}`).join('\n')}`)
     const lastThought = memory.actions.at(-1)?.thought
     if (lastThought) nudges.push(`Your previous thought: "${lastThought}" Stay on your plan and keep your goal text the same unless something changed.`)
 
@@ -4530,6 +4597,8 @@ class Agent {
     this.etiquette = new Etiquette(this, saved.etiquette)
     this.research = new Research(this, saved.research) // reading up online (Master and Impossible only)
     this.network = new Network(this)
+    this.experience = new Experience(saved.experience) // what worked where, and requests it learned to do (experience.js)
+    this.activity = new Activity() // what the players around it are doing (activity.js)
     this.places = new Places(saved.places, () => Math.min(0.98, 0.35 + 0.1 * (this.intelligence?.level('survival') ?? 3)))
     this.knownFacts = new Set(saved.knownFacts || []) // facts above its level it has learned
     this.reflexes = new Reflexes(this, saved.reflexes)
@@ -4620,8 +4689,71 @@ class Agent {
   /** What it sees right now goes on its mental map: only what's really in sight, not remembered or heard. */
   noteSightings (state) {
     const dim = String(this.bot.game?.dimension)
+    // Something it has never seen before: it notices, gets curious, and thinks the moment through (whyThinkFull).
+    const fresh = []
+    if (this.experience.seenKinds.size === 0) { // a brand new save: what's around at the start isn't news
+      for (const e of state.nearbyEntities || []) this.experience.firstSight(e.name)
+      for (const n of Object.keys(state.nearbyBlocks || {})) this.experience.firstSight(n)
+    }
+    for (const e of state.nearbyEntities || []) if (!e.perceived && e.kind !== 'item' && e.kind !== 'player' && this.experience.firstSight(e.name)) fresh.push({ name: e.name, mob: true })
+    for (const [n, b] of Object.entries(state.nearbyBlocks || {})) if (b.visible !== false && !itemsense.BASIC.test(n) && this.experience.firstSight(n)) fresh.push({ name: n })
+    for (const f of fresh.slice(0, 2)) {
+      const tier = this.knowledgeOpts().tier
+      const what = f.mob ? itemsense.mobFact(this.bot.registry, f.name, tier) : itemsense.about(this.bot.registry, f.name, { tier })
+      this.memory.addEvent('new', `First time you see ${f.mob ? 'a ' : ''}${f.name.replace(/_/g, ' ')}. ${what || "You don't know what it is."}`)
+      this.emotions.fromLabel?.('curious', 5)
+      this.brain && (this.brain.newThingAt = Date.now())
+      this.log.info(`New to it: ${f.name}.`)
+    }
     for (const [name, b] of Object.entries(state.nearbyBlocks || {})) if (b?.nearest && b.visible !== false) this.places.onSeen(name, b.nearest, dim)
     for (const e of state.nearbyEntities || []) if (e.position && !e.perceived && e.kind !== 'player' && e.kind !== 'item' && !e.leaveAlone) this.places.onSeen(e.name, e.position, dim, { entity: true })
+  }
+
+  /** The facts a chat reply can draw on (chatcontext.factsBlock): where, what it carries and does, the speaker, places. */
+  chatView (speaker) {
+    const { bot, memory, tasks, goals } = this
+    const s = this.perception?.latest
+    if (!bot?.entity || !s) return {}
+    const me = bot.entity.position
+    const sp = bot.players[speaker]?.entity
+    const dirTo = (p) => { const b = require('./places').bearing(me, p); return `${b.dir}` }
+    const seen = safe(() => this.senses.perceive(bot, 48)) || []
+    const visible = sp ? seen.some((x) => x.entity === sp && x.how !== 'memory') : false
+    const step = goals?.current?.steps?.[goals.current.now]?.text
+    const t = tasks.active?.()
+    const others = Object.values(bot.players).filter((p) => p.entity && p.username !== speaker && p.username !== bot.username && p.entity.position.distanceTo(me) < 24)
+      .map((p) => ({ name: p.username, activity: describeActivity(this.activity?.of(p.username)) }))
+    return {
+      where: { dim: String(bot.game?.dimension || 'overworld').replace('minecraft:', ''), biome: s.world?.biome, coords: this.coordsKnown() ? { x: Math.floor(me.x), y: Math.floor(me.y), z: Math.floor(me.z) } : null, layout: s.layout },
+      time: { phase: s.world?.phase, day: bot.time?.day, raining: s.world?.raining },
+      health: bot.health,
+      food: bot.food,
+      speaker: { name: speaker, ...(sp ? { distance: sp.position.distanceTo(me), direction: dirTo(sp.position), visible } : {}), holding: sp && visible ? sp.heldItem?.name : undefined, activity: sp && visible ? describeActivity(this.activity?.of(speaker)) : undefined },
+      others,
+      inventory: s.inventory.items,
+      equipment: s.equipment,
+      doing: {
+        action: this.executor?.current?.name,
+        task: t ? `${t.from}: ${t.description}${t.progress ? ` (${t.progress})` : ''}` : null,
+        job: this.brain?.obtain ? `getting ${this.brain.obtain.count} ${this.brain.obtain.item.replace(/_/g, ' ')}` : this.brain?.seek ? `looking for ${this.brain.seek.label}` : null,
+        goal: memory.goal,
+        step,
+        queued: (tasks.queued?.() || []).slice(0, 3).map((q) => `${q.description} for ${q.from}`)
+      },
+      places: s.places || [],
+      tools: this.executor?.availableTools() || []
+    }
+  }
+
+  /**
+   * A task with a plan ended. When the plan came from the model's pick or a remembered request, how it went is learned:
+   * a phrase whose action worked is done straight away next time (experience.js).
+   */
+  onTaskFinished (t, status) {
+    if (!t.plan || !t.asked || !['picked', 'learned', 'rule', 'help'].includes(t.planSource)) return
+    const ok = status === 'done' || status === 'partial'
+    this.experience.learnRequest(t.asked, t.plan, ok)
+    if (ok && t.planSource === 'picked') this.log.info(`Learned: "${t.asked}" → ${t.plan.name}. Next time it does that straight away.`)
   }
 
   /** Finding what a Mindcraft command names (mindcraft.js): the nearest creature, player or block of that kind. */
@@ -4998,6 +5130,8 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
     this.network.attach(bot)
     this.svc.attach(bot)
     this.senses.attach(bot)
+    this.activity.detach?.()
+    this.activity.attach(bot)
     this.attachServerHelpers(bot)
 
     bot.once('spawn', () => this.onFirstSpawn())

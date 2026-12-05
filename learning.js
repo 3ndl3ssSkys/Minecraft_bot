@@ -336,6 +336,7 @@ class Learning {
       recipes: a.recipes?.toJSON(),
       chests: a.containers?.toJSON(),
       places: a.places?.toJSON(),
+      experience: a.experience?.toJSON(),
       etiquette: a.etiquette?.toJSON(),
       research: a.research?.toJSON(),
       reflexes: a.reflexes?.toJSON(),

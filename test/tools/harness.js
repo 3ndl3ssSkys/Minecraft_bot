@@ -33,7 +33,7 @@ function showPlayers (label) {
 }
 
 async function waitForTester (bot) {
-  for (let i = 0; i < 60 && !bot.players.Tester?.entity; i++) await wait(500)
+  for (let i = 0; i < 60 && !bot.players.Tester?.entity; i++) { await wait(500); if (i % 10 === 0) console.log('waiting for Tester; players:', Object.keys(bot.players).join(','), '| entity:', Boolean(bot.players.Tester?.entity)) }
   const t = bot.players.Tester?.entity
   if (!t) { console.log('Tester never appeared (start test-player.js after the harness)'); process.exit(1) }
   return t
@@ -60,6 +60,24 @@ async function buildWall (bot, target) {
 }
 
 const scenarios = {
+  // Understanding: what the Tester is doing (start test-player.js in dig mode), the facts a reply gets, and requests
+  // that turn into real actions ("build me a house", "help me").
+  async understand (bot) {
+    const t = await waitForTester(bot)
+    bot.chat(`/tp Tester ${Math.floor(bot.entity.position.x) + 3} ${Math.floor(bot.entity.position.y)} ${Math.floor(bot.entity.position.z)}`)
+    await wait(9000) // the Tester digs 5 blocks
+    const a = agent.activity.of('Tester')
+    console.log('Tester is:', require('../../activity').describe(a) || 'nothing seen', '| raw:', JSON.stringify(a))
+    console.log('perceived as:', JSON.stringify(agent.perception.nearbyEntities().find((e) => e.name === 'Tester')?.doing))
+    console.log('facts for a reply:\n' + require('../../chatcontext').factsBlock(agent.chatView('Tester')))
+    agent.config.behavior.owners = ['Tester']
+    for (const msg of ['help me with this', 'can you build me a small house', 'make a wheat farm by the water']) {
+      const d = await agent.responder.handleRequest('Tester', { kind: /build/.test(msg) ? 'build' : 'other', description: msg, item: '', count: 0, target: '', effort: 'medium', risk: 'low' }, { message: msg })
+      const task = agent.tasks.tasks.at(-1)
+      console.log(`"${msg}" →`, d?.outcome, '| plan:', JSON.stringify(task?.plan), '| first step:', JSON.stringify(agent.tasks.nextForcedAction()?.action))
+      agent.tasks.tasks = []
+    }
+  },
   // Storing: a chest out in the world isn't its to fill; with one of its own in its pockets it sets it down and uses it.
   async store (bot) {
     const p = bot.entity.position.floored()

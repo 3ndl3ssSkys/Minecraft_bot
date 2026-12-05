@@ -1023,6 +1023,35 @@ It also had a stray line that reset the autopilot after nearly every action. Tha
 
 Its split (a fast hands layer plus a slow brain with task memory) is the same design the bot already has (reflexes / quick picks / full decisions). Nothing adopted.
 
+## 41. Understanding, learning, and doing almost anything that's asked
+
+**Asked:** "continue making it smarter and more realistic. I want the bot to be able to do almost anything, and act accordingly and respond well WITH CONTEXT to most things, and not just stupid answers". Then: "it should respond well to new situations, actually learn, and be able to understand actions and context".
+
+**Found:**
+- Chat replies saw only a one-line status (8 inventory items), so questions like "where's your base", "got iron?" or "how do you make X?" got made-up answers.
+- Only gather, craft, give, come, follow, attack and protect requests had code; "build me a house", "make a farm", "go to x y z" and the like became plan-less tasks left to the small model.
+- Learning was limited to LLM lessons and the combat bandit.
+
+**Built:**
+- **`chatcontext.js`:** a facts sheet in every reply (where, time, places, the speaker's position, held item and activity, others' activities, the full inventory, what it's doing and planning, abilities), plus game-data knowledge for every item, block or creature the message names. The rules say to answer from facts and admit not knowing.
+- **`activity.js`:** reads what players are doing from block changes, swings, held items, movement and hits. It shows up in perception (`doing`) and in replies; "help me" becomes helping with that activity.
+- **`requests.js`:** rules turn ~25 kinds of requests into actions; the model picks for anything else. Plans can have a `first` step and run several times.
+- **`experience.js`:**
+  - outcome learning by situation, with advice in decisions;
+  - learned request→action mappings (kept when they work, dropped when they fail);
+  - first sightings noticed as new situations, which brings on a full decision.
+- **Bug:** tasks.js rebuilt plans and dropped `runs`/`first`. Fixed.
+
+**Tested:**
+- `test/understanding.test.js`: request rules and picks, activity readings and help plans, outcome advice, learned requests, first sightings, mentions and facts.
+- Live on flying-squid 1.16.5 (1.21.4 shows no other players):
+  - a digging Tester read as "mining grass block (2 blocks)", both in perception and in the reply facts;
+  - "help me with this" → mineBlock grass_block;
+  - "build me a small house" → planBuilding then build;
+  - "make a wheat farm by the water" → plantCrops.
+
+**Not verified:** real Qwen replies with the facts sheet; the model's action pick and request learning against a real model; activity reading of building and farming on Paper.
+
 ## Where it stands now
 
 **Next for the user:**

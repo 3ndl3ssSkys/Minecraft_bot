@@ -283,6 +283,7 @@ You can also pin a version with `"server": { "version": "26.1" }`. If you're kic
 | `doctor.js` | `npm run doctor`: checks Node, config, Ollama (with a speed/VRAM benchmark) and the server |
 | `observe.js` | The compact description of a moment that a fine-tuned model reads, and that every training example (the bot's, the code's, yours) is written in |
 | `scripts/record.js` | `npm run record`: plays you through to your server and records your decisions and movement as training data |
+| `requests.js` / `activity.js` / `experience.js` / `chatcontext.js` | Requests → actions; what players are doing; learning from outcomes and requests; the facts behind every reply |
 | `prep.js` | What a player of its level brings on a trip (food, torches, a fresh pickaxe, blocks) |
 | `farming.js` | Crop fields (seeds from grass, tilling by water, planting), harvesting and replanting its own fields, breeding animals |
 | `itemsense.js` | What every block and item in the version is and does, fuel values, what it crafts into, notes on newer content |
@@ -911,6 +912,39 @@ The bot knows Minecraft the way an experienced player does:
   
   Each decision lists the unusual things it carries or sees. A player who wouldn't know yet (by knowledge level) reads "you don't know what this is for yet".
 - **The `knowledge` action:** the LLM can look anything up instantly ("how do i make a bucket", "brewing", "mace"). Running out of building materials also tells it how to get them.
+
+## Understanding, learning and doing what's asked
+
+**Replies with context** (`chatcontext.js`): every chat reply gets a facts sheet.
+- Where it is (coordinates only if it knows them).
+- Its home, bed and fields, and what it remembers seeing.
+- Where the speaker is, what they hold and what they're doing.
+- Everything it carries.
+- What it's doing and planning, and for whom.
+- What it can and can't do.
+
+On top of that, every item, block or creature the message names is looked up ("how do you make a beacon", "seen any creepers?") in the game data and its own notes, limited to what its knowledge level allows. It's told to answer from those facts with real numbers and places, and to say "no idea" rather than make something up.
+
+**What players are doing** (`activity.js`):
+- **What it reads:** mining, chopping, building with a block, tilling, planting, harvesting, fighting, running away, coming over, walking off, sneaking, standing around.
+- **The evidence:** blocks that break or appear next to someone who's swinging, what they hold, how they move, who they hit.
+- **Where it shows up:** each player in its view of the moment carries a `doing` line, and so do its replies ("nice wall", "need a hand?").
+- **"Help me":** that means helping with what they're doing: mining the same block, chopping, farming, or fetching more of what they build with.
+
+**Requests that become real actions** (`requests.js`): besides gathering, crafting, giving, coming, following, fighting and protecting, it turns requests into its own actions:
+- build a house, base or tower (plan first, then build);
+- make a farm, plant, harvest, breed animals;
+- go to coordinates, go home, find something;
+- strip mine for an ore, light an area up, sleep, put things away, drop things;
+- fish, bridge, pillar up, dig in for the night;
+- show someone how to do something, emote.
+
+Anything else is handed to the small model to pick one of its actions.
+
+**Learning** (`experience.js`, saved with the bot):
+- **Outcomes:** every action's result is filed with the situation: above ground or underground, day or night, which pickaxe. Decisions see "mineBlock iron_ore (underground, night, wooden pickaxe): failed 3 of 3 times (NO_SUITABLE_TOOL)", or what reliably works.
+- **Requests:** a request the model worked out, once done successfully, is remembered, and the next one like it is done straight away. One that keeps failing is forgotten.
+- **New things:** the first time it sees a creature or block, it notes what it knows about it (or that it has no idea), gets curious, and thinks that moment through properly.
 
 ## Farming (`farming.js`)
 

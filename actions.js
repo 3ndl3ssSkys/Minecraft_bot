@@ -2319,6 +2319,7 @@ require('./tech').install(ACTIONS, { argNumber, argString, ActionError, sleep, g
 
 module.exports = {
   ACTIONS,
+  SHORT,
   returnGrid,
   craftVerified,
   ActionExecutor,
