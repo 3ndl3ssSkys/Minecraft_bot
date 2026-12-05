@@ -1043,6 +1043,7 @@ class Perception {
         saturation: Number.isFinite(bot.foodSaturation) ? Math.round(bot.foodSaturation) : null,
         oxygen: bot.oxygenLevel,
         xpLevel: bot.experience?.level ?? 0,
+      enchantTableKnown: Boolean(safe(() => { const id = bot.registry.blocksByName.enchanting_table?.id; return id !== undefined && bot.findBlock({ matching: id, maxDistance: 32 }) })),
         dimension: bot.game?.dimension,
         gameMode: bot.game?.gameMode,
         onGround: e.onGround,
@@ -2062,6 +2063,20 @@ class ChatResponder {
     const whisper = batch.every((b) => b.whisper)
     const said = batch.filter((b) => b.username === speaker).map((b) => b.message)
     if (agent.recipes?.listening && !agent.social.isHostile(speaker)) this.recipeAnswer(speaker, said.join(' ')).catch(() => {}) // it asked how to craft something: maybe this is the answer
+    // It asked them a question about their request ("what do you need?"): this is the answer.
+    const waiting = this.clarify?.get(speaker)
+    if (waiting) {
+      this.clarify.delete(speaker)
+      if (Date.now() - waiting.at < 90000) {
+        const findItem = (t) => chatcontext.mentioned(bot.registry, t).find((m) => m.kind === 'thing')?.name || null
+        const filled = requests.fillIn(waiting, said.join(' '), { findItem, players: Object.keys(bot.players).filter((n) => n !== bot.username) })
+        if (filled?.cancel) return this.sayNaturally(speaker, `${speaker} said never mind about "${waiting.message}". Say ok briefly, in character.`, whisper, ['ok', 'alright', 'np'])
+        if (filled) {
+          memory.lastTalkedWith.set(speaker, Date.now())
+          return this.handleRequest(speaker, { ...filled.req, clarified: true }, { whisper, message: filled.message, dangerNote })
+        }
+      }
+    }
     const mods = emotions.modifiers()
 
     const others = Object.keys(bot.players).filter((n) => n !== bot.username && n !== speaker).slice(0, 4)
@@ -2141,9 +2156,39 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
       return this.sayNaturally(speaker, `${speaker} reminded you about "${recalled.description}" — you had completely forgotten. You'll get on it.`, whisper)
     }
     if (out.reply) {
+      out.reply = await this.grounded(out.reply, { system, user, speaker })
+      if (!out.reply) return
       await agent.chat.send(out.reply, 'reply', { whisperTo: whisper && this.cfg.whisperReplies ? speaker : undefined })
       agent.longMemory?.noteChat(speaker, out.reply, true, speaker)
     }
+  }
+
+  /**
+   * A reply that claims things the facts don't back (items it doesn't carry, coordinates it can't know, flying) is
+   * written again with the corrections; if the second try still gets it wrong, those sentences are left out.
+   */
+  async grounded (reply, { user, speaker }) {
+    const agent = this.agent
+    const { bot, log } = agent
+    const view = safe(() => {
+      const foods = new Set(Object.keys(bot.registry.foodsByName || {}))
+      const inv = agent.perception?.latest?.inventory?.items || {}
+      const me = bot.entity.position
+      return { inventory: inv, foods, coords: agent.coordsKnown() ? { x: me.x, y: me.y, z: me.z } : null, creative: /creative|spectator/.test(bot.game?.gameMode || '') }
+    })
+    if (!view) return reply
+    const issues = chatcontext.groundingIssues(bot.registry, reply, view)
+    if (!issues.length) return reply
+    log.debug(`reply "${reply}" isn't true (${issues.join('; ')}): rewriting`)
+    const again = await agent.llm.chat([
+      { role: 'system', content: `${personaBlock(agent.personality, bot.username)}\n\nYou wrote a chat reply that isn't true. Write it again, short and in character, saying only what the facts support. Respond with ONLY JSON: {"message": "..."}` },
+      { role: 'user', content: `${user}\n\nYour reply was: "${reply}"\nWhat's wrong with it: ${issues.join('; ')}.\nRewrite it truthfully.` }
+    ], { schema: MESSAGE_SCHEMA, priority: PRIORITY.reply, label: 'reply-fix' }).catch(() => null)
+    const fixed = String(again?.message || '').trim()
+    if (fixed && !chatcontext.groundingIssues(bot.registry, fixed, view).length) return fixed
+    const stripped = chatcontext.withoutClaims(bot.registry, fixed || reply, view)
+    if (!stripped) log.debug(`dropped an untrue reply to ${speaker}`)
+    return stripped
   }
 
   /**
@@ -2176,6 +2221,18 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
     // Asked for something it's already doing (or that is its own plan anyway)? Just say so: no new task, no dice roll.
     const fit = rawReq.plan ? null : tasks.alignment(speaker, rawReq) // a direction the code carries out is always its own task
     if (fit) return this.answerAligned(speaker, fit, { whisper, message, dangerNote })
+    // Too vague to do ("get me some stuff", "build something"): ask, like a person would, and wait for the answer.
+    if (!rawReq.plan && !rawReq.clarified && !social.isHostile(speaker)) {
+      const namesItem = (t) => chatcontext.mentioned(bot.registry, t).some((m) => m.kind === 'thing') || Boolean(safe(() => tasks.itemInText(t)))
+      const miss = requests.missing(rawReq, message, namesItem)
+      if (miss) {
+        this.clarify ||= new Map()
+        this.clarify.set(speaker, { req: rawReq, missing: miss, message: message || rawReq.description, at: Date.now() })
+        log.info(`Request from ${speaker} ("${message || rawReq.description}") is missing ${miss}: asking.`)
+        await this.sayNaturally(speaker, `${speaker} asked: "${message || rawReq.description}". You'd consider it, but you need to know ${requests.QUESTION[miss].ask}. Ask them that, briefly, in character.`, whisper, requests.QUESTION[miss].fallback)
+        return { outcome: 'ask', missing: miss }
+      }
+    }
     // Something the code can actually do for it (requests.js): never left to a vague task the model may not work out.
     if (!rawReq.plan) {
       const plan = await this.planRequest(speaker, rawReq, message).catch(() => null)
@@ -2286,13 +2343,13 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
   }
 
   /** Say something about a situation in character (used for refused commands, etc.). */
-  async sayNaturally (to, situation, whisper) {
+  async sayNaturally (to, situation, whisper, fallback = null) {
     const agent = this.agent
     const out = await agent.llm.chat([
       { role: 'system', content: `${personaBlock(agent.personality, agent.bot.username)}\n\nWrite ONE short in-character chat message (under 12 words). Respond with ONLY JSON: {"message": "...", "emotion": "<${EMOTIONS.join('|')}>", "emotionIntensity": 1-10}` },
       { role: 'user', content: `${situation}\nHow you feel: ${agent.emotions.describe()}\nHow you feel about ${to}: ${agent.social.relationshipLine(to)}` }
-    ], { schema: MESSAGE_SCHEMA, priority: PRIORITY.reply, label: 'say' }).catch(() => ({ message: pick(agent.personality.fallbackRefusals || ['nah']) }))
-    if (out.message) await agent.chat.send(out.message, 'reply', { whisperTo: whisper ? to : undefined })
+    ], { schema: MESSAGE_SCHEMA, priority: PRIORITY.reply, label: 'say' }).catch(() => ({ message: pick(fallback || agent.personality.fallbackRefusals || ['nah']) }))
+    if (out.message) await agent.chat.send(out.message, 'reply', { whisperTo: whisper ? to : undefined, ...(fallback ? { fallback } : {}) })
   }
 
   /** Owner/admin commands, e.g. "!mode silent". Also used by the console. */
@@ -3133,7 +3190,7 @@ const ACTION_DOMAINS = {
   attackTarget: 'combat', retreat: 'combat', mineBlock: 'survival', craftItem: 'survival', smeltItem: 'survival', eatFood: 'survival',
   fish: 'survival', sleepInBed: 'survival', parkour: 'parkour', explore: 'survival', moveToBlock: 'survival', planBuilding: 'building',
   build: 'building', placeBlock: 'building', knowledge: 'knowledge', readSigns: 'senses', inspectContainer: 'senses', useItem: 'survival',
-  plantCrops: 'survival', harvestCrops: 'survival', breedAnimals: 'survival'
+  plantCrops: 'survival', harvestCrops: 'survival', breedAnimals: 'survival', tradeWithVillager: 'knowledge', enchantItem: 'knowledge'
 }
 
 const MOVEMENT_ACTIONS = new Set(['moveToBlock', 'moveToPlayer', 'explore', 'mineBlock', 'collectDrops', 'followPlayer', 'retreat'])
@@ -4741,6 +4798,11 @@ class Agent {
         queued: (tasks.queued?.() || []).slice(0, 3).map((q) => `${q.description} for ${q.from}`)
       },
       places: s.places || [],
+      // What it did lately and why, for "why did you do that?" / "what happened?".
+      recent: memory.actions.slice(-5).filter((a) => a.action !== 'wait').map((a) => {
+        const main = ['blockType', 'itemName', 'playerName', 'ore', 'crop', 'animal'].map((k) => a.args?.[k]).find(Boolean)
+        return `${a.action}${main ? ` ${main}` : ''} ${a.ok ? 'worked' : `failed (${String(a.message || a.code || '').slice(0, 60)})`}${a.thought ? ` — because: ${String(a.thought).slice(0, 80)}` : ''}`
+      }),
       tools: this.executor?.availableTools() || []
     }
   }
@@ -4800,6 +4862,18 @@ class Agent {
       farm: safe(() => this.places.nearestFarm(bot.entity.position, String(bot.game?.dimension))) || null,
       home: (() => { const h = this.places?.home; return h && h.dim === String(bot.game?.dimension) ? { x: h.x, y: h.y, z: h.z, distance: Math.round(bot.entity.position.distanceTo(new Vec3(h.x, h.y, h.z))) } : null })(),
       bedDistance: (() => { const b = this.places?.bed; return b && b.dim === String(bot.game?.dimension) ? Math.round(bot.entity.position.distanceTo(new Vec3(b.x, b.y, b.z))) : null })(),
+      xpLevel: bot.experience?.level ?? 0,
+      // The best unenchanted tool to enchant, when there's a table close by and it has lapis and levels to spend.
+      enchantable: safe(() => {
+        if ((s.inventory.items.lapis_lazuli || 0) < 1 || (bot.experience?.level ?? 0) < 5) return null
+        const id = bot.registry.blocksByName.enchanting_table?.id
+        if (id === undefined || !bot.findBlock({ matching: id, maxDistance: 24 })) return null
+        const order = ['pickaxe', 'sword', 'chestplate', 'axe', 'leggings', 'helmet', 'boots', 'shovel']
+        const tiers = ['netherite', 'diamond', 'iron']
+        const cand = bot.inventory.items().filter((i) => !i.enchants?.length && tiers.includes(i.name.split('_')[0]) && order.some((o) => i.name.endsWith(`_${o}`)))
+        cand.sort((a, b) => tiers.indexOf(a.name.split('_')[0]) - tiers.indexOf(b.name.split('_')[0]) || order.findIndex((o) => a.name.endsWith(o)) - order.findIndex((o) => b.name.endsWith(o)))
+        return cand[0]?.name || null
+      }) || null,
       ownChestNear: Boolean(safe(() => bot.findBlocks({ matching: ['chest', 'barrel', 'trapped_chest'].map((n) => bot.registry.blocksByName[n]?.id).filter((x) => x !== undefined), maxDistance: 24, count: 8 }).some((p) => this.containers.storeScore(p, { atHome: this.places.isHome(p, String(bot.game?.dimension)) }) >= 0))),
       breedable: safe(() => {
         const me = bot.entity.position

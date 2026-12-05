@@ -29,6 +29,7 @@ const RAW = /^(beef|porkchop|mutton|chicken|rabbit|cod|salmon|potato)$/
  *   tier (knowledge 0..7), freeSlots, bedKnown, homeKnown, chestKnown, threat {verdict, list}, task (bool),
  *   farm? ({ crop, distance, sinceMin } its nearest field), breedable? (a kind of animal it could breed right now),
  *   home? ({ x, y, z, distance }), bedDistance?, ownChestNear? (a chest it may fill within 24 blocks),
+ *   enchantable? (an unenchanted tool, when a table is near and it has lapis and levels), enchantTableKnown?,
  *   tools (Set of available action names), goalItem? ({ item, count, anyWood } from the current step)
  * @returns {Array<{ id, why, action: { name, args }, urgent?: boolean }>} best first, at most 5
  */
@@ -91,6 +92,9 @@ function options (v) {
     if (raw >= 3 && (v.tier ?? 0) >= 1) { add(`smelt_${metal}`, `smelt the ${raw} raw ${metal} you carry`, 'obtainItem', { itemName: `${metal}_ingot`, count: Math.min(16, raw + (inv[`${metal}_ingot`] || 0)) }); break }
   }
 
+  // Levels and lapis to spend at an enchanting table close by: enchant its best plain tool.
+  if (v.enchantable && (v.tier ?? 0) >= 2) add('enchant', `levels and lapis to spend: enchant your ${v.enchantable.replace(/_/g, ' ')}`, 'enchantItem', { itemName: v.enchantable })
+
   // ---- 1b. Its field and its animals: food that keeps coming (farming.js) -------------------------------------
   const farm = v.farm
   if (farm && farm.distance <= 64 && farm.sinceMin >= 20) add('harvest', `your ${farm.crop || 'crop'} field should be ready (${farm.sinceMin} min)`, 'harvestCrops', {})
@@ -115,12 +119,20 @@ function options (v) {
     [1, !worn('feet', /boots/) && !has('iron_boots') && !has('diamond_boots'), 'iron_boots', 'iron boots'],
     [2, !has('bucket') && !has('water_bucket'), 'bucket', 'a bucket (water saves you from falls and lava)'],
     [2, pick >= 2 && sum(inv, /^diamond$/) < 3 && pick < 4, 'diamonds', 'diamonds: deep down with the iron pickaxe'],
-    [2, pick >= 2 && pick < 4 && sum(inv, /^diamond$/) >= 3, 'diamond_pickaxe', 'a diamond pickaxe']
+    [2, pick >= 2 && pick < 4 && sum(inv, /^diamond$/) >= 3, 'diamond_pickaxe', 'a diamond pickaxe'],
+    // With a diamond pickaxe: the rest of the diamond kit, as the diamonds come in.
+    [3, pick >= 4 && sword < 4 && sum(inv, /^diamond$/) >= 2, 'diamond_sword', 'a diamond sword'],
+    [3, pick >= 4 && !worn('torso', /^(diamond|netherite)_/) && !has('diamond_chestplate') && sum(inv, /^diamond$/) >= 8, 'diamond_chestplate', 'a diamond chestplate'],
+    [3, pick >= 4 && !worn('legs', /^(diamond|netherite)_/) && !has('diamond_leggings') && sum(inv, /^diamond$/) >= 7, 'diamond_leggings', 'diamond leggings'],
+    [3, pick >= 4 && !worn('head', /^(diamond|netherite)_/) && !has('diamond_helmet') && sum(inv, /^diamond$/) >= 5, 'diamond_helmet', 'a diamond helmet'],
+    [3, pick >= 4 && !worn('feet', /^(diamond|netherite)_/) && !has('diamond_boots') && sum(inv, /^diamond$/) >= 4, 'diamond_boots', 'diamond boots'],
+    [3, pick >= 4 && sum(inv, /^diamond$/) < 8, 'more_diamonds', 'more diamonds for armor and an enchanting table'],
+    [4, pick >= 4 && !v.enchantTableKnown && !has('enchanting_table') && sum(inv, /^diamond$/) >= 2, 'enchanting_table', 'an enchanting table (4 obsidian, 2 diamonds, a book): better gear for levels']
   ]
   let added = 0
   for (const [need, missing, item, why, count] of steps) {
     if (added >= 2 || tier < need || !missing) continue
-    if (item === 'diamonds') add('diamonds', why, 'stripMine', { ore: 'diamond', minutes: 4 })
+    if (item === 'diamonds' || item === 'more_diamonds') add(item, why, 'stripMine', { ore: 'diamond', minutes: 4 })
     else if (item === 'farm') {
       if (sum(inv, /_hoe$/) > 0) add('farm', why, 'plantCrops', { crop: 'wheat' })
       else add('farm', 'a hoe, to start a wheat field (bread that keeps growing back)', 'obtainItem', { itemName: 'wooden_hoe', count: 1 })

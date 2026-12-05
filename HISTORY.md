@@ -1052,6 +1052,43 @@ Its split (a fast hands layer plus a slow brain with task memory) is the same de
 
 **Not verified:** real Qwen replies with the facts sheet; the model's action pick and request learning against a real model; activity reading of building and farming on Paper.
 
+## 42. Truthful replies, clarifying questions, trading and enchanting
+
+**Asked:** "find more ways to continue making it smarter and more realistic".
+
+**Found by looking for what a player does that it couldn't, and what still let a small model answer badly:**
+- Even with the facts sheet, nothing stopped a reply from claiming things that aren't true.
+- A vague request ("get me some stuff") became a task for a made-up item.
+- "Why did you do that?" had nothing to answer from.
+- There were no actions for villager trading or enchanting.
+- The menu of options ended at the diamond pickaxe.
+
+**Built:**
+- **Truth check** (`chatcontext.groundingIssues`, `ChatResponder.grounded`): possession claims are checked against the inventory, with loose words like "iron", "wood" and "food" understood and counts compared; coordinates when it can't know them; flying and teleporting. One rewrite with the corrections, then `withoutClaims` cuts the sentence.
+- **Clarifying questions** (`requests.missing`, `fillIn`, `ChatResponder.clarify`): item / target / what; the answer is merged and the request carries on with `clarified: true` so it never asks twice; "nvm" cancels; 90 s.
+- **Recent actions with reasons** in the reply facts (`chatView().recent`).
+- **`trading.js`:** `tradeWithVillager` and `enchantItem`. Strategy gets `enchant`, the diamond kit, `more_diamonds` and `enchanting_table`. requests.js has rules for buy / sell / list / enchant.
+
+**Tested:**
+- `test/trading.test.js`:
+  - offers, trade choice and enchant choice;
+  - both actions against a fake villager and table (buying, can't afford, sold out, nobody sells it, no table, no lapis, no levels, partial item names);
+  - the truth check (4 untrue claims caught, 11 honest phrases left alone);
+  - missing details and answers;
+  - the chat wiring (a question is asked, the answer completes the request, an untrue reply is rewritten, a still-untrue rewrite is cut);
+  - the new strategy options.
+- A live run on flying-squid: boots and plays as before; experience is saved.
+
+**Not verified:** trading and enchanting on a real server (flying-squid has no villagers or windows); the truth check and questions with real Qwen replies.
+
+**Ideas not built yet, in rough order of value:**
+- The Nether: building a portal, going through, what to do there (blaze rods, fortress); then the End.
+- Brewing and the anvil (repairing, combining, naming).
+- Riding and taming (horses, boats for travel, wolves and cats).
+- Watching a player do something new and learning it (a recipe it saw crafted, a route it saw walked).
+- Longer conversations: topics that carry over ("as I said earlier"), and asking its own questions out of curiosity.
+- Maps and directions for other players ("the village is 300 blocks north-east of spawn").
+
 ## Where it stands now
 
 **Next for the user:**

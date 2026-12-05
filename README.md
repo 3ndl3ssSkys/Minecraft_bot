@@ -284,6 +284,7 @@ You can also pin a version with `"server": { "version": "26.1" }`. If you're kic
 | `observe.js` | The compact description of a moment that a fine-tuned model reads, and that every training example (the bot's, the code's, yours) is written in |
 | `scripts/record.js` | `npm run record`: plays you through to your server and records your decisions and movement as training data |
 | `requests.js` / `activity.js` / `experience.js` / `chatcontext.js` | Requests → actions; what players are doing; learning from outcomes and requests; the facts behind every reply |
+| `trading.js` | Villager trading (read offers, buy, sell) and enchanting at a table |
 | `prep.js` | What a player of its level brings on a trip (food, torches, a fresh pickaxe, blocks) |
 | `farming.js` | Crop fields (seeds from grass, tilling by water, planting), harvesting and replanting its own fields, breeding animals |
 | `itemsense.js` | What every block and item in the version is and does, fuel values, what it crafts into, notes on newer content |
@@ -925,6 +926,15 @@ The bot knows Minecraft the way an experienced player does:
 
 On top of that, every item, block or creature the message names is looked up ("how do you make a beacon", "seen any creepers?") in the game data and its own notes, limited to what its knowledge level allows. It's told to answer from those facts with real numbers and places, and to say "no idea" rather than make something up.
 
+**A truth check on what it says** (`chatcontext.groundingIssues`): before a reply goes out, it's checked against the facts.
+- **What counts as untrue:** claiming to carry something it doesn't, or far more than it has ("i have 5 diamonds" with none); coordinates it can't know; flying or teleporting.
+- **What happens:** it writes the reply again with the corrections. If the second try is still wrong, the untrue sentence is cut.
+- **Left alone:** questions, "i don't have…", "if i had…" and ordinary phrases ("got it", "i have to go").
+
+**Asking when a request is too vague** (`requests.missing` / `fillIn`): "can you get me some stuff", "go fight" or "build something" get a question back ("what do you need?", "who?", "build what?") instead of a guess. Your next message within 90 seconds is taken as the answer, and "like 20 cobblestone" completes the request. "nvm" drops it.
+
+**"Why did you do that?"**: the facts for a reply include its last few actions, whether they worked, and the reason it had.
+
 **What players are doing** (`activity.js`):
 - **What it reads:** mining, chopping, building with a block, tilling, planting, harvesting, fighting, running away, coming over, walking off, sneaking, standing around.
 - **The evidence:** blocks that break or appear next to someone who's swinging, what they hold, how they move, who they hit.
@@ -945,6 +955,19 @@ Anything else is handed to the small model to pick one of its actions.
 - **Outcomes:** every action's result is filed with the situation: above ground or underground, day or night, which pickaxe. Decisions see "mineBlock iron_ore (underground, night, wooden pickaxe): failed 3 of 3 times (NO_SUITABLE_TOOL)", or what reliably works.
 - **Requests:** a request the model worked out, once done successfully, is remembered, and the next one like it is done straight away. One that keeps failing is forgotten.
 - **New things:** the first time it sees a creature or block, it notes what it knows about it (or that it has no idea), gets curious, and thinks that moment through properly.
+
+## Villager trading and enchanting (`trading.js`)
+
+- **`tradeWithVillager`:** it walks up to a villager or wandering trader and reads the offers.
+  - `want: "list"` reports what's offered, and it remembers that.
+  - An item name buys it when someone nearby sells it and it can pay, as many as asked or as many as it can afford.
+  - `want: "emerald"` sells them what they buy.
+  - It says why when it can't: sold out, or "it costs 1 emerald and you have 0".
+- **`enchantItem`:** puts the item and lapis in a nearby enchanting table and takes the best of the three options it has the levels and lapis for (or the `slot` asked for).
+  - "pickaxe" means its best plain pickaxe.
+  - It says what's missing: no table, no lapis, or not enough levels (with what each option needs).
+- **By itself:** with lapis, 5+ levels and a table close by, enchanting its best plain tool is on its menu (from Complicated knowledge up). After the diamond pickaxe the menu goes on to a diamond sword and armor as diamonds come in, more diamonds, and an enchanting table.
+- **Requests:** "buy some bread from the villager", "sell your wheat to the farmer", "enchant your pickaxe".
 
 ## Farming (`farming.js`)
 
@@ -1010,6 +1033,7 @@ Food that keeps coming, like a player's first farm:
 | `moveToPlayer` / `followPlayer` | `playerName, range? / durationSeconds?` |
 | `explore` | `distance?, direction?` |
 | `plantCrops` / `harvestCrops` / `breedAnimals` | `crop?, size? / radius?, anyField? / animal?` |
+| `tradeWithVillager` / `enchantItem` | `want, count? / itemName, slot?` |
 | `mineBlock` | `blockType, count?, maxDistance?`: finds the block, paths to it, equips the best tool, mines it, collects the drops |
 | `placeBlock` | `blockType, x, y, z` |
 | `craftItem` | `itemName, count?`: uses a nearby crafting table automatically |

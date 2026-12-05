@@ -595,7 +595,7 @@ function insideOwnBuild (bot, pos) {
 /** Actions that need block breaking or inventory windows — not available through ViaBedrock yet. */
 const ADVENTURE_BLOCKED = new Set(['plantCrops', 'harvestCrops', 'mineBlock', 'placeBlock', 'planBuilding', 'build', 'cancelBuilding', 'stripMine', 'shelter', 'pillarUp', 'bridge', 'climbOut', 'placeTorch', 'obtainItem', 'parkour'])
 const SPECTATOR_OK = new Set(['moveToPlayer', 'followPlayer', 'chatMessage', 'wait', 'emote', 'knowledge', 'readSigns'])
-const BEDROCK_UNSUPPORTED = new Set(['plantCrops', 'harvestCrops', 'stripMine', 'climbOut', 'shelter', 'dropItems', 'obtainItem', 'mineBlock', 'craftItem', 'smeltItem', 'storeItems', 'takeItems', 'inspectContainer', 'planBuilding', 'build', 'cancelBuilding'])
+const BEDROCK_UNSUPPORTED = new Set(['tradeWithVillager', 'enchantItem', 'plantCrops', 'harvestCrops', 'stripMine', 'climbOut', 'shelter', 'dropItems', 'obtainItem', 'mineBlock', 'craftItem', 'smeltItem', 'storeItems', 'takeItems', 'inspectContainer', 'planBuilding', 'build', 'cancelBuilding'])
 
 // Wall-mounted things: place them against the side of a block, not on the floor.
 const WALL_MOUNTED = /^(torch|soul_torch|ladder|\w+_wall_sign|lever|\w+_button|tripwire_hook)$/
@@ -2312,6 +2312,8 @@ require('./skills').install(ACTIONS, {
 }, SHORT)
 // Crop fields and animal breeding: see farming.js.
 require('./farming').install(ACTIONS, { argNumber, argString, ActionError, sleep, gotoGoal, goals, digWithAbort, findInventoryItem, throwIfAborted, collectNearbyDrops }, SHORT)
+// Villager trading and enchanting: see trading.js.
+require('./trading').install(ACTIONS, { argNumber, argString, ActionError, sleep, gotoGoal, goals, findInventoryItem, throwIfAborted }, SHORT)
 require('./research').install(ACTIONS, { argString, ActionError }, SHORT)
 require('./explain').install(ACTIONS, { argString, ActionError, sleep }, SHORT)
 require('./network').install(ACTIONS, { argNumber, argString, ActionError, sleep, gotoGoal, goals }, SHORT)

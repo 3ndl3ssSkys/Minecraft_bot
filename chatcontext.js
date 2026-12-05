@@ -74,7 +74,7 @@ function abilities (toolNames) {
  *   where: { dim, biome, coords?, layout }, time: { phase, day, raining }, health, food,
  *   speaker: { name, distance?, direction?, visible, holding?, activity? }, others: [{ name, activity }],
  *   inventory: { name: count }, equipment: { hand, head, ... }, doing: { action?, goal?, step?, task?, queued[], job? },
- *   places: [lines], tools: [action names]
+ *   places: [lines], tools: [action names], recent: ["mined 4 oak_log (need wood for tools)", ...]
  * }
  */
 function factsBlock (v = {}) {
@@ -97,9 +97,58 @@ function factsBlock (v = {}) {
   const d = v.doing || {}
   const doing = [d.action ? `right now: ${d.action}` : null, d.task ? `for ${d.task}` : null, d.job ? d.job : null, d.goal ? `goal: ${d.goal}${d.step ? ` (now: ${d.step})` : ''}` : null, d.queued?.length ? `later: ${d.queued.join('; ')}` : null].filter(Boolean)
   lines.push(`What you're doing: ${doing.join('; ') || 'nothing in particular'}.`)
+  if (v.recent?.length) lines.push(`What you did lately (and why): ${v.recent.slice(-4).join('; ')}.`)
   const can = abilities(v.tools)
   if (can.length) lines.push(`Things you can do: ${can.join(', ')}. You can't fly, teleport, or use commands you aren't allowed.`)
   return lines.join('\n')
 }
 
-module.exports = { mentioned, topicLines, factsBlock, abilities }
+// Loose words for things ("iron", "wood", "food") and the item names they cover.
+const MATERIAL = {
+  iron: /iron/, gold: /gold/, diamond: /diamond/, diamonds: /diamond/, coal: /coal/, copper: /copper/, redstone: /redstone/, emerald: /emerald/, emeralds: /emerald/,
+  lapis: /lapis/, wood: /_log$|_planks$|_wood$/, logs: /_log$/, planks: /_planks$/, stone: /^(stone|cobblestone|cobbled_deepslate)$/, cobble: /^cobblestone$/,
+  torches: /^torch$/, obsidian: /obsidian/, netherite: /netherite/, wool: /_wool$/, arrows: /arrow$/, seeds: /_seeds$/
+}
+const FOOD_WORD = /^(food|something to eat)$/
+const NUM = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, ten: 10, dozen: 12 }
+
+/**
+ * What a reply claims that the facts don't back: having things it doesn't carry (or far more than it carries),
+ * coordinates it can't know, flying or teleporting. Returns short corrections (empty when the reply is fine).
+ * view: { inventory: {name: count}, coords (known or null), creative, foods (Set of food item names) }
+ */
+function groundingIssues (registry, reply, view = {}) {
+  const issues = []
+  const inv = view.inventory || {}
+  const count = (re) => Object.entries(inv).filter(([n]) => re.test(n)).reduce((a, [, c]) => a + c, 0)
+  for (const sentence of String(reply || '').toLowerCase().split(/[.!?;\n]+|,\s*(?:but|and)\s+/)) {
+    const m = sentence.match(/\b(?:i have|i've got|ive got|i got|i'm carrying|im carrying|i carry|i still have|i do have|yeah got|yep got|got)\s+(?:like |about |around |maybe |only |just )*((?:\d+|an?|one|two|three|four|five|six|ten|dozen|some|a few|a couple|plenty of|lots of|tons of|a bunch of|a stack of|stacks of|enough|loads of)\s+)?(?:of\s+)?([a-z_ ]{3,40})/)
+    if (!m) continue
+    const before = sentence.slice(0, m.index)
+    if (/\b(don'?t|dont|haven'?t|havent|never|not|no|ain'?t|didn'?t|wish|if|when|once|until|till|need|want|should|could|would|gotta|you|u|we|they|he|she)\s*$/.test(before.trim()) || /\b(if|when|once|until|unless|wish)\b/.test(before)) continue
+    if (/^(to|ta|it|this|that|you|u|ya|em|them|him|her|here|there|lost|killed|hit|hurt|back|out|in|up|down|no|nothing|none|any|a feeling|an idea|no idea|time|a sec|plans|stuff to do|things to do)\b/.test(m[2].trim())) continue
+    const phrase = m[2].trim().split(/\b(?:for|from|in|on|at|to|so|if|because|cause|cuz|but|left|right now|rn|already|though|tho|lol|ngl|now)\b/)[0].trim()
+    if (!phrase) continue
+    const stated = m[1] ? (Number(m[1]) || NUM[m[1].trim()] || (/(stack|plenty|lots|tons|bunch|loads)/.test(m[1]) ? 16 : 1)) : 1
+    const items = mentioned(registry, phrase, 2).filter((x) => x.kind === 'thing')
+    const word = phrase.split(/\s+/).find((w) => MATERIAL[w] || MATERIAL[w.replace(/s$/, '')])
+    let have = null
+    let what = null
+    if (items.length) { what = items[0].name.replace(/_/g, ' '); have = inv[items[0].name] || 0 } else if (word) { what = word; have = count(MATERIAL[word] || MATERIAL[word.replace(/s$/, '')]) } else if (FOOD_WORD.test(phrase)) { what = 'food'; have = [...(view.foods || [])].reduce((a, n) => a + (inv[n] || 0), 0) }
+    if (have === null) continue
+    if (have === 0) issues.push(`you don't carry any ${what}`)
+    else if (stated > have && stated - have >= 2) issues.push(`you carry ${have} ${what}, not ${stated}`)
+  }
+  if (!view.coords && /(-?\d{2,6})[ ,]+(-?\d{1,3})[ ,]+(-?\d{2,6})/.test(reply || '')) issues.push("you don't know any coordinates (give directions and distances instead)")
+  if (!view.creative && /\b(i'?ll|i can|i could|let me|gonna|i will|imma)\s+(just\s+)?(fly|teleport|tp)\b/i.test(reply || '')) issues.push("you can't fly or teleport")
+  return [...new Set(issues)]
+}
+
+/** The reply without the sentences that make an unbacked claim (the last resort when a rewrite still gets it wrong). */
+function withoutClaims (registry, reply, view) {
+  const parts = String(reply || '').split(/(?<=[.!?])\s+/)
+  const kept = parts.filter((p) => !groundingIssues(registry, p, view).length)
+  return kept.join(' ').trim()
+}
+
+module.exports = { mentioned, topicLines, factsBlock, abilities, groundingIssues, withoutClaims }

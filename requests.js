@@ -62,6 +62,14 @@ function planFor (text, req = {}, ctx = {}) {
   // Looking for something: explore (the seek routine keeps at it once a decision names the target).
   if (/\b(find|look for|search for|locate|scout|explore)\b/.test(t)) return pick(plan('explore', { distance: 64, ...(DIRS.find((d) => t.includes(` ${d} `)) ? { direction: DIRS.find((d) => t.includes(` ${d} `)) } : {}) }, { runs: 4 }))
 
+  // Villagers and the enchanting table.
+  const buy = t.match(/\b(?:buy|get|trade for)\b (?:me )?(?:some |an? |\d+ )?([a-z_ ]+?) (?:from|off|with) (?:the |a |that )?(?:villager|trader|librarian|farmer|cleric)/)
+  if (buy) return pick(plan('tradeWithVillager', { want: buy[1].trim().replace(/\s+/g, '_') }))
+  if (/\bsell\b.*\b(villager|trader|farmer)\b|\bget (some )?emeralds\b.*\b(villager|trad)/.test(t)) return pick(plan('tradeWithVillager', { want: 'emerald', count: 8 }))
+  if (/\b(villager|trader)s?\b/.test(t) && /\b(trade|trades|trading|sell|sells|offer|offers|have|has|check)\b/.test(t)) return pick(plan('tradeWithVillager', { want: 'list' }))
+  const ench = t.match(/\benchant\b (?:your |my |the |an? )?([a-z_ ]+?) $/)
+  if (ench) return pick(plan('enchantItem', { itemName: ench[1].trim().replace(/\s+/g, '_') }))
+
   // Small things.
   if (/\b(light|torch|torches)\b.*\b(up|here|area|place|cave|room|this)\b|\bplace (a )?torch/.test(t)) return pick(plan('placeTorch', {}, { runs: 3 }))
   if (/\b(sleep|go to bed|skip the night)\b/.test(t)) return pick(plan('sleepInBed', {}))
@@ -100,4 +108,57 @@ function checkPick (out, toolNames) {
   return { name, args, runs: Math.max(1, Math.min(10, Number(out.runs) || 1)) }
 }
 
-module.exports = { planFor, pickPrompt, checkPick }
+const GENERIC_ITEM = /^(food|wood|logs?|planks?|stone|cobble(stone)?|iron|gold|diamonds?|coal|torch(es)?|wool|seeds|arrows?|sticks?|dirt|sand|glass|bread|meat)$/
+
+/**
+ * What a request is missing before it can be done, so it can ask like a person would ("what do you need?"):
+ *   'item'   get / craft / give with nothing named ("can you get me some stuff");
+ *   'target' fight or protect with nobody named;
+ *   'what'   build with nothing to build ("build something for me").
+ * namesItem(text) says whether the text names a real item. Returns null when nothing is missing.
+ */
+function missing (req = {}, text = '', namesItem = () => false) {
+  const t = String(text || req.description || '').toLowerCase()
+  const item = String(req.item || '').toLowerCase().replace(/\s+/g, '_')
+  const named = (item && (namesItem(item.replace(/_/g, ' ')) || GENERIC_ITEM.test(item))) || namesItem(t) || t.split(/[^a-z]+/).some((w) => GENERIC_ITEM.test(w))
+  if (['gather', 'craft', 'give_item'].includes(req.kind) && !named) return 'item'
+  if (req.kind === 'attack' && !String(req.target || '').trim() && !/\b(it|him|her|them|that|those|these|this|the \w+|zombies?|skeletons?|creepers?|spiders?|mobs?|monsters?)\b/.test(t)) return 'target'
+  if (req.kind === 'build' && !/\b(house|home|base|hut|cabin|shelter|tower|lookout|storage|workshop|shed|cottage|castle|bridge|wall|farm|field|garden|road|path|stairs?|staircase|fence|pen|barn|dock|room|roof|floor|door|statue|portal)\b/.test(t)) return 'what'
+  return null
+}
+
+const QUESTION = {
+  item: { ask: 'what exactly they need (which item, how many)', fallback: ['what do you need?', 'which item?', 'get you what exactly'] },
+  target: { ask: 'who or what they mean', fallback: ['who?', 'which one?'] },
+  what: { ask: 'what they want built (and roughly where)', fallback: ['build what?', 'what do you want built?'] }
+}
+
+/**
+ * Their answer to its question, merged into the request it was waiting on.
+ * pending: { req, missing, message }; findItem(text) → an item name or null; players: names online.
+ * Returns { cancel: true }, { req, message } to carry on with, or null when the answer doesn't say.
+ */
+function fillIn (pending, answer, { findItem = () => null, players = [] } = {}) {
+  const a = String(answer || '').toLowerCase()
+  if (/\b(never ?mind|nvm|forget it|nothing|no(thing)? worries|doesn'?t matter|dw|leave it|cancel)\b/.test(a)) return { cancel: true }
+  const req = { ...pending.req }
+  const message = `${pending.message} (${String(answer).trim()})`
+  if (pending.missing === 'item') {
+    const word = a.split(/[^a-z_]+/).find((w) => GENERIC_ITEM.test(w))
+    const item = findItem(a) || (word ? word.replace(/^logs?$/, 'oak_log').replace(/^wood$/, 'oak_log').replace(/s$/, '') : null)
+    if (!item) return null
+    const n = a.match(/\b(\d{1,3})\b/)
+    const stack = /\b(a |one )?stack\b/.test(a)
+    return { req: { ...req, item, count: n ? Number(n[1]) : stack ? 64 : /\b(some|few|couple|bunch)\b/.test(a) ? 8 : req.count || 1, description: `${req.description} (${item.replace(/_/g, ' ')})`.slice(0, 160) }, message }
+  }
+  if (pending.missing === 'target') {
+    const player = players.find((p) => a.includes(p.toLowerCase()))
+    const mob = a.match(/\b(zombies?|skeletons?|creepers?|spiders?|endermen|enderman|witch(es)?|pillagers?|phantoms?|slimes?|drowned|cows?|pigs?|sheep|chickens?)\b/)
+    const target = player || (mob ? mob[1].replace(/s$/, '').replace(/^endermen$/, 'enderman') : null)
+    return target ? { req: { ...req, target, description: `${req.description} (${target})`.slice(0, 160) }, message } : null
+  }
+  if (pending.missing === 'what') return a.trim().length >= 3 ? { req: { ...req, description: `${req.description}: ${String(answer).trim()}`.slice(0, 160) }, message: `build ${String(answer).trim()}` } : null
+  return null
+}
+
+module.exports = { planFor, pickPrompt, checkPick, missing, fillIn, QUESTION }
