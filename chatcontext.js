@@ -97,10 +97,33 @@ function factsBlock (v = {}) {
   const d = v.doing || {}
   const doing = [d.action ? `right now: ${d.action}` : null, d.task ? `for ${d.task}` : null, d.job ? d.job : null, d.goal ? `goal: ${d.goal}${d.step ? ` (now: ${d.step})` : ''}` : null, d.queued?.length ? `later: ${d.queued.join('; ')}` : null].filter(Boolean)
   lines.push(`What you're doing: ${doing.join('; ') || 'nothing in particular'}.`)
+  if (v.lastTalk) lines.push(`Last time you two talked (${v.lastTalk.when}): ${v.lastTalk.summary}${v.lastTalk.open ? ` Still open: ${v.lastTalk.open}` : ''}`)
+  if (v.directions?.length) lines.push(`Directions they asked about: ${v.directions.join('; ')}.`)
   if (v.recent?.length) lines.push(`What you did lately (and why): ${v.recent.slice(-4).join('; ')}.`)
   const can = abilities(v.tools)
   if (can.length) lines.push(`Things you can do: ${can.join(', ')}. You can't fly, teleport, or use commands you aren't allowed.`)
   return lines.join('\n')
+}
+
+/**
+ * "Where is X?" / "which way to X?" / "how far is X?": directions to the places it knows, from itself and from the
+ * person asking (when it can see where they are). places: the mental map; ctx: { me, speakerPos, dim, coords }.
+ */
+function whereLines (text, places, ctx = {}) {
+  const t = String(text || '').toLowerCase()
+  if (!places || !/\b(where|wheres|which way|how far|directions?|how do i get|find|seen any|know (of )?any|closest|nearest)\b/.test(t)) return []
+  const out = []
+  const asked = t.replace(/\b(where|wheres|is|are|the|your|a|an|any|some|which way|how far|to|do|i|get|find|seen|you|have|closest|nearest|know|of|there|around|here|whats|s)\b/g, ' ')
+  const tried = new Set()
+  for (const chunk of [asked, ...asked.split(/\s+/)]) {
+    const place = chunk.trim() && places.resolve(chunk, ctx.me, ctx.dim)
+    if (!place || tried.has(place.label)) continue
+    tried.add(place.label)
+    const fromMe = places.directions(place, ctx.me, { coords: Boolean(ctx.coords) })
+    out.push(`${place.label}: ${fromMe} from you${ctx.speakerPos ? `; from where they stand, ${places.directions(place, ctx.speakerPos)}` : ''}`)
+    if (out.length >= 2) break
+  }
+  return out
 }
 
 // Loose words for things ("iron", "wood", "food") and the item names they cover.
@@ -151,4 +174,4 @@ function withoutClaims (registry, reply, view) {
   return kept.join(' ').trim()
 }
 
-module.exports = { mentioned, topicLines, factsBlock, abilities, groundingIssues, withoutClaims }
+module.exports = { mentioned, topicLines, factsBlock, abilities, groundingIssues, withoutClaims, whereLines }

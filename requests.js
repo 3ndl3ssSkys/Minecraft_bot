@@ -24,7 +24,7 @@ const ANIMAL = /\b(cows?|sheep|pigs?|chickens?|rabbits?|goats?)\b/
 const plan = (name, args = {}, extra = {}) => ({ name, args, runs: 1, ...extra })
 
 /**
- * A plan by rule, or null. ctx: { home ({x,y,z}) , coordsKnown, tools (Set of available action names) }.
+ * A plan by rule, or null. ctx: { home ({x,y,z}), tools (Set of available action names), speaker (who asked) }.
  */
 function planFor (text, req = {}, ctx = {}) {
   const t = ` ${String(text || req.description || '').toLowerCase().replace(/[^a-z0-9_\- ]/g, ' ').replace(/\s+/g, ' ')} `
@@ -61,6 +61,21 @@ function planFor (text, req = {}, ctx = {}) {
 
   // Looking for something: explore (the seek routine keeps at it once a decision names the target).
   if (/\b(find|look for|search for|locate|scout|explore)\b/.test(t)) return pick(plan('explore', { distance: 64, ...(DIRS.find((d) => t.includes(` ${d} `)) ? { direction: DIRS.find((d) => t.includes(` ${d} `)) } : {}) }, { runs: 4 }))
+
+  // Leading someone somewhere, being shown something, pets, potions, the anvil, the Nether.
+  const lead = t.match(/\b(?:take|lead|bring|guide|walk) (?:me|us) (?:back )?to (?:the |your |a |an |some )?([a-z0-9 \-]+?) $|\bshow (?:me|us) (?:the way |where )(?:to )?(?:the |your |a |an |some )?([a-z0-9 \-]+?)(?: is| are)? $/)
+  if (lead && ctx.speaker) return pick(plan('guidePlayer', { playerName: ctx.speaker, place: (lead[1] || lead[2]).trim() }))
+  if (/\b(watch (me|this|what i)|let me show you|look at (this|what i|how i)|i'?ll show you)\b/.test(t) && ctx.speaker) return pick(plan('followPlayer', { playerName: ctx.speaker, durationSeconds: 60 }, { runs: 2, study: ctx.speaker }))
+  const tame = t.match(/\btame\b (?:that |the |this |a |an |me a |us a )?([a-z]+)/)
+  if (tame) return pick(plan('tameAnimal', { animal: tame[1] }))
+  if (/\b(get|hop|jump|climb) (in|on|into|onto)\b.*\b(boat|minecart|cart|horse|pig|camel)\b/.test(t)) return pick(plan('mountUp', { target: t.match(/\b(boat|minecart|horse|pig|camel)\b/)?.[1] || '' }))
+  if (/\b(get (off|out)|dismount|hop (off|out))\b/.test(t)) return pick(plan('dismount', {}))
+  const brew = t.match(/\b(?:brew|make)\b.*?\b(?:potions? of |a |some )?(healing|swiftness|speed|strength|fire resistance|regeneration|regen|night vision|water breathing|leaping|slow falling|poison|weakness)\b/)
+  if (brew && /\b(brew|potion)/.test(t)) return pick(plan('brewPotion', { effect: brew[1].replace(/ /g, '_'), ...(/\bsplash\b/.test(t) ? { modifier: 'splash' } : {}) }))
+  const fix = t.match(/\b(?:repair|fix|mend)\b (?:your |my |the |that )?([a-z_ ]+?) $/)
+  if (fix) return pick(plan('useAnvil', { itemName: fix[1].trim().replace(/\s+/g, '_') }))
+  if (/\b(build|make|light)\b.*\b(nether )?portal\b/.test(t)) return pick(plan('buildNetherPortal', {}))
+  if (/\b(go|come|head|jump) (in|into|through|to)\b.*\b(portal|nether)\b|\b(leave|get out of) the nether\b/.test(t)) return pick(plan('enterPortal', {}))
 
   // Villagers and the enchanting table.
   const buy = t.match(/\b(?:buy|get|trade for)\b (?:me )?(?:some |an? |\d+ )?([a-z_ ]+?) (?:from|off|with) (?:the |a |that )?(?:villager|trader|librarian|farmer|cleric)/)

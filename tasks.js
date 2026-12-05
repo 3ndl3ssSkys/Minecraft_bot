@@ -130,7 +130,7 @@ class TaskManager {
       risk: RISKS.includes(raw.risk) ? raw.risk : 'low'
     }
     if (raw.plan?.name) { // the code knows how to do it (runs: how many times; first: a step before, like planning a house)
-      req.plan = { name: raw.plan.name, args: { ...(raw.plan.args || {}) }, needs: raw.plan.needs || '', ...(raw.plan.runs ? { runs: raw.plan.runs } : {}), ...(raw.plan.first ? { first: { name: raw.plan.first.name, args: { ...(raw.plan.first.args || {}) } } } : {}) }
+      req.plan = { name: raw.plan.name, args: { ...(raw.plan.args || {}) }, needs: raw.plan.needs || '', ...(raw.plan.runs ? { runs: raw.plan.runs } : {}), ...(raw.plan.study ? { study: raw.plan.study } : {}), ...(raw.plan.first ? { first: { name: raw.plan.first.name, args: { ...(raw.plan.first.args || {}) } } } : {}) }
       if (raw.planSource) req.planSource = raw.planSource
       if (raw.asked) req.asked = raw.asked
     }

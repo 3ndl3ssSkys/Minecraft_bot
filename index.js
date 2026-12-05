@@ -1043,6 +1043,8 @@ class Perception {
         saturation: Number.isFinite(bot.foodSaturation) ? Math.round(bot.foodSaturation) : null,
         oxygen: bot.oxygenLevel,
         xpLevel: bot.experience?.level ?? 0,
+      portalKnown: Boolean(safe(() => this.places.nearestPortal(bot.entity.position, String(bot.game?.dimension)))),
+      beenToNether: Boolean(safe(() => this.places.beenTo('nether'))),
       enchantTableKnown: Boolean(safe(() => { const id = bot.registry.blocksByName.enchanting_table?.id; return id !== undefined && bot.findBlock({ matching: id, maxDistance: 32 }) })),
         dimension: bot.game?.dimension,
         gameMode: bot.game?.gameMode,
@@ -2110,7 +2112,7 @@ Respond with ONLY the JSON object.`
     const recalledLong = agent.longMemory?.forPrompt(`${speaker} ${said.join(' ')} ${memory.goal}`, 3) || []
     const remembered = `${earlier.length ? `Earlier chats with ${speaker} (previous sessions):\n${earlier.map((l) => `${l.self ? '(you) ' : ''}${l.text}`).join('\n')}\n` : ''}${recalledLong.length ? `Things you remember:\n${recalledLong.map((r) => `- ${r}`).join('\n')}\n` : ''}`
     // Facts it can answer from, and what it knows about whatever the message names (chatcontext.js).
-    const facts = safe(() => chatcontext.factsBlock(agent.chatView(speaker))) || ''
+    const facts = safe(() => chatcontext.factsBlock(agent.chatView(speaker, said.join(' ')))) || ''
     const topics = safe(() => chatcontext.topicLines(bot.registry, said.join(' '), agent.knowledgeOpts())) || []
     const user = `Your status: ${briefStatus(agent.perception?.latest)}
 ${facts ? `Facts:\n${facts}\n` : ''}${topics.length ? `What you know about what they mentioned:\n${topics.map((t) => `- ${t}`).join('\n')}\n` : ''}How you feel: ${emotions.describe()}
@@ -2136,6 +2138,7 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
     }
     social.onChatAnalysis(speaker, out)
     memory.lastTalkedWith.set(speaker, Date.now())
+    this.noteConversation(speaker)
     // Directions the code can carry out itself ("mine down", "look for iron"): never lost to a misread.
     const instruction = inCharge && !out.rule?.made ? instructionFromText(text) : null
     if (instruction) {
@@ -2161,6 +2164,40 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
       await agent.chat.send(out.reply, 'reply', { whisperTo: whisper && this.cfg.whisperReplies ? speaker : undefined })
       agent.longMemory?.noteChat(speaker, out.reply, true, speaker)
     }
+  }
+
+  /**
+   * A conversation went quiet (4+ lines, 2.5 minutes of silence): keep one line about what it was about and anything
+   * left open, so next time it can pick the thread back up ("how did the castle go?").
+   */
+  noteConversation (speaker) {
+    this.convos ||= new Map()
+    const c = this.convos.get(speaker) || { lines: 0, startedAt: Date.now(), timer: null }
+    c.lines++
+    clearTimeout(c.timer)
+    c.timer = setTimeout(() => {
+      this.convos.delete(speaker)
+      if (c.lines >= 4) this.summarize(speaker, c.startedAt).catch((err) => this.agent.log.debug(`conversation note skipped: ${err.message}`))
+    }, this.agent.config.chat.conversationQuietMs ?? 150000)
+    c.timer.unref?.()
+    this.convos.set(speaker, c)
+  }
+
+  async summarize (speaker, since) {
+    const agent = this.agent
+    const lines = agent.memory.chat.filter((c) => c.at >= since - 5000 && (c.from === speaker || c.self)).slice(-14)
+    if (lines.length < 4) return
+    const out = await agent.llm.chat([
+      { role: 'system', content: 'Two Minecraft players just talked. Write, from the first player\'s point of view ("you"), ONE short sentence on what it was about, and anything left open to follow up on later (a plan, a promise, a question nobody answered), or "" if nothing. Respond with ONLY JSON: {"summary": "...", "open": "..."}' },
+      { role: 'user', content: lines.map((c) => `${c.self ? 'you' : c.from}: ${c.text}`).join('\n') }
+    ], { priority: PRIORITY.reflect, label: 'conversation-note' })
+    const summary = String(out?.summary || '').trim().slice(0, 200)
+    if (!summary) return
+    const open = String(out?.open || '').trim().slice(0, 140)
+    agent.social.profile(speaker).lastTalk = { summary, open, at: Date.now(), asked: false }
+    agent.longMemory?.remember({ text: `You talked with ${speaker}: ${summary}${open ? ` (open: ${open})` : ''}`, kind: 'person', importance: open ? 6 : 4, people: [speaker] })
+    agent.learning?.markDirty?.()
+    agent.log.debug(`conversation with ${speaker}: ${summary}${open ? ` | open: ${open}` : ''}`)
   }
 
   /**
@@ -2296,7 +2333,7 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
     const learned = agent.experience.recallRequest(text)
     if (ok(learned)) return { ...learned, source: 'learned' }
     const h = agent.places?.home
-    const rule = requests.planFor(text, req, { tools: toolSet, home: h && h.dim === String(agent.bot.game?.dimension) ? { x: h.x, y: h.y, z: h.z } : null })
+    const rule = requests.planFor(text, req, { tools: toolSet, speaker, home: h && h.dim === String(agent.bot.game?.dimension) ? { x: h.x, y: h.y, z: h.z } : null })
     if (rule) return { ...rule, source: 'rule' }
     if (!['build', 'explore', 'other'].includes(req.kind)) return null // the rest already has code behind it (tasks.js)
     const list = tools.filter((n) => !/^(wait|chatMessage|knowledge|research|navigateMenus|readMenu|clickMenu|serverCommand|useHotbarItem|joinOwner|respawn)$/.test(n))
@@ -2782,6 +2819,38 @@ class SmallTalk {
     }, randomBetween(base * 0.7, base * 1.3))
   }
 
+  /**
+   * Something worth asking a nearby player about, or null: a thread left open last time they talked, what they're
+   * building / farming / mining right now, or an item in their hand it doesn't know. Each thing once in 10 minutes.
+   */
+  curiousAbout (others) {
+    const agent = this.agent
+    const { bot, social } = agent
+    this.asked ||= new Map()
+    const fresh = (key) => Date.now() - (this.asked.get(key) || 0) > 10 * 60000
+    const done = (key, extra) => () => { this.asked.set(key, Date.now()); extra?.() }
+    const me = bot.entity.position
+    for (const name of others) {
+      if (social.isHostile(name)) continue
+      const e = bot.players[name]?.entity
+      const lt = social.profile(name).lastTalk
+      if (lt?.open && !lt.asked && Date.now() - lt.at > 10 * 60000 && fresh(`open|${name}`)) {
+        return { player: name, prompt: `Last time you talked with ${name} (${ago(lt.at)}): ${lt.summary} Left open: ${lt.open}. Ask ${name} how that went.`, done: done(`open|${name}`, () => { lt.asked = true }) }
+      }
+      if (!e || e.position.distanceTo(me) > 20) continue
+      const a = agent.activity?.of(name)
+      if (a && ['building', 'farming', 'mining', 'chopping'].includes(a.label) && fresh(`act|${name}|${a.label}`)) {
+        return { player: name, prompt: `You see ${name} ${describeActivity(a)}. Ask ${name} about it (what it's going to be, what they're after, or whether they want a hand).`, done: done(`act|${name}|${a.label}`) }
+      }
+      const held = e.heldItem?.name
+      if (held && fresh(`item|${held}`)) {
+        const unknown = itemsense.unfamiliar(bot.registry, [held], { tier: agent.knowledgeOpts().tier, max: 1 })[0]
+        if (unknown && /don't know what this is/.test(unknown)) return { player: name, prompt: `${name} is holding a ${held.replace(/_/g, ' ')}. You've no idea what it's for. Ask ${name} what it does or where they got it.`, done: done(`item|${held}`) }
+      }
+    }
+    return null
+  }
+
   async tick () {
     const agent = this.agent
     const { bot, memory, personality, config } = agent
@@ -2793,6 +2862,21 @@ class SmallTalk {
     if (cfg.requirePlayersNearby && !others.some((n) => bot.players[n]?.entity?.position.distanceTo(bot.entity.position) < 32)) return
     // Happy people chat more; sad or scared people go quiet.
     if (Math.random() > cfg.chance * agent.emotions.modifiers().talkativeness) return
+
+    // Curious about someone? A real question about what they're doing, what they hold, or something left open.
+    const subject = this.curiousAbout(others)
+    if (subject && Math.random() < 0.35 + 0.5 * (config.mind?.curiosity ?? 0.5)) {
+      const q = await agent.llm.chat([
+        { role: 'system', content: `${personaBlock(personality, bot.username)}\n\nYou're curious and want to ask another player something. ONE short, natural question (under 14 words), in character, the way a player types it. No emojis, no quotes. Respond with ONLY JSON: {"message": "...", "emotion": "<${EMOTIONS.join('|')}>", "emotionIntensity": 1-10}` },
+        { role: 'user', content: `${subject.prompt}\nHow you feel about ${subject.player}: ${agent.social.relationshipLine(subject.player)}\nRecent chat:\n${memory.chat.slice(-4).map((c) => `${c.self ? '(you) ' : ''}${c.from}: ${c.text}`).join('\n') || '(none)'}` }
+      ], { schema: MESSAGE_SCHEMA, priority: PRIORITY.smalltalk, label: 'curious', temperature: 0.8 })
+      if (q.message) {
+        subject.done()
+        agent.emotions.fromLabel(q.emotion, q.emotionIntensity)
+        await agent.chat.send(q.message, 'unprompted')
+      }
+      return
+    }
 
     const mine = memory.chat.filter((c) => c.self).slice(-5).map((c) => `- ${c.text}`).join('\n') || '- (nothing yet)'
     const system = `${personaBlock(personality, bot.username)}
@@ -3190,7 +3274,8 @@ const ACTION_DOMAINS = {
   attackTarget: 'combat', retreat: 'combat', mineBlock: 'survival', craftItem: 'survival', smeltItem: 'survival', eatFood: 'survival',
   fish: 'survival', sleepInBed: 'survival', parkour: 'parkour', explore: 'survival', moveToBlock: 'survival', planBuilding: 'building',
   build: 'building', placeBlock: 'building', knowledge: 'knowledge', readSigns: 'senses', inspectContainer: 'senses', useItem: 'survival',
-  plantCrops: 'survival', harvestCrops: 'survival', breedAnimals: 'survival', tradeWithVillager: 'knowledge', enchantItem: 'knowledge'
+  plantCrops: 'survival', harvestCrops: 'survival', breedAnimals: 'survival', tradeWithVillager: 'knowledge', enchantItem: 'knowledge',
+  buildNetherPortal: 'building', enterPortal: 'survival', brewPotion: 'knowledge', useAnvil: 'knowledge', tameAnimal: 'survival', guidePlayer: 'survival'
 }
 
 const MOVEMENT_ACTIONS = new Set(['moveToBlock', 'moveToPlayer', 'explore', 'mineBlock', 'collectDrops', 'followPlayer', 'retreat'])
@@ -4743,6 +4828,43 @@ class Agent {
 
   dangerLevel () { return this.dangerInfo().level }
 
+  /**
+   * Learning by watching: seeing a player mine, build, farm or fight teaches a little (practice in that skill, a fact
+   * that fits what they did now and then, and where the ore or trees they worked were). More when they said "watch
+   * me" (a study task) and it's standing there looking. Once a minute per player and activity.
+   */
+  learnFromWatching (state) {
+    if (!this.config.intelligence.learn) return
+    const WATCH = {
+      mining: ['survival', (d) => `mining ${d} ore pickaxe tool tiers level depth`], chopping: ['survival', () => 'wood logs axe trees planks'],
+      farming: ['survival', (d) => `farming farm crops seeds water hoe wheat ${d}`], building: ['building', (d) => `building house walls roof ${d} blocks`],
+      fighting: ['combat', (d) => `combat fight sword shield critical hit ${d}`]
+    }
+    this.watched ||= new Map()
+    const me = this.bot.entity.position
+    const dim = String(this.bot.game?.dimension)
+    const studying = this.tasks.active?.()?.plan?.study
+    for (const e of state.nearbyEntities || []) {
+      if (e.kind !== 'player' || e.perceived || !e.doing) continue
+      const a = this.activity.of(e.name)
+      const w = a && WATCH[a.label]
+      if (!w) continue
+      const key = `${e.name}|${a.label}|${a.detail || ''}`
+      if (Date.now() - (this.watched.get(key) || 0) < 60000) continue
+      this.watched.set(key, Date.now())
+      const close = studying === e.name
+      this.intelligence.addXp(w[0], close ? 0.8 : 0.3)
+      const ent = this.bot.players[e.name]?.entity
+      if (ent && ['mining', 'chopping'].includes(a.label) && a.detail) this.places.onSeen(a.detail, ent.position, dim)
+      this.learnFacts(w[1](String(a.detail || '').replace(/_/g, ' ')), `watching ${e.name}`, close ? 0.5 : 0.12)
+      if (close || !this.watched.has(`note|${key}`) || Date.now() - this.watched.get(`note|${key}`) > 5 * 60000) {
+        this.watched.set(`note|${key}`, Date.now())
+        this.memory.addEvent('watch', `You watched ${e.name} ${describeActivity(a)}${close ? ' (they were showing you)' : ''}.`)
+      }
+      void me
+    }
+  }
+
   /** What it sees right now goes on its mental map: only what's really in sight, not remembered or heard. */
   noteSightings (state) {
     const dim = String(this.bot.game?.dimension)
@@ -4767,7 +4889,7 @@ class Agent {
   }
 
   /** The facts a chat reply can draw on (chatcontext.factsBlock): where, what it carries and does, the speaker, places. */
-  chatView (speaker) {
+  chatView (speaker, message = '') {
     const { bot, memory, tasks, goals } = this
     const s = this.perception?.latest
     if (!bot?.entity || !s) return {}
@@ -4798,6 +4920,8 @@ class Agent {
         queued: (tasks.queued?.() || []).slice(0, 3).map((q) => `${q.description} for ${q.from}`)
       },
       places: s.places || [],
+      directions: safe(() => chatcontext.whereLines(message, this.places, { me, speakerPos: sp && visible ? sp.position : null, dim: String(bot.game?.dimension), coords: this.coordsKnown() })) || [],
+      lastTalk: (() => { const lt = this.social.profile(speaker).lastTalk; return lt && Date.now() - lt.at > 5 * 60000 ? { ...lt, when: ago(lt.at) } : null })(),
       // What it did lately and why, for "why did you do that?" / "what happened?".
       recent: memory.actions.slice(-5).filter((a) => a.action !== 'wait').map((a) => {
         const main = ['blockType', 'itemName', 'playerName', 'ore', 'crop', 'animal'].map((k) => a.args?.[k]).find(Boolean)
@@ -5209,7 +5333,7 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
     this.attachServerHelpers(bot)
 
     bot.once('spawn', () => this.onFirstSpawn())
-    bot.on('spawn', () => { this.dead = false })
+    bot.on('spawn', () => { this.dead = false; safe(() => this.places.onDimension(String(bot.game?.dimension || 'overworld').replace('minecraft:', '').replace(/^the_/, ''))) })
     // Items left in the 2x2 crafting grid (a craft the server didn't finish) don't count as carried: put them back.
     bot.once('spawn', () => setTimeout(() => { if (this.bot === bot) returnGrid({ bot, log: this.log }) }, 3000))
     bot.on('death', () => {
@@ -5442,6 +5566,7 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
       try {
         const state = this.perception.snapshot()
         safe(() => this.noteSightings(state)) // trees, ores, water, animals, villages: where they were (places.js)
+        safe(() => this.learnFromWatching(state)) // seeing others play teaches a little
         if (Date.now() - (this.gameResearchAt || 0) > 20000) { this.gameResearchAt = Date.now(); safe(() => this.researchGame()) }
         if (Date.now() - (this.signRulesAt || 0) > 10000) { this.signRulesAt = Date.now(); safe(() => this.etiquette.readSigns(bot.entity.position)) } // "no griefing" signs become rules
         this.reactor.observe(state)

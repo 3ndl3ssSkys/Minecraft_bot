@@ -30,9 +30,10 @@ const SIGHT_BLOCKS = [
   [/(^|_)gold_ore$/, 'gold ore'], [/(^|_)redstone_ore$/, 'redstone'], [/(^|_)lapis_ore$/, 'lapis'], [/(^|_)copper_ore$/, 'copper ore'],
   [/(^|_)emerald_ore$/, 'emeralds'], [/^ancient_debris$/, 'ancient debris'], [/^water$/, 'water'], [/^lava$/, 'lava'], [/^sand$/, 'sand'],
   [/^clay$/, 'clay'], [/^gravel$/, 'gravel'], [/^obsidian$/, 'obsidian'], [/^bell$/, 'a village'], [/^sugar_cane$/, 'sugar cane'],
-  [/^pumpkin$/, 'pumpkins'], [/^melon$/, 'melons']
+  [/^pumpkin$/, 'pumpkins'], [/^melon$/, 'melons'], [/^nether_bricks?/, 'a nether fortress'], [/^nether_quartz_ore$/, 'quartz'], [/^spawner$/, 'a spawner'],
+  [/^enchanting_table$/, 'an enchanting table'], [/^end_portal_frame$/, 'the end portal']
 ]
-const SIGHT_MOBS = [[/^(cow|mooshroom)$/, 'cows'], [/^sheep$/, 'sheep'], [/^pig$/, 'pigs'], [/^chicken$/, 'chickens'], [/^villager$/, 'a village']]
+const SIGHT_MOBS = [[/^blaze$/, 'a nether fortress'], [/^(horse|donkey)$/, 'horses'], [/^wolf$/, 'wolves'], [/^(cow|mooshroom)$/, 'cows'], [/^sheep$/, 'sheep'], [/^pig$/, 'pigs'], [/^chicken$/, 'chickens'], [/^villager$/, 'a village']]
 const MERGE = 24
 const PER_KIND = 6
 const MAX_AGE = 4 * 3600000
@@ -86,6 +87,8 @@ class Places {
     this.sleptDay = data.sleptDay ?? null // the game day it last slept (phantoms come after three nights without)
     this.seen = data.seen || [] // { kind, x, y, z, dim, at, n }
     this.farms = data.farms || [] // { x, y, z, dim, crop, plantedAt, harvestedAt, size }
+    this.portals = data.portals || [] // { x, y, z, dim, mine, at }: nether portals it built or went through
+    this.visited = data.visited || {} // dimension → first time there
     this.rememberChance = rememberChance
   }
 
@@ -187,6 +190,48 @@ class Places {
     return { ...f, distance: Math.round(dist(f, here)), sinceMin: Math.round((now - Math.max(f.plantedAt || 0, f.harvestedAt || 0)) / 60000) }
   }
 
+  /** A nether portal it built or used, per dimension (one per 16 blocks). */
+  onPortal (pos, dim, { mine = false, now = Date.now() } = {}) {
+    const p = this.portals.find((x) => x.dim === dim && dist(x, pos) <= 16)
+    if (p) { p.at = now; p.mine = p.mine || mine; return p }
+    const portal = { x: Math.floor(pos.x), y: Math.floor(pos.y), z: Math.floor(pos.z), dim, mine, at: now }
+    this.portals.push(portal)
+    if (this.portals.length > 12) this.portals.shift()
+    return portal
+  }
+
+  nearestPortal (here, dim) { return this.portals.filter((p) => p.dim === dim).sort((a, b) => dist(a, here) - dist(b, here))[0] || null }
+  onDimension (dim, now = Date.now()) { if (!this.visited[dim]) this.visited[dim] = now }
+  beenTo (dim) { return Object.keys(this.visited).some((d) => d.includes(dim)) }
+
+  /**
+   * A place by what a person would call it ("home", "your bed", "the farm", "the portal", "the village", "trees",
+   * "iron"), or null: { label, x, y, z }. Used for directions and for leading someone there.
+   */
+  resolve (query, here, dim) {
+    const q = ` ${String(query || '').toLowerCase().replace(/[^a-z ]/g, ' ')} `
+    const at = (label, p) => (p && p.dim === dim ? { label, x: p.x, y: p.y, z: p.z } : null)
+    if (/ (home|base|house|your place) /.test(q)) return at('home', this.home) || at('your bed', this.bed)
+    if (/ bed /.test(q)) return at('your bed', this.bed)
+    if (/ (farm|field|crops|garden) /.test(q)) return at('your field', this.farms.filter((f) => f.dim === dim).sort((a, b) => dist(a, here) - dist(b, here))[0])
+    if (/ portal /.test(q)) return at('the portal', this.nearestPortal(here, dim))
+    if (/ (died|death|grave|your stuff) /.test(q)) return at('where you died', this.deaths.filter((d) => d.dim === dim).at(-1))
+    const kinds = [...new Set(this.seen.map((x) => x.kind))].sort((a, b) => b.length - a.length)
+    const alias = { wood: 'trees', forest: 'trees', tree: 'trees', log: 'trees', logs: 'trees', village: 'a village', villagers: 'a village', villager: 'a village', iron: 'iron ore', gold: 'gold ore', copper: 'copper ore', diamond: 'diamonds', cow: 'cows', pig: 'pigs', chicken: 'chickens', food: 'cows', animals: 'cows' }
+    const words = q.trim().split(/\s+/)
+    const kind = kinds.find((k) => q.includes(` ${k.replace(/^a /, '')} `)) || words.map((w) => alias[w] || alias[w.replace(/s$/, '')]).find((k) => k && kinds.includes(k))
+    if (!kind) return null
+    const spot = this.seen.filter((x) => x.kind === kind && x.dim === dim).sort((a, b) => dist(a, here) - dist(b, here))[0]
+    return spot ? { label: kind.replace(/^a /, 'the '), x: spot.x, y: spot.y, z: spot.z } : null
+  }
+
+  /** "140 blocks north-east" from a point to a place (optionally with coordinates). */
+  directions (place, from, { coords = false } = {}) {
+    const b = bearing(from, place)
+    const dy = place.y - Math.floor(from.y)
+    return `${b.distance} blocks ${b.dir}${Math.abs(dy) > 8 ? ` and ${Math.abs(dy)} ${dy > 0 ? 'up' : 'down'}` : ''}${coords ? ` (at ${place.x} ${place.y} ${place.z})` : ''}`
+  }
+
   /** It sees something worth remembering (a block or creature name) at pos. */
   onSeen (name, pos, dim, { entity = false, now = Date.now() } = {}) {
     const kind = sightKind(name, entity)
@@ -237,6 +282,8 @@ class Places {
       const since = Math.round((Date.now() - Math.max(f.plantedAt || 0, f.harvestedAt || 0)) / 60000)
       out.push(`your ${f.crop || 'crop'} field: ${at(f)} (${f.harvestedAt ? 'harvested' : 'planted'} ${since} min ago)`)
     }
+    const portal = this.nearestPortal(here, dim)
+    if (portal && dist(portal, here) <= 400) out.push(`${portal.mine ? 'your ' : 'a '}nether portal: ${at(portal)}`)
     const remembered = this.rememberedLines(here, dim)
     if (remembered.length) out.push(`you remember seeing: ${remembered.join('; ')}`)
     return out
@@ -259,7 +306,7 @@ class Places {
   }
 
   toJSON () {
-    return { placed: this.placed, home: this.home, bed: this.bed, deaths: this.deaths, sleptDay: this.sleptDay, seen: this.seen, farms: this.farms }
+    return { placed: this.placed, home: this.home, bed: this.bed, deaths: this.deaths, sleptDay: this.sleptDay, seen: this.seen, farms: this.farms, portals: this.portals, visited: this.visited }
   }
 }
 

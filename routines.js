@@ -72,7 +72,11 @@ const SEEK = [
   [/\bsugar ?cane\b/, 'sugar cane', /^sugar_cane$/, null],
   [/\bpumpkins?\b/, 'pumpkins', /^pumpkin$/, null],
   [/\bmelons?\b/, 'melons', /^melon$/, null],
-  [/\b(caves?|ravine)\b/, 'a cave', /^cave_air$/, null]
+  [/\b(caves?|ravine)\b/, 'a cave', /^cave_air$/, null],
+  [/\b(fortress|blazes?|blaze rods?)\b/, 'a nether fortress', /^nether_brick/, /^blaze$/],
+  [/\b(horses?|donkeys?)\b/, 'horses', null, /^(horse|donkey)$/],
+  [/\b(wolf|wolves|dogs?)\b/, 'wolves', null, /^wolf$/],
+  [/\blava\b/, 'lava', /^lava$/, null]
 ]
 
 /** What a "find …" / "look for …" / "search for …" text is after, or null. */

@@ -29,6 +29,7 @@ const RAW = /^(beef|porkchop|mutton|chicken|rabbit|cod|salmon|potato)$/
  *   tier (knowledge 0..7), freeSlots, bedKnown, homeKnown, chestKnown, threat {verdict, list}, task (bool),
  *   farm? ({ crop, distance, sinceMin } its nearest field), breedable? (a kind of animal it could breed right now),
  *   home? ({ x, y, z, distance }), bedDistance?, ownChestNear? (a chest it may fill within 24 blocks),
+ *   portalKnown? (a nether portal it knows in this dimension), beenToNether?,
  *   enchantable? (an unenchanted tool, when a table is near and it has lapis and levels), enchantTableKnown?,
  *   tools (Set of available action names), goalItem? ({ item, count, anyWood } from the current step)
  * @returns {Array<{ id, why, action: { name, args }, urgent?: boolean }>} best first, at most 5
@@ -79,6 +80,14 @@ function options (v) {
     else add('drop', 'your inventory is almost full', 'dropItems', { itemNames: 'junk' }, true)
   }
 
+  // ---- 1n. In the Nether: get what it came for and get out alive (nether.js) -----------------------------------
+  if (v.dim === 'nether') {
+    const rods = inv.blaze_rod || 0
+    if (v.portalKnown && ((v.health ?? 20) <= 8 || ((v.food ?? 20) <= 6 && foodCount <= 0))) add('leave', 'hurt or starving in the Nether: back through the portal', 'enterPortal', {}, true)
+    if (rods < 6) add('fortress', `look for a nether fortress (dark brick bridges): blazes there drop blaze rods (${rods} of 6)`, 'explore', { distance: 64 })
+    else if (v.portalKnown) add('back', 'you have the blaze rods you came for: back through the portal', 'enterPortal', {})
+  }
+
   // ---- 1a. Home logistics, like a player between trips --------------------------------------------------------
   // Pockets full of loot far from home: take it back. At home: put it in its own chest (one it carries goes down).
   const KEEP = /_(pickaxe|axe|shovel|hoe|sword|spear|helmet|chestplate|leggings|boots)$|^(shield|bow|crossbow|arrow|trident|mace|torch|bucket|water_bucket|lava_bucket|fishing_rod|flint_and_steel|shears|compass|clock|map|filled_map|ender_pearl|totem_of_undying|golden_apple|enchanted_golden_apple|chest|barrel|crafting_table|furnace|white_bed|\w+_bed|wheat_seeds|bone_meal)$/
@@ -127,12 +136,20 @@ function options (v) {
     [3, pick >= 4 && !worn('head', /^(diamond|netherite)_/) && !has('diamond_helmet') && sum(inv, /^diamond$/) >= 5, 'diamond_helmet', 'a diamond helmet'],
     [3, pick >= 4 && !worn('feet', /^(diamond|netherite)_/) && !has('diamond_boots') && sum(inv, /^diamond$/) >= 4, 'diamond_boots', 'diamond boots'],
     [3, pick >= 4 && sum(inv, /^diamond$/) < 8, 'more_diamonds', 'more diamonds for armor and an enchanting table'],
+    // The Nether, once it's geared: obsidian, a lighter, the portal, then through it.
+    [4, overworld && pick >= 4 && !v.portalKnown && (inv.obsidian || 0) < 10, 'portal_obsidian', 'obsidian for a nether portal (10): water on a lava pool makes it, the diamond pickaxe mines it'],
+    [4, overworld && pick >= 4 && !v.portalKnown && (inv.obsidian || 0) >= 10 && !has('flint_and_steel') && !has('fire_charge'), 'flint_and_steel', 'flint and steel to light the portal'],
+    [4, overworld && pick >= 4 && !v.portalKnown && (inv.obsidian || 0) >= 10 && (has('flint_and_steel') || has('fire_charge')), 'portal', 'everything for a nether portal: build it'],
+    [4, overworld && v.portalKnown && !v.beenToNether && foodCount >= 8 && worn('torso', /chestplate/), 'nether', 'your portal is ready: go to the Nether (blaze rods, quartz, a fortress)'],
     [4, pick >= 4 && !v.enchantTableKnown && !has('enchanting_table') && sum(inv, /^diamond$/) >= 2, 'enchanting_table', 'an enchanting table (4 obsidian, 2 diamonds, a book): better gear for levels']
   ]
   let added = 0
   for (const [need, missing, item, why, count] of steps) {
     if (added >= 2 || tier < need || !missing) continue
     if (item === 'diamonds' || item === 'more_diamonds') add(item, why, 'stripMine', { ore: 'diamond', minutes: 4 })
+    else if (item === 'portal_obsidian') add(item, why, 'obtainItem', { itemName: 'obsidian', count: 10 })
+    else if (item === 'portal') add(item, why, 'buildNetherPortal', {})
+    else if (item === 'nether') add(item, why, 'enterPortal', {})
     else if (item === 'farm') {
       if (sum(inv, /_hoe$/) > 0) add('farm', why, 'plantCrops', { crop: 'wheat' })
       else add('farm', 'a hoe, to start a wheat field (bread that keeps growing back)', 'obtainItem', { itemName: 'wooden_hoe', count: 1 })
