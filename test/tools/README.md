@@ -68,6 +68,7 @@ Here `my-script.json` is a list of actions like `[{ "name": "mineBlock", "args":
 flying-squid is a partial server, so some things need a real server.
 
 - **Player visibility:** a player only sees players who join **after** them. Start the Tester after the bot.
+- **The superflat world is 3 blocks deep** (top block at y = 4): water can be made with `/setblock x y z water` (block names, not numbers), but a real dive can't be tested.
 - **No PvP damage, no item tossing:** fights run, but outcomes, gifts and hand-overs can't be tested.
 - **No sneak or invisibility metadata, and no block-break world events or sounds.** The harness plays the vanilla packets itself where needed.
 - **On 1.21.4:**

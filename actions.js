@@ -19,6 +19,7 @@
 const { goals } = require('mineflayer-pathfinder')
 const { Vec3 } = require('vec3')
 const { clickableFace, obstacle } = require('./reach')
+const { isWater } = require('./swim')
 const { once } = require('events')
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)]
 
@@ -557,8 +558,41 @@ async function goNextTo (ctx, block, label) {
   }
   face = clickableFace(bot, block)
   if (face) return face
+  face = await diveFor(ctx, block, label) // under water: the walking planner stays at the top
+  if (face) return face
   const inWay = obstacle(bot, block)
   throw new ActionError('NOT_IN_VIEW', `You can't get a clear look at the ${String(label || block.name).replace(/_/g, ' ')} at ${fmtPos(block.position)}${inWay ? `: ${inWay.name.replace(/_/g, ' ')} is in the way` : ''}. Clear the way or use another one.`)
+}
+
+/**
+ * Something under water that walking can't get a look at: swim over it and dive down to it (swim.js). → the face it
+ * can click from down there, or null (no water there, no way through, swimming off). Throws OUT_OF_AIR when it had
+ * to turn back for air. It stays down afterwards; the executor lets it up when the action ends.
+ */
+async function diveFor (ctx, block, label) {
+  const { bot, signal } = ctx
+  const swim = bot._swim
+  if (!swim || !block || ctx.config.behavior?.swimming === 'off' || ctx.config.behavior?.swimming === false) return null
+  const p = block.position
+  const wet = (dx, dy, dz) => isWater(bot.blockAt(p.offset(dx, dy, dz)))
+  if (![[0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, -1, 0]].some((d) => wet(...d))) return null
+  if (!bot.entity.isInWater) {
+    const dist = bot.entity.position.distanceTo(p)
+    await gotoGoal(ctx, new goals.GoalNearXZ(p.x, p.z, 2), { timeoutMs: travelTimeout(ctx, dist), label }).catch((e) => { if (e.code === 'ABORTED') throw e })
+    if (!bot.entity.isInWater) return null
+  }
+  const centre = p.offset(0.5, 0.5, 0.5)
+  const near = (c) => Math.hypot(c.x + 0.5 - centre.x, c.y + 1.62 - centre.y, c.z + 0.5 - centre.z) <= 3.4
+  const floor = (c) => { const b = bot.blockAt(new Vec3(c.x, c.y - 1, c.z)); return Boolean(b && b.boundingBox === 'block') }
+  const skill = safe(() => ctx.intel.skill('survival')) ?? 0.5
+  // Standing on the bottom digs five times faster than floating: go for a spot with ground under it first.
+  let r = await swim.diveTo(centre, (c) => near(c) && floor(c), { signal, skill, maxNodes: 3000 })
+  if (!r.ok && r.why === 'no way') r = await swim.diveTo(centre, near, { signal, skill })
+  throwIfAborted(signal)
+  if (r.why === 'air') throw new ActionError('OUT_OF_AIR', `Ran out of air on the way down to the ${String(label || block.name).replace(/_/g, ' ')} and came up to breathe.`)
+  if (!r.ok) return null
+  await sleep(200)
+  return clickableFace(bot, bot.blockAt(p) || block)
 }
 
 const CONTAINERS = ['chest', 'trapped_chest', 'barrel']
@@ -933,16 +967,24 @@ const ACTIONS = {
           await equipToolFor(ctx, block)
 
           // Walk until a face of the block is in reach with a clear line to it (the crosshair can land on it).
+          let walked = false
           if (!clickableFace(bot, block)) {
             const dist = bot.entity.position.distanceTo(pos)
-            await gotoGoal(ctx, new goals.GoalLookAtBlock(pos, bot.world, { reach: 4 }), {
-              timeoutMs: travelTimeout(ctx, dist), label: `${block.name} at ${fmtPos(pos)}`
-            })
+            walked = true
+            try {
+              await gotoGoal(ctx, new goals.GoalLookAtBlock(pos, bot.world, { reach: 4 }), {
+                timeoutMs: travelTimeout(ctx, dist), label: `${block.name} at ${fmtPos(pos)}`
+              })
+            } catch (err) {
+              // Under water the walking planner stays at the top: swim over it and dive (swim.js).
+              if (err.code === 'ABORTED' || !(await diveFor(ctx, block, block.name))) throw err
+            }
           }
 
           let fresh = bot.blockAt(pos)
           if (!fresh || !ids.includes(fresh.type)) { skip.add(pos.toString()); continue } // someone else mined it
           let face = clickableFace(bot, fresh)
+          if (!face && bot.entity.isInWater) face = await diveFor(ctx, fresh, fresh.name)
           // Leaves or grass in the way: punch through them like anyone would (never someone's build).
           for (let i = 0; !face && i < 3; i++) {
             const inWay = obstacle(bot, fresh)
@@ -955,15 +997,26 @@ const ACTIONS = {
 
           await equipToolFor(ctx, fresh) // inventory may have changed while walking
           const toolBefore = bot.heldItem
+          // Just arrived: a moment to bring the crosshair onto it before the first swing (shorter with practice).
+          if (walked && ctx.config.behavior.imprecise !== false) await sleep(50 + Math.random() * 240 * (1 - (safe(() => ctx.intel.skill('survival')) ?? 0.5)))
           throwIfAborted(signal)
           await digWithAbort(ctx, fresh, face.normal)
           mined++
+          bot._swim?.release() // what it knocked loose floats up, and so does it
           const broke = describeToolBreak(ctx, toolBefore)
           if (broke) failureNotes.push(broke.trim())
 
           if (ctx.config.behavior.autoCollectDrops) await collectNearbyDrops(ctx, pos, 4, 4000).catch(() => {})
         } catch (err) {
           if (err.code === 'ABORTED' || err.code === 'NO_SUITABLE_TOOL') throw err
+          if (err.code === 'OUT_OF_AIR') {
+            // Up for air, then down again for the same block (twice at most: after that it is too deep for its lungs).
+            const tries = (ctx.airTries ??= new Map())
+            const n = (tries.get(pos.toString()) || 0) + 1
+            tries.set(pos.toString(), n)
+            await bot._swim?.breathe({ signal })
+            if (n <= 2) continue
+          }
           skip.add(pos.toString())
           failures++
           failureNotes.push(err.message)
@@ -2019,6 +2072,7 @@ async function digWithAbort (ctx, block, face = null) {
     await bot.dig(block, true, face || 'auto') // face: the side it can see (reach.js), so it never digs through another block
   } catch (err) {
     if (signal?.aborted) throw abortError(signal)
+    if (Date.now() - (bot._swim?.state?.cameUpAt || 0) < 4000) throw new ActionError('OUT_OF_AIR', `Ran out of air digging the ${block.name} under water and came up to breathe.`)
     throw new ActionError('DIG_FAILED', `Digging ${block.name} failed: ${err.message}`)
   } finally {
     signal?.removeEventListener('abort', onAbort)
@@ -2328,6 +2382,7 @@ class ActionExecutor {
       this.bot.pathfinder?.setGoal(null)
       this.bot.clearControlStates()
       if (this.bot.targetDigBlock) this.bot.stopDigging()
+      this.bot._swim?.release() // whatever kept it under water is over: it comes up
     } catch { /* bot may already be disconnected */ }
   }
 }

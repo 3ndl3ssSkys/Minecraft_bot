@@ -410,7 +410,7 @@ Falls, lava, drowning and being hit are handled instantly in code, at its skill 
 All of these are on by default. Turn one off if it gets in the way, in `config.local.json` or in game with `!set`:
 
 ```json
-"behavior": { "naturalStops": true, "straightPaths": true, "lively": true, "pushedByOthers": true, "closeDoors": true, "hotbar": true, "craftByHand": true, "menuTime": true, "watchWhileBusy": true },
+"behavior": { "naturalStops": true, "straightPaths": true, "lively": true, "imprecise": true, "swimming": "auto", "pushedByOthers": true, "closeDoors": true, "hotbar": true, "craftByHand": true, "menuTime": true, "watchWhileBusy": true },
 "senses": { "fieldOfView": true }
 ```
 
@@ -419,6 +419,7 @@ All of these are on by default. Turn one off if it gets in the way, in `config.l
 | `behavior.naturalStops` | slides to a stop where it arrives | stops dead on the middle of the block |
 | `behavior.straightPaths` | straight lines across open ground | block-to-block routes |
 | `behavior.lively` | looks around while walking, shifts about while standing | head on the route, still when standing |
+| `behavior.imprecise` | a hand's accuracy: headings drift a little and get corrected, it turns before it sets off, the crosshair wanders while it digs, clicks land near the middle of a face | exact lines, exact middles, frozen while digging |
 | `behavior.pushedByOthers` | players and creatures push it | it walks through them |
 | `behavior.closeDoors` | closes doors behind it (most of the time at home and in villages) | leaves them open |
 | `behavior.hotbar` | switching items takes a key press, or an inventory visit | instant |
@@ -427,6 +428,11 @@ All of these are on by default. Turn one off if it gets in the way, in `config.l
 | `behavior.watchWhileBusy` | notices a monster coming while it works | reacts between actions or when hit |
 | `senses.fieldOfView` | sees only what is on its screen | sees all around |
 
+- `behavior.swimming` (default `"auto"`): how it crosses water.
+  - `"auto"`: by level. A Beginner paddles with its head out; everyone else swims with its head under, sprinting, and comes up for air.
+  - `"swim"`: always swims. `"paddle"`: never puts its head under to travel (it still dives to mine).
+  - `"off"`: the old behaviour: it holds jump and floats across, and never dives.
+  - Example: `npm run set -- behavior.swimming paddle`, or in game `!set behavior.swimming paddle`.
 - `behavior.pathfinding.placeCost` (default 6): how many steps placing a block is worth when planning a route. Lower = it bridges and pillars more readily; higher = it walks around more.
 - `behavior.pathfinding.entityCost` (default 4): how much it avoids routing through creatures.
 - Example: `npm run set -- behavior.closeDoors false`, or in game `!set behavior.closeDoors false`.

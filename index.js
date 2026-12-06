@@ -57,7 +57,8 @@ const { Research } = require('./research')
 const { BotViewer } = require('./viewer')
 const { installHumanInput } = require('./look')
 const { installMotion, adjustLook } = require('./motion')
-const { installNaturalStop, installSmoothPaths, installBodies, installDoors } = require('./natural')
+const { installNaturalStop, installSmoothPaths, installBodies, installDoors, installKeys, installClicks } = require('./natural')
+const { installSwimming, attachMoves: attachWaterMoves } = require('./swim')
 const { installHands } = require('./hands')
 const { TaskManager, KINDS: TASK_KINDS, EFFORTS, RISKS } = require('./tasks')
 const combat = require('./combat')
@@ -303,6 +304,10 @@ const DEFAULT_CONFIG = {
     pushedByOthers: true, // players and creatures push it like they push any player (it doesn't walk through people)
     closeDoors: true, // closes the doors it opened behind it: nearly always at home and in villages, sometimes elsewhere
     lively: true, // looks around while walking and shifts about when standing (a step, a crouch, a flick through the hotbar)
+    imprecise: true, // a hand's accuracy: headings drift a few degrees before they're corrected, clicks land near the middle of a face (not on it), the crosshair wanders over a block being dug
+    // Swimming (swim.js): 'auto' = by survival level (a Beginner paddles with its head out, everyone else swims:
+    // head under, sprint, up for air), 'swim', 'paddle', or 'off' (the pathfinder's plain paddling, no diving).
+    swimming: 'auto',
     hotbar: true, // changing what it holds takes a keypress; things in the backpack take opening the inventory (hands.js)
     aimProfile: '', // a recording of your own aim (npm run record, then npm run analyze-motion): the bot turns at your speed and accuracy
     smoothTurning: true, // turn the head over a few ticks like a person instead of snapping (aiming and fights stay instant)
@@ -2769,6 +2774,8 @@ const SETTABLE = {
   'behavior.closeDoors': BOOL,
   'behavior.lively': BOOL,
   'behavior.hotbar': BOOL,
+  'behavior.imprecise': BOOL,
+  'behavior.swimming': oneOf('auto', 'swim', 'paddle', 'off'),
   'behavior.craftByHand': BOOL,
   'behavior.menuTime': BOOL,
   'behavior.watchWhileBusy': BOOL,
@@ -5813,8 +5820,11 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
     const aim = config.behavior.aimProfile ? safe(() => readJson(path.resolve(__dirname, config.behavior.aimProfile))) : null
     if (config.behavior.aimProfile && !Number.isFinite(aim?.aimSkill)) log.warn(`behavior.aimProfile: no usable aim measurements in ${config.behavior.aimProfile} (run npm run analyze-motion after recording some play).`)
     bot.setMaxListeners(Math.max(bot.getMaxListeners(), 40)) // many small layers listen to every tick
+    // Keys go out as they stand at the end of a tick (natural.js): layers that disagree within one don't flood the server.
+    installKeys(bot)
     installHumanInput(bot, {
       enabled: () => config.behavior.smoothTurning !== false,
+      loose: () => config.behavior.imprecise !== false,
       keyboard: () => config.behavior.humanKeys !== false,
       skill: () => (Number.isFinite(aim?.aimSkill) ? aim.aimSkill : safe(() => this.intelligence.skill('parkour')) ?? 0.5),
       precise: () => Boolean(this.reflexes?.busy || this.executor?.current?.name === 'parkour'),
@@ -5823,7 +5833,10 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
       // nothing at all to do the body fidgets too ('full'); waiting on something, only the head moves ('head').
       idle: () => {
         const c = this.executor?.current?.name
-        if (this.reflexes?.busy || bot.pathfinder?.isMoving?.() || bot.targetDigBlock || bot.currentWindow || bot._inMenu || this.executor?.paused || this.dead) return false
+        if (this.reflexes?.busy || bot.currentWindow || bot._inMenu || this.executor?.paused || this.dead) return false
+        // Standing at a block, digging: the crosshair wanders over it, and at plain mining the feet shift now and then.
+        if (bot.targetDigBlock && !bot.pathfinder?.isMoving?.()) return config.behavior.imprecise === false ? false : (c === 'mineBlock' ? 'work' : 'aim')
+        if (bot.pathfinder?.isMoving?.() || bot.targetDigBlock) return false
         if (!c || c === 'wait') return 'full'
         return HEAD_FREE.has(c) ? 'head' : false
       },
@@ -5867,6 +5880,18 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
     installNaturalStop(bot, { enabled: () => config.behavior.naturalStops !== false })
     installSmoothPaths(bot, { enabled: () => config.behavior.straightPaths !== false })
     installBodies(bot, { enabled: () => config.behavior.pushedByOthers !== false })
+    installClicks(bot, { enabled: () => config.behavior.imprecise !== false })
+    // Swimming (swim.js): head under and sprint across water, up for air, treading when it waits, diving for things
+    // on the bottom. Installed after the keyboard layer: it reads the keys as that layer leaves them each tick.
+    installSwimming(bot, {
+      enabled: () => config.behavior.swimming !== 'off' && config.behavior.swimming !== false && bot.game?.gameMode !== 'spectator',
+      style: () => {
+        const v = config.behavior.swimming
+        if (v === 'swim' || v === 'paddle') return v
+        return (safe(() => this.intelligence.level('survival')) ?? 3) >= 1 ? 'swim' : 'paddle'
+      },
+      busy: () => Boolean(this.reflexes?.busy)
+    })
     installDoors(bot, {
       enabled: () => config.behavior.closeDoors !== false,
       log,
@@ -5903,6 +5928,8 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
       if (id !== undefined) movements.blocksCantBreak.add(id)
     }
     avoidHazards(movements, bot.registry) // tripwires, magma, berry bushes, powder snow, campfires...
+    // Out of deep water at a sheer bank, which the planner can't do by itself (swim.js).
+    attachWaterMoves(movements, require('mineflayer-pathfinder/lib/move'), { enabled: () => config.behavior.swimming !== 'off' && config.behavior.swimming !== false })
     this.learning.movement.attach(movements) // steer around places where we died or got stuck
     this.parkour.attach(movements, bot) // skill-limited jumps, learns from every jump
     bot.pathfinder.setMovements(movements)

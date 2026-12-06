@@ -606,8 +606,7 @@ async function fight (ctx, entity, style, maxSeconds) {
           bot.setControlState('forward', false); bot.setControlState('sprint', false)
           bot.setControlState('back', d < 2.9)
           if (style.strafe && can('strafe')) {
-            if (now > s.nextStrafeSwitch) { s.strafeDir = s.strafeDir === 'left' ? 'right' : 'left'; s.nextStrafeSwitch = now + 400 + Math.random() * 600 }
-            setStrafe(s.strafeDir)
+            setStrafe(strafeStep(s, now, prof.skill))
           } else setStrafe(null)
         }
         await abortableSleep(50, signal)
@@ -641,11 +640,7 @@ async function fight (ctx, entity, style, maxSeconds) {
         bot.setControlState('forward', Boolean(wantForward || tactics.rush))
         bot.setControlState('sprint', Boolean(wantForward || tactics.rush))
         if (style.strafe && can('strafe') && !tactics.rush) {
-          if (now > s.nextStrafeSwitch) {
-            s.strafeDir = s.strafeDir === 'left' ? 'right' : 'left'
-            s.nextStrafeSwitch = now + 400 + Math.random() * 600
-          }
-          setStrafe(s.strafeDir)
+          setStrafe(strafeStep(s, now, prof.skill))
         } else {
           setStrafe(null)
         }
@@ -810,8 +805,9 @@ async function shoot (ctx, target, kit, s, style, prof = FULL_PROFILE) {
   s.lastSwap = Date.now()
   const profile = PROJECTILES[crossbow ? 'crossbow' : 'arrow']
   const strafe = (on) => {
-    bot.setControlState('left', on && s.strafeDir === 'left')
-    bot.setControlState('right', on && s.strafeDir === 'right')
+    const dir = on ? strafeStep(s, Date.now(), prof.skill, Math.random, 1.3) : null
+    bot.setControlState('left', dir === 'left')
+    bot.setControlState('right', dir === 'right')
   }
 
   if (crossbow) {
@@ -833,7 +829,6 @@ async function shoot (ctx, target, kit, s, style, prof = FULL_PROFILE) {
     if (target.position.distanceTo(bot.entity.position) < 3.5 && !style.ranged) { bot.deactivateItem(); return false } // too close: switch to melee
     const aim = aimAtEntity(bot, target, profile)
     if (aim) await bot.look(aim.yaw, aim.pitch, true)
-    if (Date.now() > s.nextStrafeSwitch) { s.strafeDir = s.strafeDir === 'left' ? 'right' : 'left'; s.nextStrafeSwitch = Date.now() + 700 }
     strafe(true)
     await abortableSleep(50, signal)
   }
@@ -1002,6 +997,27 @@ function opponentPower (entity) {
 }
 
 /**
+ * Which way to strafe right now: 'left', 'right' or null. Nobody swaps sides on a metronome: a side is held for a
+ * few tenths of a second mostly and now and then for well over a second, sometimes the same side is taken again,
+ * and between two sides the fingers are briefly on neither key (longer and more often for an unpractised player).
+ * `s` carries strafeDir, nextStrafeSwitch and strafePause between calls; `slow` stretches the holds (drawing a bow).
+ */
+function strafeStep (s, now, skill = 0.5, rnd = Math.random, slow = 1) {
+  if (now <= s.nextStrafeSwitch) return s.strafePause ? null : s.strafeDir
+  const k = Math.max(0, Math.min(1, Number.isFinite(skill) ? skill : 0.5))
+  if (!s.strafePause && s.nextStrafeSwitch && rnd() < 0.06 + 0.24 * (1 - k)) {
+    s.strafePause = true
+    s.nextStrafeSwitch = now + 80 + rnd() * (140 + 260 * (1 - k))
+    return null
+  }
+  s.strafePause = false
+  if (rnd() < 0.84) s.strafeDir = s.strafeDir === 'left' ? 'right' : 'left'
+  const n = Math.sqrt(-2 * Math.log(Math.max(1e-9, rnd()))) * Math.cos(2 * Math.PI * rnd())
+  s.nextStrafeSwitch = now + Math.min(1900, (330 + 320 * rnd()) * Math.exp(0.45 * n)) * slow
+  return s.strafeDir
+}
+
+/**
  * How bold to be (0..1): only players with real skill who out-gear the opponent (or are simply better)
  * get bold. Below "mediocre" it is 0, so beginners stay careful and keep their old habits.
  */
@@ -1044,5 +1060,4 @@ function describeKit (bot) {
 
 module.exports = {
   fight, shoot, canSee, readKit, describeKit, armorCut, availableStyles, gearPower, ownPower, opponentPower, boldness, attackCooldown, potionType, hasEffect, isBlocking, solveAim,
-  throwItem, consume, douse, pearlEscape, hold, isOnFire, PROJECTILES, UNDEAD, MOB_TACTICS, ActionError
-}
+  throwItem, consume, douse, pearlEscape, hold, isOnFire, PROJECTILES, UNDEAD, MOB_TACTICS, ActionError, strafeStep }

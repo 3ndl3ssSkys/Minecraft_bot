@@ -5,14 +5,17 @@
  *
  * Mineflayer's bot.equip already uses the real slots: something on the hotbar is selected, something in the
  * backpack is moved onto the hotbar first. What it leaves out is the time and the hands:
- *   - a hotbar item is a number key or a turn of the wheel: a fraction of a second, shorter for practised players;
- *   - now and then the wrong neighbour gets picked first and corrected (mostly beginners, mostly under pressure);
+ *   - a hotbar item is a number key or a turn of the wheel: a fraction of a second, shorter for practised players.
+ *     With the wheel every slot on the way is held for a moment, and sometimes it rolls one too far and comes back;
+ *   - now and then the wrong thing gets picked first and corrected (mostly beginners, mostly under pressure): the
+ *     key next to the right one, or something on the bar that looks like it (the axe instead of the pickaxe);
  *   - an item in the backpack means opening the inventory, finding it and putting it on the bar: half a second for
  *     a good player, well over a second for a beginner. In a fight that is a long time, which is why players keep
  *     what they fight with on the bar (habits.js sorts the bar; this is what makes that matter).
- * Changes of hand happen one after another, never two at once. Reflex saves and parkour (`precise()`) go straight
- * through: those have their own timing and fumbles (reflexes.js). Armour and the off hand are untouched here (the
- * executor's menu time covers them).
+ *   - armour and the off hand take hands too: the swap key for something already on the bar, a visit to the
+ *     inventory otherwise.
+ * Changes happen one after another, never two at once. Reflex saves and parkour (`precise()`) go straight
+ * through: those have their own timing and fumbles (reflexes.js).
  */
 
 const rand = (a, b) => a + Math.random() * (b - a)
@@ -32,6 +35,33 @@ function packTime (skill) {
 function fumbleChance (skill, pressure = false) {
   return 0.12 * (1 - skill) * (1 - skill) + (pressure ? 0.05 * (1 - skill) : 0)
 }
+/** Time to put something on (armour) or into the other hand (ms): the swap key from the bar, the inventory otherwise. */
+function wearTime (skill, onBar, offHand) {
+  if (onBar) return (offHand ? 2 : 2.4) * (190 - 120 * skill) * rand(0.8, 1.25) // select it, then swap (or right-click to wear)
+  return (offHand ? 0.7 : 0.85) * packTime(skill)
+}
+/** Does the wheel get used for this switch (a neighbour mostly, far slots by number key)? */
+function usesWheel (steps, rnd = Math.random) {
+  return rnd() < (steps <= 1 ? 0.6 : steps === 2 ? 0.45 : steps === 3 ? 0.2 : 0.05)
+}
+/** The slots the wheel passes from `cur` to `target` the short way round, the target last. */
+function wheelPath (cur, target) {
+  const fwd = (target - cur + 9) % 9
+  const dir = fwd <= 9 - fwd ? 1 : -1
+  const out = []
+  for (let c = cur; c !== target;) { c = (c + dir + 9) % 9; out.push(c) }
+  return out
+}
+/** What kind of thing an item looks like at a glance (for grabbing the wrong one). */
+function lookOf (name) {
+  const n = String(name || '')
+  const tool = n.match(/_(pickaxe|axe|shovel|hoe|sword)$/)
+  if (tool) return 'tool:' + n.slice(0, -tool[0].length)
+  if (/_(planks|log|wood)$/.test(n)) return 'wood'
+  if (/^(cobblestone|stone|cobbled_deepslate|andesite|diorite|granite|tuff)$/.test(n)) return 'stone'
+  if (/^(cooked_|raw_)?(beef|porkchop|mutton|chicken|rabbit|cod|salmon)$/.test(n) || /^cooked_/.test(n)) return 'meat'
+  return null
+}
 
 /**
  * @param {object} o
@@ -39,6 +69,7 @@ function fumbleChance (skill, pressure = false) {
  *   skill()     0..1 (how practised its hands are)
  *   precise()   true while a reflex or a parkour run needs the hands at once
  *   pressure()  true in a fight or in danger (more slips)
+ *   wheel()     false to always use number keys (default: the wheel for nearby slots, as most players do)
  */
 function installHands (bot, o = {}) {
   if (bot._hands) return bot._hands
@@ -46,8 +77,10 @@ function installHands (bot, o = {}) {
   const skill = () => { const v = Number(safe(o.skill)); return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0.5 }
   const precise = o.precise || (() => false)
   const pressure = o.pressure || (() => false)
+  const wheel = o.wheel || (() => true)
   const raw = bot.equip.bind(bot)
-  const stats = { keys: 0, fromPack: 0, slips: 0, direct: 0 }
+  const stats = { keys: 0, wheel: 0, overshoots: 0, fromPack: 0, slips: 0, lookalikes: 0, worn: 0, direct: 0 }
+  const select = (slot) => { try { if (bot.quickBarSlot !== slot) bot.setQuickBarSlot(slot) } catch { /* fine */ } }
   let queue = Promise.resolve()
 
   const find = (it) => {
@@ -57,7 +90,24 @@ function installHands (bot, o = {}) {
   }
 
   bot.equip = function (item, destination) {
-    if ((destination && destination !== 'hand') || !safe(enabled) || safe(precise)) { stats.direct++; return raw(item, destination) }
+    if (!safe(enabled) || safe(precise)) { stats.direct++; return raw(item, destination) }
+    if (destination && destination !== 'hand') {
+      // Armour or the off hand: the same hands, so it waits its turn and takes its time.
+      let w = item
+      if (typeof w === 'number') w = bot.inventory.items().find((i) => i.type === item) || null
+      if (!w || typeof w !== 'object' || !Number.isInteger(w.slot)) { stats.direct++; return raw(item, destination) }
+      const wear = async () => {
+        if (safe(precise)) return raw(w, destination)
+        const now = find(w)
+        if (!now) return raw(w, destination)
+        stats.worn++
+        await sleep(wearTime(skill(), now.slot >= HOTBAR_START && now.slot <= HOTBAR_END, destination === 'off-hand'))
+        return raw(find(w) || w, destination)
+      }
+      const q = queue.then(wear, wear)
+      queue = q.catch(() => {})
+      return q
+    }
     let it = item
     if (typeof it === 'number') it = bot.inventory.items().find((i) => i.type === item) || null
     if (!it || typeof it !== 'object' || !Number.isInteger(it.slot)) return raw(item, destination)
@@ -72,20 +122,44 @@ function installHands (bot, o = {}) {
         const target = now.slot - HOTBAR_START
         const cur = bot.quickBarSlot ?? 0
         const steps = Math.min((target - cur + 9) % 9, (cur - target + 9) % 9)
-        await sleep(keyTime(s, steps))
-        if (Math.random() < fumbleChance(s, safe(pressure))) {
-          // The finger lands one key over; the wrong thing is in hand for a moment.
-          const wrong = (target + (Math.random() < 0.5 ? 1 : 8)) % 9
-          if (wrong !== cur) {
-            stats.slips++
-            try { bot.setQuickBarSlot(wrong) } catch { /* fine */ }
-            await sleep(150 + 260 * (1 - s) * rand(0.6, 1.2))
+        if (steps > 0 && safe(wheel) !== false && usesWheel(steps)) {
+          // The wheel: every slot on the way is in hand for a moment, and now and then it rolls one past.
+          stats.wheel++
+          await sleep((150 - 80 * s) * rand(0.7, 1.3))
+          const way = wheelPath(cur, target)
+          for (let k = 0; k < way.length - 1; k++) { select(way[k]); await sleep(rand(35, 80)) }
+          if (Math.random() < 0.04 + 0.16 * (1 - s) + (safe(pressure) ? 0.06 : 0)) {
+            const dir = way.length > 1 ? (way[way.length - 1] - way[way.length - 2] + 9) % 9 : (target - cur + 9) % 9
+            stats.overshoots++
+            select(target)
+            await sleep(rand(30, 70))
+            select((target + (dir === 1 ? 1 : 8)) % 9)
+            await sleep(120 + 200 * (1 - s) * rand(0.6, 1.2))
+          }
+        } else {
+          await sleep(keyTime(s, steps))
+          if (Math.random() < fumbleChance(s, safe(pressure))) {
+            // The finger lands one key over, or on the thing that looks like it; the wrong one is in hand for a moment.
+            let wrong = (target + (Math.random() < 0.5 ? 1 : 8)) % 9
+            const look = lookOf(now.name)
+            if (look && Math.random() < 0.5) {
+              const alike = []
+              for (let k = 0; k < 9; k++) { const o2 = bot.inventory.slots[HOTBAR_START + k]; if (k !== target && k !== cur && o2 && lookOf(o2.name) === look) alike.push(k) }
+              if (alike.length) { wrong = alike[Math.floor(Math.random() * alike.length)]; stats.lookalikes++ }
+            }
+            if (wrong !== cur) {
+              stats.slips++
+              select(wrong)
+              await sleep(150 + 260 * (1 - s) * rand(0.6, 1.2))
+            }
           }
         }
         stats.keys++
       } else {
         stats.fromPack++
-        await sleep(packTime(s))
+        // Not where it thought: a look over the rows before it is found (beginners, and anyone in a hurry).
+        const lost = Math.random() < fumbleChance(s, safe(pressure)) * 1.5
+        await sleep(packTime(s) * (lost ? rand(1.4, 1.9) : 1))
       }
       if (safe(precise)) return raw(it, 'hand')
       now = find(it)
@@ -101,4 +175,4 @@ function installHands (bot, o = {}) {
 
 function safe (fn) { try { return fn ? fn() : undefined } catch { return undefined } }
 
-module.exports = { installHands, keyTime, packTime, fumbleChance }
+module.exports = { installHands, keyTime, packTime, fumbleChance, wearTime, usesWheel, wheelPath, lookOf }

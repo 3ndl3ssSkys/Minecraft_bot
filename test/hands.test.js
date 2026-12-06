@@ -3,12 +3,13 @@
 // Covers: changing the held item takes a keypress (hotbar) or opening the inventory (backpack); slips; reflexes go straight through
 const path = require('path')
 const assert = require('assert')
-const { installHands, keyTime, packTime, fumbleChance } = require(path.join(__dirname, '..', 'hands.js'))
+const { installHands, keyTime, packTime, fumbleChance, wearTime, usesWheel, wheelPath, lookOf } = require(path.join(__dirname, '..', 'hands.js'))
 
 function mk (o = {}) {
   const slots = new Array(46).fill(null)
   const put = (slot, name, type) => { slots[slot] = { slot, name, type } }
   put(36, 'stone_sword', 1); put(37, 'stone_pickaxe', 2); put(40, 'bread', 3); put(12, 'bow', 4); put(5, 'iron_helmet', 5)
+  put(43, 'stone_axe', 6); put(20, 'shield', 7); put(41, 'totem_of_undying', 8)
   const log = []
   const bot = {
     quickBarSlot: 0,
@@ -37,7 +38,7 @@ const time = async (fn) => { const t0 = Date.now(); await fn(); return Date.now(
   assert.ok(fumbleChance(1) === 0 && fumbleChance(0) > 0.1 && fumbleChance(0.3, true) > fumbleChance(0.3))
 
   // On the bar: a keypress.
-  const a = mk({ skill: () => 0.9 })
+  const a = mk({ skill: () => 0.9, wheel: () => false })
   const t1 = await time(() => a.bot.equip(a.slots[37], 'hand'))
   assert.equal(a.bot.quickBarSlot, 1)
   assert.ok(t1 >= 50 && t1 < 300, `a hotbar switch takes a moment (${t1} ms)`)
@@ -53,23 +54,53 @@ const time = async (fn) => { const t0 = Date.now(); await fn(); return Date.now(
   const t3 = await time(() => slow.bot.equip(slow.slots[12], 'hand'))
   assert.ok(t3 > 900, `a beginner hunts for it (${t3} ms)`)
 
-  // A reflex doesn't wait, and armour isn't a hand matter.
+  // A reflex doesn't wait, for the hand or for anything else.
   const r = mk({ skill: () => 0, precise: () => true })
   assert.ok(await time(() => r.bot.equip(r.slots[12], 'hand')) < 30)
-  const arm = mk({ skill: () => 0 })
-  assert.ok(await time(() => arm.bot.equip(arm.slots[5], 'head')) < 30)
+  assert.ok(await time(() => r.bot.equip(r.slots[41], 'off-hand')) < 30, 'a totem by reflex is at once')
+  // Armour and the off hand take hands too: the inventory for a helmet in the backpack, two keys for a totem on the bar.
+  assert.ok(wearTime(1, true, true) < 200 && wearTime(0, false, false) > 800 && wearTime(0.5, true, true) < wearTime(0.5, false, true))
+  const arm = mk({ skill: () => 0.5 })
+  const tHelmet = await time(() => arm.bot.equip(arm.slots[5], 'head'))
+  assert.ok(tHelmet > 350, `putting a helmet on means opening the inventory (${tHelmet} ms)`)
+  const tTotem = await time(() => arm.bot.equip(arm.slots[41], 'off-hand'))
+  assert.ok(tTotem > 120 && tTotem < tHelmet, `a totem from the bar into the other hand is quicker (${tTotem} ms)`)
+  assert.deepEqual(arm.log.filter((l) => l.startsWith('equip')), ['equip iron_helmet head', 'equip totem_of_undying off-hand'])
+  assert.equal(arm.bot._hands.stats.worn, 2)
   const off = mk({ skill: () => 0, enabled: () => false })
   assert.ok(await time(() => off.bot.equip(off.slots[12], 'hand')) < 30)
 
   // A slip: the neighbour first, then the right one.
   const rnd = Math.random
   Math.random = () => 0.01
-  const f = mk({ skill: () => 0 })
+  const f = mk({ skill: () => 0, wheel: () => false })
   await f.bot.equip(f.slots[40], 'hand')
-  Math.random = rnd
   assert.equal(f.bot.quickBarSlot, 4, 'ends on the right slot')
   assert.ok(f.log.some((l) => l === 'key 5' || l === 'key 3'), `the wrong neighbour was in hand for a moment (${f.log.join(', ')})`)
   assert.equal(f.bot._hands.stats.slips, 1)
+  // Or the thing that looks like it: the axe instead of the pickaxe.
+  const g = mk({ skill: () => 0, wheel: () => false })
+  g.bot.quickBarSlot = 4
+  await g.bot.equip(g.slots[37], 'hand')
+  assert.equal(g.bot.quickBarSlot, 1)
+  assert.ok(g.log.includes('key 0') || g.log.includes('key 7'), `the sword or the axe first (${g.log.join(', ')})`)
+  assert.equal(g.bot._hands.stats.lookalikes, 1)
+  assert.equal(lookOf('stone_pickaxe'), lookOf('stone_axe'))
+  assert.notEqual(lookOf('stone_pickaxe'), lookOf('iron_pickaxe'))
+  assert.equal(lookOf('bread'), null)
+
+  // The wheel: every slot on the way is in hand for a moment, and it can roll one too far.
+  assert.deepEqual(wheelPath(0, 3), [1, 2, 3])
+  assert.deepEqual(wheelPath(1, 7), [0, 8, 7], 'the short way round')
+  assert.deepEqual(wheelPath(8, 0), [0])
+  assert.ok(usesWheel(1, () => 0.5) && !usesWheel(4, () => 0.5), 'a neighbour by wheel, a far slot by number')
+  const wh = mk({ skill: () => 0 })
+  await wh.bot.equip(wh.slots[40], 'hand') // Math.random is still 0.01: wheel, and one notch too far
+  Math.random = rnd
+  assert.equal(wh.bot.quickBarSlot, 4)
+  assert.deepEqual(wh.log.filter((l) => l.startsWith('key')), ['key 1', 'key 2', 'key 3', 'key 4', 'key 5'], wh.log.join(', '))
+  assert.equal(wh.bot._hands.stats.wheel, 1)
+  assert.equal(wh.bot._hands.stats.overshoots, 1)
 
   // Two changes asked at once happen one after the other, in order.
   const q = mk({ skill: () => 1 })

@@ -5,11 +5,17 @@
  *
  *   stops     The pathfinder ends every walk by zeroing its speed and snapping to the middle of the block
  *             (its fullStop). A person lets go of the keys and slides the last quarter block. Here an arrival keeps
- *             its momentum and its position; lining up to dig or place still stops hard, as careful players do.
+ *             its momentum and its position, and so does walking up to something to dig or a door to open; only
+ *             putting a block down still stops hard on the spot the planner counted on.
  *   routes    The pathfinder walks from block centre to block centre, so a trip across a field is a staircase of
  *             straight and diagonal bits. smoothPath turns open stretches into straight lines at any angle, with
  *             waypoints a block apart so everything that reads the path (sprint, stuck checks, the camera) still works.
- *             Only where the whole body stays over solid, harmless floor: never beside a drop, lava or a doorway.
+ *             Only where the whole body stays over solid, harmless floor: never over a drop, lava or a doorway.
+ *             Floors that aren't full blocks count when they can be walked without a jump (paths, farmland, slabs,
+ *             carpets, soul sand: steps of up to 0.6), and so does open water, for swimming straight across.
+ *   keys      Two layers that disagree about a key within one tick (the pathfinder lets go of sprint, the keyboard
+ *             layer presses it again) sent the server a stop and a start twenty times a second. installKeys sends
+ *             only what the key ends the tick as.
  *   bodies    Entities push each other in Minecraft: stand in a crowd and you get shuffled. The physics library
  *             leaves that out, so the bot walked through people and couldn't be nudged. installBodies adds the
  *             game's own push (0.05 blocks a tick, along the line between the two).
@@ -27,41 +33,100 @@ const GROUND_SLIDE = 1.2 // blocks travelled per block/tick of speed after the k
 function blockAt (bot, x, y, z) {
   try { return bot.blockAt(new Vec3(Math.floor(x), Math.floor(y), Math.floor(z))) } catch { return null }
 }
+const WATER = /^(water|kelp|kelp_plant|seagrass|tall_seagrass)$/
 const fullCube = (b) => Boolean(b && b.boundingBox === 'block' && (!b.shapes || (b.shapes.length === 1 && b.shapes[0][0] === 0 && b.shapes[0][1] === 0 && b.shapes[0][2] === 0 && b.shapes[0][3] === 1 && b.shapes[0][4] === 1 && b.shapes[0][5] === 1)))
 const open = (b) => Boolean(b && b.boundingBox === 'empty' && !HAZARD_IN.test(b.name))
 
-/** May a body stand in this column at feet level y: solid harmless floor, nothing at feet and head height? */
-function cellOk (bot, cx, y, cz, movements = null) {
-  const floor = blockAt(bot, cx, y - 1, cz)
-  if (!fullCube(floor) || HAZARD_FLOOR.test(floor.name)) return false
-  const feet = blockAt(bot, cx, y, cz)
-  const head = blockAt(bot, cx, y + 1, cz)
-  if (!open(feet) || !open(head)) return false
-  if (movements) {
-    if (movements.blocksToAvoid?.has(feet.type) || movements.blocksToAvoid?.has(floor.type) || movements.blocksToAvoid?.has(head.type)) return false
-    for (const fn of movements.exclusionAreasStep || []) { try { if (fn(feet) > 0) return false } catch { return false } }
+/**
+ * How high a block's top stands in its cell, where a whole body can rest on it: { lo, hi } (0-1), or null when it
+ * isn't something to stand on. Stairs give both of their steps; posts, walls and fences give null.
+ */
+function tops (b) {
+  if (!b || b.boundingBox !== 'block') return null
+  const sh = b.shapes
+  if (!sh || !sh.length) return { lo: 1, hi: 1 }
+  let hi = 0
+  let lo = null
+  for (const s of sh) {
+    hi = Math.max(hi, s[4])
+    if (s[0] <= 0.001 && s[2] <= 0.001 && s[3] >= 0.999 && s[5] >= 0.999) lo = Math.max(lo ?? 0, s[4]) // covers the whole cell
   }
-  return true
+  if (lo === null || hi > 1.001) return null
+  return { lo, hi }
 }
 
-/** Can the whole body walk the straight line a → b at feet level y (with a little room to spare)? */
-function clearLine (bot, a, b, y, movements = null, cache = new Map()) {
+/**
+ * Where a body stands in this column at node level y: { lo, hi } as heights in the world, or null when it can't.
+ * On land: a floor it can rest on (a full block, or a path, farmland, slab or stair top no more than 0.6 lower),
+ * maybe something low in the feet cell (a carpet, a bottom slab, thin snow), and room for the head. `wet` is the
+ * rule for swimming along the surface instead: water at y, air above, nothing nasty below.
+ */
+function standAt (bot, cx, y, cz, movements = null, wet = false) {
+  const floor = blockAt(bot, cx, y - 1, cz)
+  const feet = blockAt(bot, cx, y, cz)
+  const head = blockAt(bot, cx, y + 1, cz)
+  if (!floor || !feet || !head) return null
+  let at
+  if (wet) {
+    if (!WATER.test(feet.name) || !open(head) || /magma|bubble_column|lava/.test(floor.name)) return null
+    at = { lo: y, hi: y }
+  } else {
+    if (HAZARD_FLOOR.test(floor.name) || !open(head)) return null
+    if (open(feet)) {
+      const t = tops(floor)
+      if (!t || t.lo < 0.4) return null
+      at = { lo: y - 1 + t.lo, hi: y - 1 + t.hi }
+    } else {
+      const t = tops(feet) // something low to step onto
+      if (!t || t.hi > 0.6 || HAZARD_IN.test(feet.name) || HAZARD_FLOOR.test(feet.name) || floor.boundingBox !== 'block') return null
+      at = { lo: y + t.lo, hi: y + t.hi }
+      if (t.hi > 0.2) { const over = blockAt(bot, cx, y + 2, cz); if (!over || over.boundingBox === 'block') return null }
+    }
+  }
+  if (movements) {
+    if (movements.blocksToAvoid?.has(feet.type) || movements.blocksToAvoid?.has(floor.type) || movements.blocksToAvoid?.has(head.type)) return null
+    for (const fn of movements.exclusionAreasStep || []) { try { if (fn(feet) > 0) return null } catch { return null } }
+  }
+  return at
+}
+
+/** May a body stand in this column at feet level y: harmless floor, room at feet and head height? */
+function cellOk (bot, cx, y, cz, movements = null, wet = false) {
+  return Boolean(standAt(bot, cx, y, cz, movements, wet))
+}
+
+const STEP = 0.6 // what the game walks up without a jump
+
+/**
+ * Can the whole body walk the straight line a → b at node level y? `margin` is the room to spare on each side
+ * (wider for a walker that doesn't hold its line exactly), `wet` the swimming rule (default: is b in water?).
+ * Every cell under the body must hold it, and no step up along the way may be higher than the game climbs itself.
+ */
+function clearLine (bot, a, b, y, movements = null, cache = new Map(), { margin = 0.08, wet = null } = {}) {
   const dx = b.x - a.x
   const dz = b.z - a.z
   const len = Math.hypot(dx, dz)
   const steps = Math.max(1, Math.ceil(len / 0.2))
-  const r = BODY + 0.08
+  const r = BODY + margin
+  if (wet === null) wet = WATER.test(blockAt(bot, b.x, y, b.z)?.name || '')
+  let lastLo = null
   for (let s = 0; s <= steps; s++) {
     const x = a.x + dx * s / steps
     const z = a.z + dz * s / steps
+    let lo = -Infinity
+    let hi = -Infinity
     for (let cx = Math.floor(x - r); cx <= Math.floor(x + r); cx++) {
       for (let cz = Math.floor(z - r); cz <= Math.floor(z + r); cz++) {
-        const key = `${cx},${cz}`
-        let ok = cache.get(key)
-        if (ok === undefined) { ok = cellOk(bot, cx, y, cz, movements); cache.set(key, ok) }
-        if (!ok) return false
+        const key = `${cx},${cz},${wet ? 1 : 0}`
+        let at = cache.get(key)
+        if (at === undefined) { at = standAt(bot, cx, y, cz, movements, wet); cache.set(key, at) }
+        if (!at) return false
+        lo = Math.max(lo, at.lo)
+        hi = Math.max(hi, at.hi)
       }
     }
+    if (lastLo !== null && hi - lastLo > STEP + 0.001) return false
+    lastLo = lo
   }
   return true
 }
@@ -84,14 +149,20 @@ function smoothPath (bot, path, { maxSeg = 24, movements = bot.pathfinder?.movem
   const cache = new Map()
   let cacheY = null
   while (i < path.length - 1) {
-    const y = Math.floor(anchor.y + 0.01)
+    // The level the planner would call this spot: a node's own, and for the bot the cell its feet are in (half a
+    // block is added, so a path or a slab under it gives the cell above; in water, the top of the water).
+    let y = onGrid ? Math.floor(anchor.y + 0.01) : Math.floor(anchor.y + 0.51)
+    let wet = WATER.test(blockAt(bot, anchor.x, y, anchor.z)?.name || '')
+    if (!onGrid && !wet && WATER.test(blockAt(bot, anchor.x, y - 1, anchor.z)?.name || '') && bot.entity.isInWater) { wet = true; y-- }
+    if (wet && !onGrid) for (let k = 0; k < 3 && WATER.test(blockAt(bot, anchor.x, y + 1, anchor.z)?.name || ''); k++) y++
     if (cacheY !== y) { cache.clear(); cacheY = y }
     let best = -1
     if (!onGrid || plain(anchor)) {
       for (let j = i; j < path.length && j - i < maxSeg; j++) {
         const n = path[j]
         if (!plain(n) || Math.floor(n.y + 0.01) !== y) break
-        if (j > i && clearLine(bot, anchor, n, y, movements, cache)) best = j
+        if (WATER.test(blockAt(bot, n.x, y, n.z)?.name || '') !== wet) break // a line stays on land or in the water
+        if (j > i && clearLine(bot, anchor, n, y, movements, cache, { wet })) best = j
       }
     }
     if (best > i) {
@@ -139,8 +210,19 @@ function installNaturalStop (bot, { enabled = () => true } = {}) {
   let path = null
   let inTick = false
   let before = null
-  const stats = { kept: 0, hard: 0 }
+  const stats = { kept: 0, hard: 0, soft: 0 }
+  let doorNode = null // the node whose door it is walking up to
   bot.on('path_update', (r) => { path = r?.path || null })
+  // Walking up to something to dig, or a door to open, needs no parade halt: a person is still moving when the
+  // first swing lands. Putting a block down is different (the planner counted on the exact spot), and so is a jump.
+  const softWork = (node) => {
+    if (!node || node.parkour) return false
+    const places = node.toPlace || []
+    if (places.some((p) => !p.useOne)) return false
+    if (bot.pathfinder?.isBuilding?.()) return node === doorNode // the door itself has left the list by now
+    doorNode = places.length ? node : null
+    return true
+  }
   bot.prependListener('physicsTick', () => { inTick = true; before = null })
   const clear = bot.clearControlStates.bind(bot)
   bot.clearControlStates = function () {
@@ -157,16 +239,100 @@ function installNaturalStop (bot, { enabled = () => true } = {}) {
     if (e.velocity.x !== 0 || e.velocity.z !== 0) return // the keys were cleared, but nothing stopped it dead
     const moved = e.position.x !== b.x || e.position.z !== b.z
     if (!moved && !b.vx && !b.vz) return
-    const working = bot.pathfinder?.isMining?.() || bot.pathfinder?.isBuilding?.() || (path && path.length && !plain(path[0]))
-    if (working || !e.onGround || !safeToSlide(bot, b, Math.floor(e.position.y + 0.01))) { stats.hard++; return }
+    const next = path && path.length ? path[0] : null
+    const working = bot.pathfinder?.isMining?.() || bot.pathfinder?.isBuilding?.() || (next && !plain(next))
+    if (working && !softWork(next)) { stats.hard++; return }
+    if (e.isInWater && !e.isInLava) {
+      // In water nothing stops dead either: it drifts the last bit (the water does the braking).
+      const end = blockAt(bot, b.x + b.vx * 4, e.position.y + 0.4, b.z + b.vz * 4)
+      if (!end || !WATER.test(end.name)) { stats.hard++; return }
+    } else if (!e.onGround || !safeToSlide(bot, b, Math.floor(e.position.y + 0.51))) { stats.hard++; return }
     e.velocity.x = b.vx
     e.velocity.z = b.vz
     e.position.x = b.x
     e.position.z = b.z
-    stats.kept++
+    if (working) stats.soft++; else stats.kept++
   })
   bot._naturalStop = { stats }
   return bot._naturalStop
+}
+
+/**
+ * Keys the way a keyboard sends them: what a key is at the end of a tick, not every change of mind on the way.
+ * Mineflayer writes a packet the moment sprint or sneak changes, so two layers that disagree within one tick (the
+ * pathfinder lets go of sprint, the keyboard layer presses it again; in water the other way round) told the server
+ * stop-start twenty times a second. Here those two keys are held back until the tick's handlers are done, and only
+ * a real change goes out. Reading a key gives what was asked for last.
+ */
+function installKeys (bot) {
+  if (bot._keys) return bot._keys
+  const setRaw = bot.setControlState.bind(bot)
+  const getRaw = bot.getControlState.bind(bot)
+  const pending = new Map()
+  const stats = { asked: 0, sent: 0 }
+  let queued = false
+  const flush = () => {
+    queued = false
+    for (const [k, v] of pending) {
+      try { if (getRaw(k) !== v) { stats.sent++; setRaw(k, v) } } catch { /* disconnected */ }
+    }
+    pending.clear()
+  }
+  bot.setControlState = function (control, state) {
+    if (control !== 'sprint' && control !== 'sneak') return setRaw(control, state)
+    if (typeof state !== 'boolean') return setRaw(control, state) // let it complain as it always did
+    stats.asked++
+    pending.set(control, state)
+    if (!queued) { queued = true; queueMicrotask(flush) }
+  }
+  bot.getControlState = function (control) {
+    return pending.has(control) ? pending.get(control) : getRaw(control)
+  }
+  bot._keys = { stats, flush, raw: setRaw }
+  return bot._keys
+}
+
+/** Where on a face (0-1 on each axis of the block) a click lands: near the middle, never the exact middle. */
+function clickPoint (face, rnd = Math.random) {
+  const g = () => Math.sqrt(-2 * Math.log(Math.max(1e-9, rnd()))) * Math.cos(2 * Math.PI * rnd())
+  const flat = () => Math.max(0.15, Math.min(0.85, 0.5 + g() * 0.14))
+  return {
+    x: face.x ? 0.5 + 0.5 * Math.sign(face.x) : flat(),
+    // On a side face the height decides which half a slab or stair lands in: stay in the lower half, where the
+    // exact middle counted too.
+    y: face.y ? 0.5 + 0.5 * Math.sign(face.y) : 0.2 + rnd() * 0.28,
+    z: face.z ? 0.5 + 0.5 * Math.sign(face.z) : flat()
+  }
+}
+
+/**
+ * Clicks land where a hand puts them. Mineflayer clicks the exact middle of the face (placing) or of the block
+ * (using it) every single time; no mouse does that twice. Here each click without a point of its own gets one near
+ * the middle of the face, and the look goes there with it.
+ */
+function installClicks (bot, { enabled = () => true } = {}) {
+  if (bot._clicks) return bot._clicks
+  const stats = { placed: 0, used: 0 }
+  if (typeof bot._genericPlace === 'function') {
+    const place = bot._genericPlace.bind(bot)
+    bot._genericPlace = function (ref, face, options = {}) {
+      if (!enabled() || !face || options.delta || options.half) return place(ref, face, options)
+      stats.placed++
+      const c = clickPoint(face)
+      return place(ref, face, { ...options, delta: new Vec3(c.x, c.y, c.z) })
+    }
+  }
+  if (typeof bot.activateBlock === 'function') {
+    const use = bot.activateBlock.bind(bot)
+    bot.activateBlock = function (block, direction, cursorPos, ...rest) {
+      if (!enabled() || cursorPos || !block) return use(block, direction, cursorPos, ...rest)
+      stats.used++
+      const c = clickPoint(direction || { x: 0, y: 1, z: 0 })
+      return use(block, direction, new Vec3(c.x, c.y, c.z), ...rest)
+    }
+  }
+  bot._clicks = { stats }
+  return bot._clicks
 }
 
 /** Straighten every path the pathfinder plans (see smoothPath). */
@@ -280,4 +446,4 @@ function installDoors (bot, { enabled = () => true, shouldClose = () => true, gl
   return bot._doors
 }
 
-module.exports = { smoothPath, clearLine, cellOk, safeToSlide, pushFrom, installNaturalStop, installSmoothPaths, installBodies, installDoors, DOOR }
+module.exports = { smoothPath, clearLine, cellOk, standAt, tops, installKeys, installClicks, clickPoint, safeToSlide, pushFrom, installNaturalStop, installSmoothPaths, installBodies, installDoors, DOOR }

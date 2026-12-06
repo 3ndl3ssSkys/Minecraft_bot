@@ -162,6 +162,11 @@ function pickKeys (camYaw, moveYaw) {
  *   idle()     'full' (nothing to do: glances and fidgets), 'head' or true (standing in some wait: glances only), false
  *   glanceAt() something worth a look right now (an entity), or null
  *   lively()   false to keep the head on the path while walking and the feet still when idle
+ *   loose()    false to hold every walked line exactly (behavior.imprecise): otherwise the heading is only as good
+ *              as a hand on a mouse, corrected when it has drifted, where there is room to drift
+ *
+ * idle() may also return 'work' while it stands digging: the crosshair wanders over the block and now and then it
+ * shifts its feet, as people do through a long dig ('aim': only the crosshair, for digs where the feet must stay).
  */
 function installHumanInput (bot, o = {}) {
   if (bot._human) return bot._human
@@ -170,6 +175,7 @@ function installHumanInput (bot, o = {}) {
   const precise = o.precise || (() => false)
   const combat = o.combat || (() => false)
   const keyboard = o.keyboard || (() => true)
+  const loose = () => !o.loose || safe(o.loose) !== false
   const raw = bot.look
   // Mineflayer sends a turn to the server at no more than `yawSpeed` (3 rad/s: 8.6° a tick), whatever the camera did
   // here. That flattened every quick flick into one even 172°/s sweep for anyone watching, and let clicks go out
@@ -208,18 +214,28 @@ function installHumanInput (bot, o = {}) {
     return { yaw: Math.atan2(-dx, -dz), pitch: Math.atan2(p.y + (h.point.height || 0) * 0.85 - (e.position.y + 1.62), Math.max(0.3, Math.hypot(dx, dz))) }
   }
   // Is the straight line to a node a few steps on walkable with the whole body (natural.clearLine)? Checked every few ticks.
-  const lineTo = { node: null, tick: 0, ok: false }
-  const openTo = (node) => {
+  const lineTo = { node: null, tick: 0, ok: false, roomy: false }
+  const checkLine = (node) => {
     const e = bot.entity
     if (!node || typeof bot.blockAt !== 'function') return false
     if (lineTo.node !== node || movingTicks - lineTo.tick >= 4 || movingTicks < lineTo.tick) {
       const y = Math.floor(node.y + 0.01) // the node's level: mid-hop the bot itself is a block higher
+      const level = e.position.y >= y - 1.01 && e.position.y < y + 1.4 // a path or slab under it, or the water it lies in, is a little lower
       lineTo.node = node
       lineTo.tick = movingTicks
-      lineTo.ok = e.position.y >= y - 0.01 && e.position.y < y + 1.4 && Boolean(safe(() => clearLine(bot, e.position, node, y, bot.pathfinder?.movements || null)))
+      lineTo.ok = level && Boolean(safe(() => clearLine(bot, e.position, node, y, bot.pathfinder?.movements || null)))
+      // Room to be a little off the line on either side: only there does it walk as loosely as people do.
+      lineTo.roomy = lineTo.ok && Boolean(safe(() => clearLine(bot, e.position, node, y, bot.pathfinder?.movements || null, new Map(), { margin: 0.55 })))
     }
     return lineTo.ok
   }
+  const openTo = (node) => checkLine(node)
+  const roomyTo = (node) => checkLine(node) && lineTo.roomy
+  // Where the hand is holding the camera while walking: not re-aimed every tick, but when it has drifted or after a while.
+  const aim = { yaw: null, until: 0 }
+  let workAt = null // the block it is digging, for the wandering crosshair
+  let nextDrift = 0
+  let nextShuffle = Date.now() + rand(2500, 8000)
   const endFidget = () => {
     if (fidgetKey) { try { bot.setControlState(fidgetKey, false) } catch { /* gone */ } }
     fidgetKey = null
@@ -270,7 +286,27 @@ function installHumanInput (bot, o = {}) {
     if (fidget && (pathing || job || pursuit)) endFidget()
     if (pathing) {
       movingTicks++
-      if (safe(precise) || exactSteering(bot, path)) { send(walk.moveYaw, 0); combo = null; hold = null; return }
+      if (safe(precise)) { send(walk.moveYaw, 0); combo = null; hold = null; return }
+      if ((e.isInWater || bot._swim?.state?.swimming) && !e.isInLava) {
+        // Water: swim.js has the keys (head under, sprint, out at the bank) and says where the eyes go; the camera
+        // turns toward the way ahead as on land. A beginner's paddle, or a block to dig, keeps the pathfinder's own steering.
+        const n0 = path && path[0]
+        const special = n0 && (n0.parkour || n0.toBreak?.length || n0.toPlace?.length)
+        const r = !special && bot._swim ? (safe(() => bot._swim.route(n0, path[1])) || { handled: false }) : { handled: false }
+        combo = null
+        hold = null
+        if (!r.handled) { send(walk.moveYaw, 0); return }
+        const sk = skill()
+        const far = lookAhead(e.position, path, walk.moveYaw, 6)
+        const goal = far.far && openTo(far.node) ? far.yaw : walk.moveYaw
+        const turn = wrap(goal - e.yaw)
+        const stepY = Math.sign(turn) * Math.min(Math.abs(turn) * (0.2 + 0.25 * sk) * rand(0.85, 1.15), (9 + 21 * sk) * DEG)
+        send(e.yaw + stepY, e.pitch + ((r.pitch || 0) - e.pitch) * 0.25)
+        for (const c of ['back', 'left', 'right']) bot.setControlState(c, false)
+        if (Math.abs(turn) > 75 * DEG) bot.setControlState('forward', false) // turn first: a swimmer goes where it faces
+        return
+      }
+      if (exactSteering(bot, path)) { send(walk.moveYaw, 0); combo = null; hold = null; return }
       const s = skill()
       const moving = bot.getControlState('forward') || bot.getControlState('back')
       // The feet head for a point a few steps on, not for the centre of the next block: chasing each block in turn
@@ -280,11 +316,20 @@ function installHumanInput (bot, o = {}) {
       const hopping = bot.getControlState('sprint') && (e.onGround === false || bot.getControlState('jump'))
       const ahead = lookAhead(e.position, path, walk.moveYaw, hopping ? 10 : 5)
       const feetYaw = ahead.far && openTo(ahead.node) ? ahead.yaw : walk.moveYaw
+      // Setting off with the way on well off to the side or behind: turn first, then go. Walking off at once had the
+      // keys make up the difference in 45° steps while the camera came round, and the first metres curved.
+      if (movingTicks <= 2 && !job && !hold && Math.abs(wrap(ahead.yaw - e.yaw)) > 55 * DEG) {
+        const pts = planFlick(e.yaw, e.pitch, ahead.yaw, -(22 - 14 * s) * DEG, s, 1, { react: false })
+        if (pts.length > 1) job = { pts, i: 0, resolve: () => {}, turnFirst: true }
+      }
       // A look at something while walking: the mouse goes there, the keys keep the feet on the path.
       if (job) {
         const [y, p] = job.pts[job.i++]
         send(y, p)
-        if (moving) applyKeys(y, feetYaw)
+        if (job.turnFirst && Math.abs(wrap(feetYaw - y)) > 35 * DEG) {
+          for (const c of ['forward', 'back', 'left', 'right', 'sprint']) bot.setControlState(c, false)
+          combo = null
+        } else if (moving) applyKeys(y, feetYaw)
         if (job.i >= job.pts.length) finish()
         return
       }
@@ -308,7 +353,18 @@ function installHumanInput (bot, o = {}) {
       walkPitch.drift += (gauss() * 0.4 - walkPitch.drift * 0.05) * DEG // the view wanders a little
       const base = -(22 - 14 * s) * DEG // where the eyes rest while walking: beginners watch their feet, good players the way ahead
       const targetPitch = Math.max(-0.9, Math.min(0.3, base + walkPitch.drift + ahead.slope))
-      const dy = wrap(ahead.yaw - e.yaw)
+      // The heading. A hand doesn't follow the line tick by tick: it sets a direction, a little off, holds it, and
+      // corrects when the way ahead has slid a few degrees to one side (sooner and finer the better the player).
+      // Only where there is room either side; by a wall, a drop or a doorway it lines up as carefully as before.
+      let headYaw = ahead.yaw
+      if (loose() && ahead.far && roomyTo(ahead.node)) {
+        if (aim.yaw === null || now > aim.until || Math.abs(wrap(ahead.yaw - aim.yaw)) > (2 + 5 * (1 - s)) * DEG) {
+          aim.yaw = ahead.yaw + gauss() * (0.6 + 2.2 * (1 - s)) * DEG
+          aim.until = now + rand(500, 1600)
+        }
+        headYaw = aim.yaw
+      } else aim.yaw = null
+      const dy = wrap(headYaw - e.yaw)
       const k = (0.22 + 0.3 * s) * rand(0.85, 1.15) // how much of the gap the mouse closes per tick
       const max = (10 + 30 * s) * DEG
       const stepY = Math.sign(dy) * Math.min(Math.abs(dy) * k, max)
@@ -319,6 +375,7 @@ function installHumanInput (bot, o = {}) {
     movingTicks = 0
     combo = null
     hold = null
+    aim.yaw = null
     // 2. A flick in progress.
     if (job) {
       const [y, p] = job.pts[job.i++]
@@ -355,7 +412,7 @@ function installHumanInput (bot, o = {}) {
     const mode = o.idle ? safe(o.idle) : false
     if (fidget) {
       // A small movement in progress: hold the key its few ticks, pause, step back.
-      if (mode !== 'full') { endFidget(); return }
+      if (mode !== 'full' && mode !== 'work') { endFidget(); return }
       const ph = fidget[0]
       if (ph.key && fidgetKey !== ph.key) { fidgetKey = ph.key; bot.setControlState(ph.key, true) }
       if (--ph.ticks <= 0) {
@@ -365,6 +422,34 @@ function installHumanInput (bot, o = {}) {
       }
       return
     }
+    if (mode === 'work' || mode === 'aim') {
+      // Standing at a block, digging. The crosshair doesn't sit on the exact middle of it: it lands somewhere on the
+      // block and wanders. And through a long dig the feet shift now and then: a short step to the side and back.
+      const b = bot.targetDigBlock
+      const now = Date.now()
+      if (!b || !lively()) return
+      const fresh = !workAt || !workAt.equals(b.position)
+      if (fresh) { workAt = b.position.clone(); nextDrift = now + rand(120, 450); nextShuffle = Math.max(nextShuffle, now + rand(1500, 5000)) }
+      if (now > nextDrift) {
+        nextDrift = now + rand(500, 1700)
+        const sk = skill()
+        const off = () => Math.max(-0.3, Math.min(0.3, gauss() * (0.2 - 0.08 * sk)))
+        const px = b.position.x + 0.5 + off()
+        const py = b.position.y + 0.5 + off()
+        const pz = b.position.z + 0.5 + off()
+        const dx = px - e.position.x
+        const dz = pz - e.position.z
+        const pts = planFlick(e.yaw, e.pitch, Math.atan2(-dx, -dz), Math.atan2(py - (e.position.y + 1.62), Math.hypot(dx, dz)), sk, 2, { react: false })
+        if (pts.length > 1) job = { pts, i: 0, resolve: () => {} }
+        return
+      }
+      if (mode === 'work' && now > nextShuffle && e.onGround && !e.isInWater) {
+        nextShuffle = now + rand(3000, 10000)
+        if (Math.random() < 0.6) fidget = planFidget(bot, { near: b.position.offset(0.5, 0.5, 0.5) })
+      }
+      return
+    }
+    workAt = null
     if (mode === 'full' && lively() && Date.now() > nextFidget) {
       nextFidget = Date.now() + rand(9000, 28000)
       fidget = planFidget(bot)
@@ -441,18 +526,20 @@ const ticksOf = (a, b) => Math.round(rand(a, b))
  * the knees. A flick through the hotbar or a swing at nothing happens here and now and returns null. Steps only
  * onto solid, harmless floor with room for the whole body (natural.clearLine).
  */
-function planFidget (bot) {
+function planFidget (bot, { near = null } = {}) {
   const e = bot.entity
   const r = Math.random()
-  if (r < 0.55) {
-    const y = Math.floor(e.position.y + 0.01)
-    for (const key of ['left', 'right', 'back', 'forward'].sort(() => Math.random() - 0.5)) {
+  if (r < 0.55 || near) {
+    const y = Math.floor(e.position.y + 0.51)
+    // At work (`near` is what it is working on): only a short step sideways or back, and never out of reach of it.
+    for (const key of (near ? ['left', 'right', 'back'] : ['left', 'right', 'back', 'forward']).sort(() => Math.random() - 0.5)) {
       const a = e.yaw + KEY_OFF[key]
       const to = { x: e.position.x - Math.sin(a) * 0.9, z: e.position.z - Math.cos(a) * 0.9 }
       if (!safe(() => clearLine(bot, e.position, to, y))) continue
-      const ticks = ticksOf(3, 5)
+      if (near && Math.hypot(to.x - near.x, e.position.y + 1.62 - near.y, to.z - near.z) > 4) continue
+      const ticks = near ? ticksOf(2, 3) : ticksOf(3, 5)
       const out = [{ key, ticks }]
-      if (Math.random() < 0.6) out.push({ key: null, ticks: ticksOf(8, 26) }, { key: OPPOSITE[key], ticks })
+      if (near || Math.random() < 0.6) out.push({ key: null, ticks: near ? ticksOf(4, 14) : ticksOf(8, 26) }, { key: OPPOSITE[key], ticks })
       return out
     }
     return null

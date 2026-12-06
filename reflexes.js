@@ -871,7 +871,8 @@ class Reflexes {
     if (e.isInLava || feet?.name === 'lava') return notice('lava', () => this.escapeLava(), 1500)
     if (eyes && WATERY.test(eyes.name) && bot.oxygenLevel !== undefined) {
       // Sharper players react to the air bar sooner.
-      const worry = 4 + Math.round(5 * agent.intelligence.skill('survival'))
+      // Down on purpose (swim.js watches the air against the way up): only step in when that has plainly failed.
+      const worry = bot._swim?.state?.diving ? 3 : 4 + Math.round(5 * agent.intelligence.skill('survival'))
       if (bot.oxygenLevel <= worry) return notice('drown', () => this.surface(), 4000)
     }
     if (eyes && eyes.boundingBox === 'block' && !/glass|leaves|ice/.test(eyes.name) && now - (agent.lastHurtAt || 0) < 1500) {

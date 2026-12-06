@@ -292,8 +292,9 @@ You can also pin a version with `"server": { "version": "26.1" }`. If you're kic
 | `riding.js` | Steering boats and horses: the vehicle's motion simulated on the bot's side, a route over water or land, the packets a player's game sends |
 | `ender.js` | The End: eyes of ender to the stronghold, the portal frame, the dragon fight, home through the fountain |
 | `spear.js` | Spears (1.21.11+): who uses one at all (a spear main, or someone who knows its tricks), and when to jab, charge or lunge |
-| `natural.js` | Moving like a person: straight lines across open ground, sliding to a stop, being pushed by others, closing doors behind it |
-| `hands.js` | Changing what it holds takes a hotbar key, or opening the inventory for things in the backpack |
+| `natural.js` | Moving like a person: straight lines across open ground (and over paths, farmland, carpets, slabs and water), sliding to a stop, being pushed by others, closing doors behind it, clicks that land near the middle of a face, sprint and sneak keys sent once a tick |
+| `hands.js` | Changing what it holds takes a hotbar key or the wheel, or opening the inventory for things in the backpack; armour and the off hand take time too; now and then the wrong thing is picked first |
+| `swim.js` | Swimming: head under and sprinting across water, coming up for air, treading water, diving to mine on the bottom, climbing out at a bank |
 | `crafting.js` | Crafting by hand: ingredients clicked into the grid one by one, taking only what the server shows |
 | `trading.js` | Villager trading (read offers, buy, sell) and enchanting at a table |
 | `prep.js` | What a player of its level brings on a trip (food, torches, a fresh pickaxe, blocks) |
@@ -414,14 +415,19 @@ How it looks around and walks is modelled on how people use a mouse and WASD:
 - **Tracking in fights:** it follows where the target was a moment ago, about 220 ms behind for a beginner and 60 ms for a master. When it falls behind it catches up in one quick move, and the crosshair wanders a little. Measured at 90°/s: about 22° behind for a beginner, 6° for a master.
 - **Idle:** standing around, it glances at people and creatures nearby now and then, or along the horizon.
 
-### Moving like a person (`natural.js`, `motion.js`, `hands.js`, `crafting.js`)
+### Moving like a person (`natural.js`, `motion.js`, `hands.js`, `crafting.js`, `swim.js`)
 
 What other players see of its body, beyond the mouse and the keys:
 
 | What | How it behaves now | Setting |
 | --- | --- | --- |
-| **Arriving** | It lets go of the keys and slides to a stop over a few ticks, wherever on the block that happens to be. Before, it stopped dead and snapped to the exact middle of the block. On a ledge, next to lava, and before digging or placing it still lines up exactly. | `behavior.naturalStops` |
-| **Routes** | Across open ground it walks a straight line at any angle. Before, routes went block to block in a zigzag. Around walls, pits, water, lava and cactus the careful block route stays. | `behavior.straightPaths` |
+| **Arriving** | It lets go of the keys and slides to a stop over a few ticks, wherever on the block that happens to be. Before, it stopped dead and snapped to the exact middle of the block. The same now holds before it digs a block in its way or opens a door. On a ledge, next to lava, before placing a block and before a parkour jump it still lines up exactly. | `behavior.naturalStops` |
+| **Routes** | Across open ground it walks a straight line at any angle, also over dirt paths, farmland, soul sand, carpets and slabs (anything it can step onto without jumping), and across open water. Before, routes went block to block in a zigzag. Around walls, pits, lava and cactus, and on stairs, the careful block route stays. | `behavior.straightPaths` |
+| **Heading** | Where there is room, it doesn't walk the line exactly: it holds a direction, drifts a few degrees off, and corrects when it notices (sooner and smaller for better players). In narrow places and near edges it walks exactly. Measured on 20-block trips: up to 0.15 to 0.55 blocks off the line, against 0.15 to 0.21 with this off. | `behavior.imprecise` |
+| **Setting off** | When the way to go is far off to the side or behind it (over 55°), it turns its head first and then starts walking. Before, it started walking at once and curved while the camera came round. | `behavior.imprecise` |
+| **Digging** | Before the first swing after walking up, there is a short beat (longer for beginners). While it digs, the crosshair wanders over the block, and now and then it takes a step to the side and back. Before, it stood frozen with the crosshair on the exact middle. | `behavior.imprecise` |
+| **Clicks** | Placing a block or using one, the click lands near the middle of the face, never on the exact middle (which is what Mineflayer sends). | `behavior.imprecise` |
+| **Strafing in a fight** | Side steps are held for uneven times, sometimes repeated to the same side, with short pauses (more of them for beginners). Before, it changed sides at an even beat. | |
 | **Head while walking** | Every 4 to 11 seconds it glances at a person or creature nearby, or off to the side, while its feet keep the route (the keys make up for where the head points). | `behavior.lively` |
 | **People** | It looks at whoever speaks to it, also in the middle of walking or waiting. Following someone, it faces them when it has caught up; walking up to someone, it ends looking at them. | |
 | **Standing** | It doesn't stand like a statue: a step and back (only where the ground is safe), a crouch, a flick through the hotbar, an arm swing, every 9 to 28 seconds. While it waits for a furnace, a route or the person it follows, its head still moves. | `behavior.lively` |
@@ -429,9 +435,17 @@ What other players see of its body, beyond the mouse and the keys:
 | **Bodies** | Players and creatures push it, as they push any player, and its routes go around them. Before, it walked straight through people. | `behavior.pushedByOthers` |
 | **Doors** | It closes the doors and gates it opened once it is through, with a look back: almost always at home and in someone's village or base, more often at night, otherwise about one time in three. | `behavior.closeDoors` |
 | **Ditches** | Placing a block to get across counts like six steps now, so it walks around a small gap instead of bridging it. | `behavior.pathfinding.placeCost` |
-| **Changing items** | Something on the hotbar is one number key (about 0.1 to 0.2 s). Something in the backpack means opening the inventory (about half a second for an expert, over a second for a beginner). Beginners sometimes hit the key next to the right one first. Reflex saves stay instant. | `behavior.hotbar` |
+| **Changing items** | Something on the hotbar is one number key (about 0.1 to 0.2 s) or a turn of the wheel, which passes every slot on the way and sometimes rolls one too far. Something in the backpack means opening the inventory (about half a second for an expert, over a second for a beginner). Armour and the off hand take that kind of time too. Beginners sometimes pick the wrong thing first: the key next to the right one, or something that looks like it (the axe for the pickaxe). Reflex saves stay instant. | `behavior.hotbar` |
 | **Looking up from work** | While it mines, crafts or walks, a monster it has noticed gets dealt with before it lands a hit. Before, it only reacted between actions or once it was hurt. | `behavior.watchWhileBusy` |
 | **Field of view** | It only sees what is on its screen. See [Senses](#senses-senses). | `senses.fieldOfView` |
+
+**Swimming** (`swim.js`, `behavior.swimming`): in water deep enough it does what players do. It ducks its head under, sprints, and swims along just below the surface, steering with where it looks; when the air bar runs down it kicks up for a breath, and it climbs out at the bank.
+- **Speed**, measured in the physics test: a 31-block pool in 9.3 s swimming against 13.9 s paddling with its head out; 150 blocks in 44 s against 65 s, and the air bar never went under two thirds.
+- **Who swims:** everyone but a Beginner, who paddles with its head out. It can't sprint-swim when it is too hungry to sprint (as in the game).
+- **Waiting in water:** it treads water with small kicks; before, it held jump and bobbed. In knee-deep water it just walks.
+- **Diving:** to mine a block under water it swims down to it, stays down while it works, and comes up when the air bar says it is time, with a few bubbles to spare; then it goes down again for the same block (twice at most).
+- **Getting out:** the route planner could not leave a pool with sheer sides ("no path"). It now knows two more moves: straight up through water, and from the top of the water onto the bank.
+- **Its limits:** it doesn't fit through one-block gaps under water (a real swimmer does); walking to a coordinate that is under water and picking up sunken items don't dive; a real dive has only run in the physics test (the test server's world is three blocks deep).
 
 **Crafting by hand** (`crafting.js`, `behavior.craftByHand`): it opens the grid (its own 2x2 or a crafting table), picks an ingredient up and clicks it into its cells one at a time, at a pace that fits its level (a beginner about three clicks a second, an expert up to ten). Then it waits for the server to show what comes out, takes it, puts it away, and repeats.
 - It takes nothing unless the result is the item it wanted, and it always leaves the grid and the cursor empty.
@@ -950,7 +964,7 @@ Everything is saved to `data/brain.json` every 30s and on shutdown, so relations
 ## Knowledge (`knowledge.js`)
 
 The bot knows Minecraft the way an experienced player does:
-- **Know-how:** 167 hand-written notes on progression, tool tiers, ore heights (1.18+), food and farming, brewing ingredients, enchanting, villagers, the Nether and the End, combat items, mob behaviour, dangers and building. The most relevant few are added to each decision prompt based on its goal, task, inventory and surroundings.
+- **Know-how:** 170 hand-written notes on progression, tool tiers, ore heights (1.18+), food and farming, brewing ingredients, enchanting, villagers, the Nether and the End, combat items, mob behaviour, dangers and building. The most relevant few are added to each decision prompt based on its goal, task, inventory and surroundings.
 - **Game data:** precise answers from the server version's own data — recipes ("6 planks (any wood) + 1 iron_ingot → shield"), smelting, which blocks drop an item and the minimum tool, mob drops, stack size, durability, food value and blast resistance.
 - **What every thing is and does** (`itemsense.js`): something useful for every block and item in the version it plays (checked for 1.16.5, 1.20.4, 1.21.4 and 26.1):
   - what it is and does: containers, each villager's workstation, redstone parts, lights, climbable, falling and harmful blocks, crops, ores, tools, armor, dyes, templates, potion ingredients;

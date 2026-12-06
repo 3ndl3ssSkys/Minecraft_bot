@@ -1,7 +1,8 @@
 'use strict'
 // Run with: npm test   (or node test/natural.test.js)
-// Covers: straight lines over open ground, arrivals that keep their momentum, being pushed, closing doors,
-// sprint-jumping as a choice (natural.js, motion.js)
+// Covers: straight lines over open ground (and paths, carpets, steps, water), arrivals that keep their momentum,
+// soft stops before digging, being pushed, closing doors, keys sent once a tick, click points, strafing rhythm,
+// sprint-jumping as a choice (natural.js, motion.js, combat.strafeStep)
 const path = require('path')
 const assert = require('assert')
 const { EventEmitter } = require('events')
@@ -77,6 +78,133 @@ const offLine = (p, a, b) => Math.abs((p.x - a.x) * (b.z - a.z) - (p.z - a.z) * 
   assert.ok(!natural.clearLine(bot5, new Vec3(0.5, 64, 0.5), new Vec3(8.5, 64, 0.5), 64, mv))
 }
 
+// ---- floors that aren't full blocks, and water ---------------------------------------------------------------------
+{
+  // A village path: the floor is a little lower than a full block. It is walked in straight lines like any ground.
+  const w = field()
+  w.fill(-6, 63, -6, 30, 63, 30, 'dirt_path')
+  const bot = makeBot(w, { x: 0.5, y: 63.9375, z: 0.5 })
+  const grid = []
+  for (let x = 1; x <= 6; x++) grid.push(node(x, 64, 0))
+  for (let k = 1; k <= 4; k++) grid.push(node(6 + k, 64, k))
+  assert.ok(natural.smoothPath(bot, grid) >= 1, 'straightened on a path')
+  for (const p of grid) assert.ok(offLine(p, bot.entity.position, grid.at(-1)) < 0.01)
+  assert.deepEqual(natural.tops(w.getBlock(new Vec3(0, 63, 0))), { lo: 0.9375, hi: 0.9375 })
+  assert.equal(natural.tops(w.getBlock(new Vec3(0, 70, 0))), null, 'air is nothing to stand on')
+  const fence = field(); fence.set(4, 64, 0, 'oak_fence')
+  assert.equal(natural.tops(fence.getBlock(new Vec3(4, 64, 0))), null, 'nor is a fence post')
+  // Farmland, soul sand and a carpet on the way: all walked without a jump.
+  const mixed = field()
+  mixed.fill(3, 63, -1, 4, 63, 1, 'farmland'); mixed.fill(5, 63, -1, 6, 63, 1, 'soul_sand'); mixed.fill(7, 64, -1, 7, 64, 1, 'white_carpet')
+  const mb = makeBot(mixed, { x: 0.5, y: 64, z: 0.5 })
+  assert.ok(natural.clearLine(mb, mb.entity.position, new Vec3(9.5, 64, 0.5), 64), 'farmland, soul sand, carpet')
+  // A step the game climbs by itself (a stonecutter is 9/16 high) is fine from full ground; a higher one is not,
+  // and from the lower path the same stonecutter is too much.
+  const step = field(); step.fill(5, 64, -1, 5, 64, 1, 'stonecutter')
+  assert.ok(natural.clearLine(makeBot(step, { x: 0.5, y: 64, z: 0.5 }), new Vec3(0.5, 64, 0.5), new Vec3(8.5, 64, 0.5), 64), 'a 0.56 step')
+  const high = field(); high.fill(5, 64, -1, 5, 64, 1, 'enchanting_table')
+  assert.ok(!natural.clearLine(makeBot(high, { x: 0.5, y: 64, z: 0.5 }), new Vec3(0.5, 64, 0.5), new Vec3(8.5, 64, 0.5), 64), 'a 0.75 step needs a jump')
+  const low = field(); low.fill(-6, 63, -6, 30, 63, 30, 'dirt_path'); low.fill(5, 64, -1, 5, 64, 1, 'stonecutter')
+  assert.ok(!natural.clearLine(makeBot(low, { x: 0.5, y: 63.9375, z: 0.5 }), new Vec3(0.5, 64, 0.5), new Vec3(8.5, 64, 0.5), 64), 'from the path it is 0.62')
+  // Room to spare: a line that just fits is not a line with room to wander on.
+  const lane = field(); lane.fill(-6, 64, 2, 30, 65, 2, 'stone')
+  const lb = makeBot(lane, { x: 0.5, y: 64, z: 1.5 })
+  assert.ok(natural.clearLine(lb, lb.entity.position, new Vec3(9.5, 64, 1.5), 64), 'beside the wall: fits')
+  assert.ok(!natural.clearLine(lb, lb.entity.position, new Vec3(9.5, 64, 1.5), 64, null, new Map(), { margin: 0.55 }), 'but no room to drift')
+  assert.ok(natural.clearLine(lb, new Vec3(0.5, 64, -2.5), new Vec3(9.5, 64, -2.5), 64, null, new Map(), { margin: 0.55 }), 'out in the open there is')
+
+  // Water: a swimmer's line across a lake is straight too, and it stays in the water.
+  const lake = field()
+  lake.fill(2, 63, -6, 20, 63, 30, 'water')
+  lake.fill(-6, 62, -6, 30, 62, 30, 'stone')
+  const sw = makeBot(lake, { x: 2.5, y: 63.1, z: 0.5 })
+  sw.entity.isInWater = true
+  const across = []
+  for (let x = 3; x <= 10; x++) across.push(node(x, 63, 0))
+  for (let k = 1; k <= 5; k++) across.push(node(10 + k, 63, k))
+  const far = across.at(-1)
+  assert.ok(natural.smoothPath(sw, across) >= 1, 'straightened in water')
+  for (const p of across) assert.ok(offLine(p, sw.entity.position, far) < 0.01)
+  const out = [node(3, 63, 0), node(4, 63, 1), node(5, 63, 2), node(21, 64, 2), node(22, 64, 3), node(23, 64, 4)]
+  const land = out[3]
+  natural.smoothPath(sw, out)
+  assert.ok(out.includes(land) && land.x === 21.5 && land.z === 2.5, 'the first step ashore stays where the planner put it')
+  lake.set(8, 62, 3, 'magma_block')
+  assert.ok(!natural.clearLine(sw, new Vec3(3.5, 63, 3.5), new Vec3(12.5, 63, 3.5), 63), 'not over a magma block (it pulls down)')
+  assert.ok(natural.clearLine(sw, new Vec3(3.5, 63, 6.5), new Vec3(12.5, 63, 6.5), 63))
+}
+
+// ---- keys, clicks, strafing ----------------------------------------------------------------------------------------
+;(async () => {
+  // Two layers that disagree about sprint within a tick: the server hears only how the tick ended.
+  const sent = []
+  const state = { sprint: false, sneak: false, forward: false }
+  const kb = {
+    setControlState (k, v) { if (state[k] !== v) { state[k] = v; if (k === 'sprint' || k === 'sneak') sent.push(`${k} ${v}`) } },
+    getControlState: (k) => state[k]
+  }
+  const keys = natural.installKeys(kb)
+  for (let tick = 0; tick < 20; tick++) {
+    kb.setControlState('sprint', false) // the pathfinder, in water
+    kb.setControlState('forward', true)
+    kb.setControlState('sprint', true) // the swimmer, later in the same tick
+    assert.equal(kb.getControlState('sprint'), true, 'reading gives what was asked last')
+    await null // the tick's handlers are done
+  }
+  assert.deepEqual(sent, ['sprint true'], `one packet, not forty (${sent.length})`)
+  assert.equal(keys.stats.asked, 40)
+  kb.setControlState('sneak', true); kb.setControlState('sneak', false)
+  await null
+  assert.equal(sent.length, 1, 'a key pressed and let go within one tick never left')
+  assert.equal(state.forward, true, 'other keys are immediate')
+
+  // Clicks: near the middle of the face, never the exact middle; on a side face in the lower half.
+  let exact = 0
+  for (let i = 0; i < 300; i++) {
+    const top = natural.clickPoint({ x: 0, y: 1, z: 0 })
+    assert.ok(top.y === 1 && top.x >= 0.15 && top.x <= 0.85 && top.z >= 0.15 && top.z <= 0.85)
+    const side = natural.clickPoint({ x: -1, y: 0, z: 0 })
+    assert.ok(side.x === 0 && side.y >= 0.2 && side.y <= 0.48 && side.z >= 0.15 && side.z <= 0.85)
+    if (top.x === 0.5 && top.z === 0.5) exact++
+  }
+  assert.equal(exact, 0)
+  const calls = []
+  const cb = { _genericPlace: async (ref, face, o) => { calls.push(o) }, activateBlock: async (b, d, c) => { calls.push({ cursor: c }) } }
+  natural.installClicks(cb)
+  await cb._genericPlace({}, new Vec3(0, 1, 0), { swingArm: 'right' })
+  await cb._genericPlace({}, new Vec3(0, 1, 0), { half: 'top' })
+  await cb.activateBlock({ position: new Vec3(0, 0, 0) })
+  await cb.activateBlock({ position: new Vec3(0, 0, 0) }, new Vec3(1, 0, 0), new Vec3(0.5, 0.5, 0.5))
+  assert.ok(calls[0].delta && calls[0].delta.y === 1 && calls[0].swingArm === 'right', 'a placed block gets a click point')
+  assert.ok(!calls[1].delta, 'a chosen half is left alone')
+  assert.ok(calls[2].cursor && calls[2].cursor.y === 1 && calls[2].cursor.x !== 0.5, 'so does a block that is used')
+  assert.ok(calls[3].cursor.x === 0.5, 'a caller\'s own point stands')
+
+  // Strafing in a fight: no metronome. Holds vary, the same side comes twice, fingers leave the keys now and then.
+  const { strafeStep } = require(path.join(root, 'combat.js'))
+  const rhythm = (skill) => {
+    const s = { strafeDir: 'left', nextStrafeSwitch: 0 }
+    const holds = []
+    let last = null; let since = 0; let pauses = 0; let same = 0; let prevSide = null
+    for (let t = 0; t < 600000; t += 50) {
+      const dir = strafeStep(s, t, skill)
+      if (dir !== last) {
+        if (last) holds.push(t - since)
+        if (dir === null) pauses++
+        else { if (prevSide === dir && last === null) same++; prevSide = dir }
+        last = dir; since = t
+      }
+    }
+    return { holds, pauses, same, min: Math.min(...holds), max: Math.max(...holds) }
+  }
+  const good = rhythm(1); const poor = rhythm(0)
+  assert.ok(good.min <= 300 && good.max >= 1000, `holds from short to long (${good.min}-${good.max} ms)`)
+  assert.ok(new Set(good.holds).size > 8, 'many different lengths')
+  assert.ok(poor.pauses > good.pauses * 2 && good.pauses > 0, `a beginner's fingers are off the keys more often (${poor.pauses} vs ${good.pauses})`)
+  assert.ok(good.same > 0, 'sometimes the same side again')
+  console.log('keys, clicks and strafing tests passed')
+})().catch((err) => { console.error(err); process.exit(1) })
+
 // ---- arrivals --------------------------------------------------------------------------------------------------
 {
   // The pathfinder's stop: keys cleared, speed zeroed, snapped to the block's centre: all inside its tick handler.
@@ -113,11 +241,19 @@ const offLine = (p, a, b) => Math.abs((p.x - a.x) * (b.z - a.z) - (p.z - a.z) * 
   assert.ok(Math.abs(arrival.after - Math.floor(arrival.after) - 0.5) > 0.001 || arrival.ns.stats.kept === 1, 'not snapped to the centre')
   assert.ok(arrival.rest - arrival.after > 0.12 && arrival.rest - arrival.after < 0.6, `slides a little (${(arrival.rest - arrival.after).toFixed(2)})`)
   assert.equal(arrival.ns.stats.kept, 1)
-  // About to dig or place: the hard stop stands (that's lining up).
+  // About to put a block down: the hard stop stands (the planner counted on the exact spot).
   const lining = run({ pathNodes: [node(9, 64, 0, { toPlace: [{ x: 9, y: 63, z: 0 }] })] })
   assert.equal(lining.speed, 0)
-  assert.equal(lining.ns.stats.kept, 0)
-  assert.equal(run({ digging: true }).speed, 0)
+  assert.equal(lining.ns.stats.kept + lining.ns.stats.soft, 0)
+  assert.equal(run({ digging: true }).speed, 0, 'digging with no node to judge by: as before')
+  assert.equal(run({ pathNodes: [node(9, 64, 0, { parkour: true })] }).speed, 0, 'before a jump: exact')
+  // Walking up to something to dig, or to a door: still moving when the first swing lands.
+  const dig = run({ pathNodes: [node(9, 64, 0, { toBreak: [{ x: 9, y: 64, z: 0 }] })] })
+  assert.ok(dig.speed > 0.1 && dig.ns.stats.soft === 1 && dig.ns.stats.hard === 0, 'a dig: no parade halt')
+  assert.ok(dig.rest - dig.after > 0.1 && dig.rest - dig.after < 0.6)
+  const door = run({ pathNodes: [node(9, 64, 0, { toPlace: [{ x: 9, y: 64, z: 0, useOne: true }] })] })
+  assert.ok(door.speed > 0.1 && door.ns.stats.soft === 1, 'a door to open: the same')
+  assert.equal(run({ pathNodes: [node(9, 64, 0, { toPlace: [{ x: 9, y: 64, z: 0, useOne: true }, { x: 9, y: 63, z: 0 }] })] }).speed, 0, 'a door and a block to place: exact')
   // A drop where the slide would end: it stops as before.
   const edge = field()
   edge.fill(8, 60, -6, 30, 63, 30, 'air')

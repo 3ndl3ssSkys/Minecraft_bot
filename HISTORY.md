@@ -1236,6 +1236,55 @@ Its split (a fast hands layer plus a slow brain with task memory) is the same de
 
 **Not verified:** anything on a real vanilla server. Not run live at all: doors, pushing, the field of view, noticing danger mid-action, spear practice, crafting by hand (flying-squid answers no inventory clicks; it falls back to `bot.craft` there) and backpack switches. The push formula and the default field of view are from memory of the game.
 
+## 48. The open movement points, swimming, and a hand's inaccuracy
+
+**Asked:** "fix the still open ones too, make sure it knows how to properly swim, and give it more accurate player movement (inaccuracies, not perfect strafe, odd angles, movements while mining or before mining, and all inbetween or forgotten)."
+
+**The five points left open in §47:**
+1. **Hard stops before digging/placing:** soft now before a block it digs out of its way and before a door it opens (`natural.softWork`). Still exact before placing a block and before a parkour jump: a block placed from the wrong spot fails.
+2. **No smoothing through water, on stairs, around hazards:** straight lines now cross anything it can step onto without jumping (`natural.tops`, a 0.6 step: dirt paths, farmland, soul sand, carpets, slabs) and open water (never over magma or a bubble column, never mixing land and water in one line). Stairs between levels and the cells next to hazards stay block routes.
+3. **The curve at the start of a trip:** it turns first, then goes, when the way is more than 55° off (`look.js`, `turnFirst`).
+4. **Only the neighbouring key by mistake:** now also something on the bar that looks like the right thing (`hands.lookOf`), and the wheel rolling one too far. A wrong item is still never taken out of the backpack by mistake; looking for it only takes longer sometimes.
+5. **Armour and the off hand:** through `hands.js` with their own times (`wearTime`).
+
+**Built, swimming** (`swim.js`, `behavior.swimming`):
+- The physics library has no swimming, so the game's rules sit on top of it: swimming starts with sprint, forward and the eyes under water, has less drag (0.9), no sinking, and goes where it looks. Sneak sinks.
+- Travel: one dip under, then just below the surface; a kick up for air when the bar is at 13 of 20 until 17; a longer breath with its head out below 8. A Beginner paddles; nobody sprint-swims while too hungry to sprint.
+- Waiting: treading water with small kicks (the old way held jump and bobbed). Knee-deep water is walked.
+- Diving: `diveTo` (a route through water cells, staying down), an air watchdog that stops the dig and surfaces when the bar is down to what the way up needs (`airNeeded`), `breathe`, then the same block again, twice at most. `mineBlock` and `goNextTo` dive when a block can only be reached from under water. The drowning reflex waits longer while it dives on purpose.
+- Getting out: `waterMoves` gives the route planner two moves it lacked (up through water; from the top of the water onto a bank), because it could not leave a pool with sheer sides.
+
+**Built, inaccuracy** (`behavior.imprecise`):
+- Headings held and corrected past a dead-band or after a while, only where there is room on both sides (`look.js`, `roomyTo`).
+- A beat before the first swing after walking up; the crosshair wandering over the block being dug; a step to the side and back now and then (idle modes `'work'` and `'aim'`).
+- Clicks near the middle of a face, never on it (`natural.clickPoint`, `installClicks`).
+- Strafing with uneven holds, repeats and pauses (`combat.strafeStep`).
+- Sprint and sneak changes sent once a tick, the net change only (`natural.installKeys`): in water the pathfinder and the swimmer disagreed about sprint every tick, and each change was a packet.
+
+**Found on the way:**
+- The route planner starts a floating bot in the cell below the surface and treats a bank level with the water as too high, so a deep pool with sheer sides had no way out.
+- Holding jump at the surface throws the body out of the water in prismarine-physics; that ended the swim every few ticks until breaths became single kicks.
+- When a route ends short of its goal, the pathfinder calls `fullStop` every tick while it plans again (seen as about 50 "kept" stops in water). It froze the bot in place before; with sliding stops it drifts.
+- Three knowledge notes on swimming, mining under water and diving (170 notes).
+
+**Measured** (prismarine-physics 1.21.4, a made-up pool): 31 blocks in 186 ticks swimming, 278 paddling; 150 blocks in 882–886 ticks against 1297, air never under 13.3 of 20; about 0.196 blocks a tick while sprint-swimming; a dive to the bottom and back with 3 or more of 20 air left.
+
+**Measured live** (flying-squid 1.16.5, level advanced, no server corrections in any run):
+- 20-block trips: 0.15–0.55 off the line with loose headings, 0.15–0.21 without; 2–4 sprint packets a trip.
+- Facing away from the target: head round at tick 15–17, first step at tick 17.
+- Digging: 21 head directions in 42 dig ticks; 2–3 soft stops before digs in the way.
+- A swim: 294 ticks in water, 155 of them sprint-swimming; keys asked 548 times, 18 packets sent; treading with the feet 0.03 to 0.47 under the top of the water; a stone block 3 deep mined from the surface; out again at a sheer bank.
+
+**Tested:** `test/swim.test.js` (new), `test/natural.test.js`, `test/hands.test.js`. Full suite and `npm run check` pass.
+
+**Not verified:** anything on a real vanilla server. Not run live at all: a real dive (the test world is 3 deep), wheel and look-alike switches, click points. The wiki's swim speed (about 5.6 blocks a second) is higher than the 3.9 our physics gives; unresolved.
+
+**Still open:**
+- The swimmer keeps a standing body (1.8 tall): no one-block gaps under water.
+- `moveToBlock` to a spot under water and picking up sunken items don't dive.
+- Stairs stay block steps; the planner often prefers getting out and walking around (water costs double).
+- The first item change before a walk is waited for; a wrong item is never moved out of the backpack.
+
 ## Where it stands now
 
 **Next for the user:**
@@ -1243,7 +1292,7 @@ Its split (a fast hands layer plus a slow brain with task memory) is the same de
 2. Restart Ollama so the `setx` settings apply.
 3. `npm run doctor`, to see the new real timings with the compact prompt.
 4. The local test server is the vanilla 26.1 one (START-HERE step 4: Java 25, Mojang's `server.jar`, EULA, `online-mode=false` on that fresh world only).
-5. `npm start`, then join and talk to it. For §47, watch how it moves: walk with it, stand next to it, talk to it while it works, walk into it, and let it craft at a table (nothing should be left in the grid). Things from §45 worth trying first: put it in a boat and ask it to sail somewhere; give it a spear and spar; ask it to stay under water.
+5. `npm start`, then join and talk to it. For §48, lead it across a lake and ask it to mine something under water; watch it set off, dig and strafe. For §47, watch how it moves: walk with it, stand next to it, talk to it while it works, walk into it, and let it craft at a table (nothing should be left in the grid). Things from §45 worth trying first: put it in a boat and ask it to sail somewhere; give it a spear and spar; ask it to stay under water.
 6. Measure the models you have, with Andy-4-micro for comparison: `ollama pull sweaterdog/andy-4:micro-q8_0`, then `npm run compare-models -- qwen3:4b-instruct qwen3:1.7b sweaterdog/andy-4:micro-q8_0`.
 7. For good training data: `npm run record -- --server localhost:25565 --level advanced`, join `localhost:25566`, play, say `goal: ...` in chat (TRAINING.md). Then `npm run analyze-motion`.
 
