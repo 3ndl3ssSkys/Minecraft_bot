@@ -28,7 +28,7 @@ function makeBot (world, pos, { yaw = 0 } = {}) {
   const physics = Physics(mcData, world)
   const bot = {
     version: VERSION, food: 20, health: 20, controlState: controls, jumpTicks: 0, jumpQueued: false, fireworkRocketDuration: 0,
-    inventory: { slots: [] }, pathfinder: null, ticks: 0,
+    inventory: { slots: [] }, pathfinder: null, ticks: 0, physics, world,
     entity: { position: new Vec3(pos.x, pos.y, pos.z), velocity: new Vec3(0, 0, 0), onGround: false, isInWater: false, isInLava: false, isInWeb: false, elytraFlying: false, isCollidedHorizontally: false, isCollidedVertically: false, yaw, pitch: 0, effects: [], attributes: {} },
     blockAt: (p) => world.getBlock(p),
     setControlState (k, v) { controls[k] = v },

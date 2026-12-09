@@ -3,7 +3,7 @@
 const assert = require('assert')
 const { Vec3 } = require('vec3')
 const { makeWorld, makeBot } = require('./tools/simbot')
-const { ParkourSkill, TIERS, tierChance, findJumps, runJump } = require('../parkour')
+const { ParkourSkill, TIERS, tierChance, findJumps, runJump, foresee, isFar } = require('../parkour')
 const { Intelligence, skillAt } = require('../intelligence')
 
 const mk = (level) => {
@@ -41,7 +41,12 @@ assert.ok(at('advanced', J(4, 1)) > 0 && at('advanced', J(4, 1)) < 0.6, 'advance
 assert.ok(at('hardcore', J(4, 1)) > 0.7)
 assert.equal(at('complicated', J(5, 0, 1)), 0)
 assert.ok(at('advanced', J(5, 0, 1)) > 0 && at('advanced', J(5, 0, 1)) < 0.6, 'advanced: sometimes 5 block jumps')
-assert.equal(at('advanced', J(5)), 0, 'a flat 5-block jump is not possible without a boost')
+assert.equal(at('complicated', J(5)), 0, 'a flat 5-block jump (a 4-block gap) needs the hop before it, which complicated does not know')
+assert.ok(at('advanced', J(5)) > 0 && at('advanced', J(5)) < 0.6, 'advanced: sometimes, with a hop along the run-up')
+assert.ok(at('hardcore', J(5)) > 0.85, 'hardcore: a hop, then the 4-block gap')
+assert.equal(at('hardcore', J(5, 0, 0, { runUp: 2 })), 0, 'no room for the hop: not attempted')
+assert.equal(at('master', J(6)), 0, 'a flat 5-block gap stays out of reach')
+assert.ok(at('impossible', J(6, 0, 1)) > 0.9, 'impossible: 6 with a drop, on hop speed')
 assert.ok(at('hardcore', J(5, 0, 1)) > 0.9, 'hardcore is reliable')
 assert.ok(at('advanced', J(3, 0, 0, { odd: true })) > 0.8 && at('complicated', J(3, 0, 0, { odd: true })) < 0.2, 'odd-height blocks need advanced')
 assert.equal(at('master', J(4, 0, 0, { diag: true })) > 0.9, true)
@@ -69,12 +74,12 @@ console.log('== Jump finder on a real layout ==')
 }
 
 console.log('== Executor on real physics: success by level ==')
-const rate = async (level, k, dy = 0, n = 30) => {
+const rate = async (level, k, dy = 0, n = 30, x0 = -4.5) => {
   const { intel, skill } = mk(level)
   let ok = 0
   for (let i = 0; i < n; i++) {
     const w = world(k, dy)
-    const bot = makeBot(w, { x: -4.5, y: 60, z: 0.5 }); bot.settle()
+    const bot = makeBot(w, { x: x0 + (x0 === -4.5 ? 0 : (Math.random() - 0.5) * 0.6), y: 60, z: 0.5 }); bot.settle()
     const j = { from: new Vec3(0, 60, 0), to: new Vec3(k, 60 + dy, 0), dx: 1, dz: 0, k, d: k, up: Math.max(0, dy), drop: Math.max(0, -dy), runUp: 5 }
     if ((await runJump(bot, j, { skill: skill.skill(), tier: skill.tier(), sprint: skill.tierIndex() >= 2 }, {})).ok) ok++
   }
@@ -93,6 +98,26 @@ const rate = async (level, k, dy = 0, n = 30) => {
   assert.ok(await rate('complicated', 4, 1) >= 0.5, 'a 4-block jump up one is hard but doable at complicated')
   assert.ok(await rate('hardcore', 5, -1) >= 0.9, 'hardcore makes 5-block jumps with a drop')
   assert.equal(await rate('mediocre', 4, 0, 10) >= 0.5, true, 'physics allows 4 blocks; the tier just does not attempt it')
+
+  console.log('== The hop before a 4-block gap (found by looking ahead on its own physics) ==')
+  {
+    const bot = makeBot(world(5), { x: -4.5, y: 60, z: 0.5 }, { yaw: -Math.PI / 2 }); bot.settle()
+    const j = { from: new Vec3(0, 60, 0), to: new Vec3(5, 60, 0), dx: 1, dz: 0, k: 5, d: 5, up: 0, drop: 0, runUp: 5 }
+    assert.ok(isFar(j) && !isFar({ ...j, d: 4 }) && isFar({ ...j, d: 6, drop: 1 }) && !isFar({ ...j, up: 1 }))
+    assert.equal(foresee(bot, j), null, 'a standing jump from the run-up goes nowhere')
+    let hop = null; let single = null
+    for (let n = 0; n < 45; n++) { hop = hop || (foresee(bot, j, { hold: true, delay: n }) && n); single = single ?? (foresee(bot, j, { delay: n }) ? n : null) }
+    assert.ok(hop !== null && hop !== false, 'some tick of the run-up starts a hop that carries it over')
+    console.log('  from 4.5 blocks back: hop from tick', hop, single === null ? '(no plain jump works from here)' : `(plain jump only at tick ${single})`)
+    const hard = await rate('hardcore', 5, 0, 30, -5)
+    const master = await rate('master', 5, 0, 30, -7)
+    const six = await rate('impossible', 6, -1, 30, -6)
+    const low = await rate('complicated', 5, 0, 30, -5)
+    console.log(`  flat 4-block gap: hardcore ${Math.round(hard * 100)}%, master ${Math.round(master * 100)}%, complicated (no hop) ${Math.round(low * 100)}%; 5-block gap one lower: impossible ${Math.round(six * 100)}%`)
+    assert.ok(hard >= 0.9 && master >= 0.9, 'the hop makes the 4-block gap reliable')
+    assert.ok(six >= 0.85, 'a 5-block gap with a drop, on hop speed')
+    assert.ok(low < 0.6, 'without the hop it is the one-tick jump from the edge')
+  }
 
   console.log('== Learning: repetition and failing at harder jumps raise the level ==')
   const { intel, skill } = mk('simple')

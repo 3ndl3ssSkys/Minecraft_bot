@@ -8,6 +8,9 @@
  * height). Tier field `upD` = the longest forward jump onto a higher block: simple 2, mediocre 2 (sometimes 3),
  * complicated 3, advanced sometimes 4, hardcore 4.
  *
+ * The longest flat jump (a 4-block gap, "5-block jump") is only cleared from the last tick on the edge, or more easily with the
+ * speed of a hop just before it. `foresee` runs the bot's own physics ahead to find the tick to press jump (`runJump`, far jumps).
+ *
  * Skill ladder (index = intelligence level, the `parkour` domain, so practice raises it):
  *   beginning   basic 1-gap walking jumps, sloppy timing
  *   simple      the same, cleaner, plus a 2-block jump onto a block one higher
@@ -61,6 +64,7 @@ function tierChance (t, j, opts = {}) {
   // sprint jumps but a lot for walking ones; walking jumps reach 3 flat.
   let reach = (sprintOK ? 4.0 : 3.0) + (drop >= 1 ? (sprintOK ? 1.0 : 0.5 * Math.min(drop, 2)) : 0) - up * (sprintOK ? 0.25 : 0.7)
   if (sprintOK && j.ceiling) reach += t.momentum // head-hitter momentum
+  if (sprintOK && !up && !j.ceiling && t.momentum >= HOP_MOMENTUM && (j.runUp ?? 5) >= HOP_RUN) reach += 1 // a hop before the edge carries its speed into the jump
   if (sprintOK && opts.potion) reach += 0.8 // Speed potion
   if (sprintOK && (j.runUp ?? 5) < 3) reach -= (3 - (j.runUp ?? 0)) * 0.4
   let c = capC * clamp(reach - d + 1)
@@ -74,6 +78,10 @@ function tierChance (t, j, opts = {}) {
   if (drop > t.drop) c = 0
   return c
 }
+
+/** Tiers from here on know the hop before a long jump, and how much straight floor it needs. */
+const HOP_MOMENTUM = 0.5
+const HOP_RUN = 3
 
 /** Reliability of execution from continuous skill (0..1) and habit (past successes of this kind). */
 function reliability (skill, okCount = 0) {
@@ -132,7 +140,7 @@ function findJumps (bot, { radius = 7, diag = false, maxK = 6 } = {}) {
               if (!w.standable(lx, y + dy, lz)) continue
               if (dy > 0 && !(free(w.at(gx, y + 2, gz)) && free(w.at(x, y + 2, z)))) continue
               let runUp = 0
-              for (let r = 1; r <= 5; r++) { if (w.standable(x - dx * r, y, z - dz * r)) runUp = r; else break }
+              for (let r = 1; r <= 8; r++) { if (w.standable(x - dx * r, y, z - dz * r)) runUp = r; else break }
               const diagJ = dx !== 0 && dz !== 0
               const hFrom = heightOf(w.floor(x, y, z)); const hTo = heightOf(w.floor(lx, y + dy, lz))
               out.push({
@@ -151,6 +159,43 @@ function findJumps (bot, { radius = 7, diag = false, maxK = 6 } = {}) {
   return out
 }
 
+/** A jump at the limit of what the physics allows: a flat 4-block gap, or a 5-block gap with a drop. */
+const isFar = (jump) => !jump.up && jump.d - (jump.drop ? 1 : 0) >= 5
+
+/**
+ * Runs the bot's own physics ahead: does pressing jump now land it on the far block? With `hold` the key stays down, so it hops
+ * along the run-up first (up to 3 take-offs) and carries that speed over the edge. Returns { offs } (take-offs used) or null.
+ */
+function foresee (bot, jump, { hold = false, delay = 0, maxTicks = 60 } = {}) {
+  const physics = bot.physics; const world = bot.world
+  if (!physics?.simulatePlayer || !world || !bot.entity) return null
+  let PlayerState
+  try { ({ PlayerState } = require('prismarine-physics')) } catch { return null }
+  const len = Math.hypot(jump.dx, jump.dz)
+  const ux = jump.dx / len; const uz = jump.dz / len
+  const cx = jump.from.x + 0.5; const cz = jump.from.z + 0.5
+  const need = Math.hypot(jump.to.x - jump.from.x, jump.to.z - jump.from.z) - 0.8
+  const ctl = { forward: true, back: false, left: false, right: false, jump: true, sprint: true, sneak: false }
+  let st
+  try { st = new PlayerState(bot, ctl) } catch { return null }
+  let offs = 0; let was = st.onGround; let air = 0
+  for (let i = 0; i < maxTicks + delay; i++) {
+    ctl.jump = i >= delay && (i === delay || ctl.jump) // `delay` ticks of plain running first
+    try { physics.simulatePlayer(st, world) } catch { return null }
+    const along = (st.pos.x - cx) * ux + (st.pos.z - cz) * uz
+    if (was && !st.onGround && st.vel.y > 0) { offs++; air = 0; if (!hold || offs >= 3) ctl.jump = false }
+    air++
+    if (st.onGround && offs > 0 && air > 3) {
+      const lat = Math.abs((st.pos.x - cx) * -uz + (st.pos.z - cz) * ux)
+      if (along >= need && lat <= 1.0 && Math.abs(st.pos.y - jump.to.y) <= 0.7) return { offs }
+      if (!ctl.jump || along > 0.9) return null // came down short of the edge with the key up, or past it
+    }
+    if (st.pos.y < jump.to.y - 1.2 && st.pos.y < jump.from.y - 1.2) return null
+    was = st.onGround
+  }
+  return null
+}
+
 /**
  * Do one jump for real: run up, press jump at the edge (timing depends on skill), steer in the air, land.
  * `info` = { skill, tier, sprint(bool) }. Resolves { ok, reason, landed }.
@@ -166,6 +211,21 @@ async function runJump (bot, jump, info, { signal, tick } = {}) {
   // Sprint only when the gap needs it: short gaps (and jumps onto a higher block over 1 gap) are cleaner as walking jumps.
   const sprint = info.sprint && jump.d >= 3 && info.tier.sprint > info.tier.walk && (bot.food ?? 20) > 6
   const jumpAt = 0.5 + 0.12 + timingError(info.skill, info.tier) // centre of the block to the point it presses jump
+  // A jump at the limit: the tick to press jump is found by looking ahead, a hop along the run-up when that works.
+  const far = sprint && isFar(jump) && info.tier.momentum >= HOP_MOMENTUM && Boolean(bot.physics?.simulatePlayer && bot.world)
+  let late = far ? Math.round(Math.abs(gauss()) * 2 * Math.pow(1 - info.skill, 1.2)) : 0
+  let plan = null; let wasGround = true
+  if (far) { // from some spots no tick works: a small step forward changes where the strides fall
+    const anyTick = () => { for (let n = 0; n < 45; n++) if (foresee(bot, jump, { hold: true, delay: n }) || foresee(bot, jump, { delay: n })) return true; return false }
+    await bot.look(Math.atan2(-ux, -uz), 0, true)
+    for (let i = 0; i < 6 && !anyTick(); i++) {
+      aborted()
+      bot.setControlState('forward', true)
+      await wait()
+      bot.setControlState('forward', false)
+      for (let k = 0; k < 6; k++) await wait()
+    }
+  }
   await bot.look(Math.atan2(-ux, -uz), 0, true)
   bot.setControlState('forward', true)
   bot.setControlState('sprint', sprint)
@@ -176,6 +236,20 @@ async function runJump (bot, jump, info, { signal, tick } = {}) {
       await wait()
       const p = bot.entity.position
       const along = (p.x - cx) * ux + (p.z - cz) * uz
+      if (far && !jumped) {
+        const e = bot.entity
+        if (plan) { // the key is down: count take-offs until the one over the edge
+          if (wasGround && !e.onGround && e.velocity.y > 0) plan.seen++
+          wasGround = e.onGround
+          if (plan.seen >= plan.offs) { jumped = true; result = null } else if (e.onGround && along > 0.95) jumped = true
+          continue
+        }
+        if (!e.onGround) continue
+        const found = foresee(bot, jump, { hold: true }) || foresee(bot, jump)
+        if (found && late > 0) { late--; continue }
+        if (found || along >= 0.78) { plan = { offs: found?.offs || 1, seen: 0 }; wasGround = true; bot.setControlState('jump', true) }
+        continue
+      }
       if (!jumped) {
         if (along >= jumpAt && bot.entity.onGround) { bot.setControlState('jump', true); jumped = true } else if (along > 0.95 && bot.entity.onGround && p.y <= jump.from.y + 0.01) { /* ran off the edge: the fall decides */ jumped = true }
         continue
@@ -184,7 +258,7 @@ async function runJump (bot, jump, info, { signal, tick } = {}) {
       if (air === 2) bot.setControlState('jump', false)
       if (info.tier.air && !bot.entity.onGround) bot.look(yawTo(p.x, p.z) + (info.skill < 0.6 ? gauss() * 0.04 : 0), 0, true) // steer toward the landing
       const toLand = Math.hypot(tx - p.x, tz - p.z)
-      if (info.tier.air && !bot.entity.onGround && toLand < 0.9 && info.skill > 0.5) { bot.setControlState('sprint', false); bot.setControlState('forward', false) } // don't overshoot a small platform
+      if (!far && info.tier.air && !bot.entity.onGround && toLand < 0.9 && info.skill > 0.5) { bot.setControlState('sprint', false); bot.setControlState('forward', false) } // don't overshoot a small platform
       if (air > 3 && bot.entity.onGround) {
         const lat = Math.abs((p.x - cx) * -uz + (p.z - cz) * ux)
         const need = Math.hypot(jump.to.x - jump.from.x, jump.to.z - jump.from.z) - 0.8
@@ -347,7 +421,7 @@ class ParkourSkill {
       }
       cands.sort((a, b) => Math.abs(a.chance - 0.65) - Math.abs(b.chance - 0.65) + (Math.random() - 0.5) * 0.3)
       const j = cands[0]
-      const need = Math.min(j.runUp, j.d >= 3 ? 5 : 2)
+      const need = Math.min(j.runUp, isFar(j) ? 8 : j.d >= 3 ? 5 : 2)
       const start = new Vec3(j.from.x - Math.sign(j.dx) * need, j.from.y, j.from.z - Math.sign(j.dz) * need)
       if (goto) await goto(start.offset(0.5, 0, 0.5))
       const r = await runJump(bot, j, { skill: this.skill(), tier: this.tier(), sprint: j.d > 2 || this.tierIndex() >= 2 }, { signal: ctx.signal })
@@ -361,4 +435,4 @@ class ParkourSkill {
   toJSON () { return this.data }
 }
 
-module.exports = { ParkourSkill, TIERS, tierChance, reliability, findJumps, runJump, makeWorld, timingError }
+module.exports = { ParkourSkill, TIERS, tierChance, reliability, findJumps, runJump, makeWorld, timingError, foresee, isFar }
