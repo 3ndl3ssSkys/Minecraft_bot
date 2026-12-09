@@ -22,6 +22,30 @@ All four use the same short prompt and the same compact description of the momen
 - `npm run analyze-motion` turns that into numbers: how long your turns take for their size, how many corrections you make, clicks per second, strafing while hitting, sprinting, jumps. It compares your turning to the bot's mouse model (`look.js`, built on the aimed-movement research) and finds the skill that turns like you;
 - `npm run set -- behavior.aimProfile data/training/motion/profile.json` makes the bot aim at your speed and accuracy.
 
+**Fights, and everyone in them.** The recorder also writes down every player around you, 20 times a second: where they are and where they look, sprinting, sneaking, blocking, arm swings, who hit whom, what they hold and wear, what they throw, their team. Two ways to record:
+- **Your own server or a LAN fight** (offline mode): `npm run record` as above. Nothing else to do; other players are recorded by default (`--others off` leaves them out).
+- **Any other server:** the pass-through can't read an online-mode connection, and it doesn't try. Use the [Replay Mod](https://www.replaymod.com/) in your own game instead: it records what your game receives. Afterwards:
+
+```
+npm run record -- --replay "%APPDATA%\.minecraft\replay_recordings\<name>.mcpr"
+```
+
+  (Check the server's rules about replay mods first. Reading a real Replay Mod file is untested so far; if it fails, send the error. Flashback recordings aren't read.)
+
+Then:
+
+```
+npm run analyze-pvp
+```
+
+It finds the fights and prints numbers for you, your opponents and your teammates: hits and hits taken, accuracy, clicks a second, reach, critical hits, sprint resets, how far off the crosshair was, combos, how much they strafe and how long they hold a side, jumps, blocking, spacing, how fast a hit is answered. Teammates are whoever shares your scoreboard team; name them yourself with `npm run analyze-pvp -- --team Name1,Name2`.
+
+```
+npm run set -- behavior.pvpProfile data/training/motion/pvp.json
+```
+
+makes the bot strafe, go for critical hits and reset its sprint the way the measured player does: you by default, or `npm run analyze-pvp -- --like opponents` (or `--like <name>`) to copy someone you fought. A few fights are enough to start (it needs at least 10 hits); more fights give steadier numbers.
+
 A learned movement network (behaviour cloning on your inputs) is the step after that, once there are many hours of recordings; the motion log is the data it would need.
 
 **C. Fast decisions that take as long as the moment allows.** A 1660 Super can't read a 2,000-token prompt in 300 ms, whatever the model. So the time to think is chosen per moment (`loop.thinking`):

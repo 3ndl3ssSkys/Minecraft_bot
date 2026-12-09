@@ -95,7 +95,7 @@ function analyze (rows) {
     if (r[1] === 'm') looks.push([r[0], r[5], r[6]])
     if (r[1] === 'k') {
       keyRows++
-      if (r[2].includes('s') && !r[2].includes('sh')) sprintRows++
+      if (r[2].includes('s')) sprintRows++ // 's' is the sprint key (the sneak key is written as 'c')
       if (r[2].includes('j') && !lastKeys.includes('j')) jumps++
       lastKeys = r[2]
     }

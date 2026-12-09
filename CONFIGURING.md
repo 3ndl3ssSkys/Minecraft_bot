@@ -230,6 +230,7 @@ You can also put the whole object inline: `"personality": { "name": "...", ... }
 - **`nightShelter`:** at dusk it heads home to its bed, or digs in if it has none.
 - **`humanKeys`:** walk paths with WASD like a person (the camera leads, W+A/D around corners). Off = exact bot steering.
 - **`aimProfile`:** aim like you. Record yourself playing (`npm run record`), run `npm run analyze-motion`, then `npm run set -- behavior.aimProfile data/training/motion/profile.json`. It turns at your measured speed and accuracy instead of its level's (TRAINING.md).
+- **`pvpProfile`:** fight like a recorded player. Record some fights (`npm run record`, or a Replay Mod recording with `npm run record -- --replay "<file>.mcpr"`), run `npm run analyze-pvp`, then `npm run set -- behavior.pvpProfile data/training/motion/pvp.json`. It then holds a strafe as long, stands still as often, goes for critical hits as often and resets its sprint as often as the measured player (you by default; `npm run analyze-pvp -- --like opponents` or `--like <name>` for someone else). It needs at least 10 measured hits, and it never adds a trick the bot's level doesn't have yet (TRAINING.md).
 
 **How long it may think** (`loop.thinking`):
 

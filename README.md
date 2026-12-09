@@ -285,7 +285,8 @@ You can also pin a version with `"server": { "version": "26.1" }`. If you're kic
 | `util.js` | Small shared helpers |
 | `doctor.js` | `npm run doctor`: checks Node, config, Ollama (with a speed/VRAM benchmark) and the server |
 | `observe.js` | The compact description of a moment that a fine-tuned model reads, and that every training example (the bot's, the code's, yours) is written in |
-| `scripts/record.js` | `npm run record`: plays you through to your server and records your decisions and movement as training data |
+| `scripts/record.js` | `npm run record`: plays you through to your server and records your decisions and movement as training data, and what every player around you does; `--replay` reads a Replay Mod recording instead |
+| `scripts/watch.js` / `scripts/analyze-pvp.js` | Everyone in view written down 20 times a second; `npm run analyze-pvp`: fights as numbers for you, opponents and teammates, and a style the bot can copy (`behavior.pvpProfile`) |
 | `requests.js` / `activity.js` / `experience.js` / `chatcontext.js` | Requests → actions; what players are doing; learning from outcomes and requests; the facts behind every reply |
 | `fightjudge.js` | Reading a fight: push while hurt, back off to heal, leave, or fight when cornered |
 | `nether.js` / `stations.js` / `animals.js` / `guide.js` | Nether portals; brewing and the anvil; taming and mounting; leading a player somewhere |

@@ -318,6 +318,7 @@ const DEFAULT_CONFIG = {
     hotbar: true, // changing what it holds takes a keypress; things in the backpack take opening the inventory (hands.js)
     hotbarHabit: 'auto', // number keys, the wheel, or both: auto picks one for the bot's name and keeps it ('keys' | 'wheel' | 'mixed')
     aimProfile: '', // a recording of your own aim (npm run record, then npm run analyze-motion): the bot turns at your speed and accuracy
+    pvpProfile: '', // a measured way of fighting (npm run record, then npm run analyze-pvp): strafing, critical hits and sprint resets like the recorded player
     smoothTurning: true, // turn the head over a few ticks like a person instead of snapping (aiming and fights stay instant)
     nightShelter: true, // at nightfall: bed if it has one, otherwise dig in (skilled, armed players keep playing)
     autopilot: true, // early-game basics (logs, wooden and stone pickaxe) by rules, not by asking the model: fast and reliable
@@ -5829,6 +5830,10 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
     // With behavior.aimProfile (npm run analyze-motion on recordings of your play), it turns at your speed and accuracy.
     const aim = config.behavior.aimProfile ? safe(() => readJson(path.resolve(__dirname, config.behavior.aimProfile))) : null
     if (config.behavior.aimProfile && !Number.isFinite(aim?.aimSkill)) log.warn(`behavior.aimProfile: no usable aim measurements in ${config.behavior.aimProfile} (run npm run analyze-motion after recording some play).`)
+    // With behavior.pvpProfile (npm run analyze-pvp), it strafes, crits and resets its sprint like the recorded fighter.
+    const pvp = config.behavior.pvpProfile ? safe(() => readJson(path.resolve(__dirname, config.behavior.pvpProfile))) : null
+    if (config.behavior.pvpProfile && !(pvp?.style?.hits >= 10)) log.warn(`behavior.pvpProfile: not enough fighting measured in ${config.behavior.pvpProfile} (it needs at least 10 hits: record some PvP, then npm run analyze-pvp).`)
+    this.intelligence.pvpStyle = pvp?.style?.hits >= 10 ? pvp.style : null
     bot.setMaxListeners(Math.max(bot.getMaxListeners(), 40)) // many small layers listen to every tick
     // Keys go out as they stand at the end of a tick (natural.js): layers that disagree within one don't flood the server.
     installKeys(bot)

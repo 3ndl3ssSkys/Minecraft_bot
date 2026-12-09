@@ -152,6 +152,16 @@ The full list, with what each source said and how sure it is, is in [the report]
 | This project's own tests on prismarine-physics | The surface band (where the library stops counting water early), swim and paddle times, the treading bob, and the 24 failed flat 4-block jumps. |
 | No source found | How players glance, fidget, slip on hotbar keys, pause before digging, strafe and judge fights. Those values remain estimates. |
 
+## Recording other players (HISTORY.md §50)
+
+| Source | What was used |
+| --- | --- |
+| Replay Mod forum threads on the recording file: [thread 609](https://replaymod.com/forum/thread/609), [thread 2086](https://replaymod.com/forum/thread/2086), [thread 2212](https://replaymod.com/forum/thread/2212), and the [ReplayStudio wiki](https://github.com/ReplayMod/ReplayStudio/wiki) | The `.mcpr` form read and written by `scripts/watch.js`: a zip with `metaData.json` and `recording.tmcpr`, each record a time in ms, a length and one packet. Not yet checked against a file from the mod itself. |
+| [Replay Mod overview (9minecraft wiki page)](https://www.9minecraft.net/replay-mod/wiki/) and [ServerReplay on Modrinth](https://modrinth.com/mod/server-replay) | That a replay records the packets the game receives, so it works on any server from the player's own game; server-side recording exists too. |
+| [Flashback on Modrinth](https://modrinth.com/mod/flashback) | That it supports 26.1 and has its own file format (not read here). |
+| This project's own tests on prismarine-physics | The tick windows for a flat 4-block gap (one tick from a plain run, 2–3 with a hop), Depth Strider walking speeds, the floating pace of a ridden horse. |
+| Vanilla 26.1 code through the NeoForge and Paper patches listed above, and the 26.1 data pack (misode/mcmeta) | Depth Strider's terms, water height by level, which mounts float while ridden, the spear's damage, knockback and dismount windows, the drops in `knowledge.NEWER_LOOT`. |
+
 ## Models and training
 
 | Source | What was used |

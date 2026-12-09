@@ -1330,6 +1330,37 @@ Its split (a fast hands layer plus a slow brain with task memory) is the same de
 - A join test some servers run (Sonar's boat stage) while the bot sits in a vehicle as a passenger.
 - The End credits: the research could not reproduce the cause given in the gotchas (`action` against `actionId` encode alike); check on a real server.
 
+## 50. The open points from §49, and a recorder that watches everyone in the user's game
+
+**The user:** "fix the still open ones too. Also, once those are done do you think it could join a server and play like a skilled player? Should we get something that can watch my game and save every movement about me and my opponent/s or teammates or anyone else to more accurately recreate PvP understanding or movement?"
+
+**The open points from §49, fixed** (each with tests):
+- **The flat 4-block gap.** §49 said it can't be jumped from a plain run-up. Looked at tick by tick, that was too strong: it works from the very last tick on the edge (a one-tick window), and with a hop along the run-up the window is two to three ticks. `parkour.js` now simulates the next ticks before pressing jump (`foresee`), hops on the run-up when there are three blocks of floor for it, and shifts its stride when no tick would work. Measured on prismarine-physics: Hardcore and Master land it every time, Complicated 23%; a 5-block gap with a 1-block drop 93% for Impossible. A flat 5-block gap and a 4-block gap up one stay impossible, as in the game.
+- **Depth Strider on time.** The library moves the body before our code runs, so the extra push for the next tick is added ahead and taken back when the water ends (`swim.striderTerms`). Level 3 now walks under water at land speed (0.216 blocks a tick; it was about a third too slow), level 1 at 0.161, none at 0.098.
+- **Shallow water.** Water has a height by its level (`swim.waterHeight`), and wading through it is slowed the way the game does it (`wadeTick`).
+- **Mounts that float.** Ridden horses, donkeys, mules, camels (1.21.11 and later) are routed through water, floating 0.4 under the surface at the game's water pace (`riding.swimLevel`, `FLOATERS`). A river crossing on horseback is tested.
+- **Sitting in a vehicle like the game's client.** `riding.installIdleRiding`: while mounted and not steering, it still sends what the game sends every tick (look, the paddle packet in a boat, the vehicle's position when it controls it, a boat falling when it is in the air). That is what a join check like Sonar's boat stage counts.
+- **The lance.** The spear is lowered at the distance where its 26.1 damage window fits the closing speed (`spear.lowerAt`, `chargeAt`; damage needs 4.6 blocks a second, knockback 5.1; unseating speeds per tier).
+- **26.1 drops.** `knowledge.NEWER_LOOT` adds what the data library's 1.20 loot tables lack and could be confirmed: breeze rods, bogged, parched, camel husk, zombie nautilus, resin from creaking hearts, pale oak leaves. Copper golem, nautilus and armadillo drops were left out as unconfirmed.
+- **The End credits.** The cause in the old gotcha was wrong: `action` and `actionId` serialise to the same bytes on 26.1, so Mineflayer's own answer was never a bad packet. Ours stays as a harmless second answer. Whether a bot ever sticks in the credits has to be seen on a real server.
+
+**The recorder** (the second question: yes, and it is built):
+- `scripts/watch.js` has one `Tracker` that writes down everyone in view, 20 times a second: position, where they look, on the ground / sneaking / sprinting / using an item / swimming / gliding, arm swings, who was hurt and by whom (the server names the attacker on 1.20 and later), what each holds and wears, deaths, what gets thrown or shot and by whom, scoreboard teams, the user's own health and food. Creatures within 12 blocks too.
+- Two ways to feed it:
+  - `npm run record` (the pass-through from §35) now also records everyone around the user, into the same motion file. Offline-mode servers only: the user's own test server or a LAN fight.
+  - `npm run record -- --replay "<file>.mcpr"` reads a Replay Mod recording. Replay Mod runs inside the user's own game, so this is the way for games on servers the pass-through can't sit in front of. `--keep-packets` makes the pass-through write such a file itself (`data/training/replays/`).
+- `npm run analyze-pvp` (`scripts/analyze-pvp.js`) finds the fights in the recordings (pairs of fighters, split where nothing lands for 8 s) and gives numbers for the user, opponents, teammates (`--team A,B`, or the same scoreboard team) and each player by name: hits and hits taken, accuracy, clicks a second, reach, share of critical hits, share of hits made while sprinting (a sprint hit ends the sprint, so this measures sprint resets), how far the crosshair was off, combo lengths, how much of the time they strafe, how long they hold a side, jumps, blocking, spacing, how fast they answer a hit, weapons. It writes `data/training/motion/pvp.json`.
+- `behavior.pvpProfile` makes the fight loop copy the measured style: how long a side is held and how often it stands still, the share of critical hits, how often the sprint is reset. `--like you|opponents|all|<name>` picks whose. What the bot's level can't do yet stays off (a beginner doesn't start doing critical hits because the recording has them).
+- The key log now writes `c` for sneak and `s` for sprint (it wrote `s` for sneak, and `analyze-motion` read that as sprinting).
+
+**Tested:** `test/watch.test.js` (the file form, the tracker on a fake bot, a made-up duel with known numbers, the fight loop copying a style). Live on flying-squid 1.16.5 with a second player moving and swinging: 391 move rows and 56 swings for them, identical through the pass-through and through the kept packet file read back.
+
+**Not tested:** a file written by the real Replay Mod (the reader follows the published file form; the only files read so far were written by `--keep-packets`). Flashback, the other replay mod, uses its own format and isn't read. Real hits (flying-squid stops sending anything to a client after its first attack packet). Anything on a real server.
+
+**The first question (could it join a server and play like a skilled player?)** was answered to the user as: not yet shown, and for PvP against practised players probably not yet. The mechanics are there and tested on a physics engine and a test server; nothing has met a real server or a real opponent; the timing of turns, strafes and fight decisions is estimated, which is exactly what the recorder is for; servers with movement-predicting anti-cheat may correct the home-made swimming and riding; and many public networks don't allow bots at all, which is theirs to decide.
+
+**Still open:** the swimmer's body stays 1.8 tall (no one-block gaps under water); `moveToBlock` under water and picking up sunken items don't dive; stairs stay grid steps; the planner prefers land; the first equip before a walk is awaited; a wrong item is never moved out of the backpack. From the recorder: a learned movement model from many hours of recordings; reading Flashback files; using more of the measured numbers (spacing, combo timing, aim error) in the fight loop.
+
 ## Where it stands now
 
 **Next for the user:**
@@ -1340,6 +1371,7 @@ Its split (a fast hands layer plus a slow brain with task memory) is the same de
 5. `npm start`, then join and talk to it. For §49, watch it tread water, fight (does it hit, does it crit), mine a row of blocks, and say what looks off. For §48, lead it across a lake and ask it to mine something under water; watch it set off, dig and strafe. For §47, watch how it moves: walk with it, stand next to it, talk to it while it works, walk into it, and let it craft at a table (nothing should be left in the grid). Things from §45 worth trying first: put it in a boat and ask it to sail somewhere; give it a spear and spar; ask it to stay under water.
 6. Measure the models you have, with Andy-4-micro for comparison: `ollama pull sweaterdog/andy-4:micro-q8_0`, then `npm run compare-models -- qwen3:4b-instruct qwen3:1.7b sweaterdog/andy-4:micro-q8_0`.
 7. For good training data: `npm run record -- --server localhost:25565 --level advanced`, join `localhost:25566`, play, say `goal: ...` in chat (TRAINING.md). Then `npm run analyze-motion`.
+8. For fights (§50): record a few with a friend on the test server the same way, or with Replay Mod on other servers and `npm run record -- --replay "<file>.mcpr"`. Then `npm run analyze-pvp`, and `npm run set -- behavior.pvpProfile data/training/motion/pvp.json`.
 
 **After that:**
 - Watch real play and tune prompts from the real logs. Nothing has run on a real server or with a real model yet; every live test used flying-squid and a mock LLM.

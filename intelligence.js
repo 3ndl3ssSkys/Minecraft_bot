@@ -138,6 +138,7 @@ class Intelligence {
       missChance: 0.25 * (1 - s), // flailing swings that don't connect
       cooldownDiscipline: 0.5 + 0.5 * s, // beginners spam-click before the cooldown is back
       critChance: can('crit') ? 0.3 + 0.7 * s : 0,
+      like: this.pvpStyle || null, // a measured way of fighting to copy (behavior.pvpProfile, from npm run analyze-pvp)
       maceQuality: can('maceGood') ? 0.9 + 0.1 * s : can('maceBasic') ? 0.45 : 0,
       can
     }

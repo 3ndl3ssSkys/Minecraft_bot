@@ -8,7 +8,14 @@
  *     zombie, storing things in a chest, saying something... each with the moment you decided it, described the way the
  *     bot sees a moment (observe.js). → data/training/demos/<time>.jsonl, which npm run training-set -- --short uses;
  *   - how you move: every look and move packet, your keys, swings and hits, 20 times a second.
- *     → data/training/motion/<time>.jsonl, for npm run analyze-motion (your aim and movement as numbers).
+ *     → data/training/motion/<time>.jsonl, for npm run analyze-motion (your aim and movement as numbers);
+ *   - what everyone around you does (scripts/watch.js): every player in view, with their position and where they look,
+ *     swings, who hit whom, what they hold and wear, sprinting, sneaking, blocking, what they throw, and their team;
+ *     creatures within 12 blocks too. Into the same motion file, for npm run analyze-pvp. (--others off leaves it out.)
+ *
+ * npm run record -- --replay "<file>.mcpr"
+ *   The same motion file from a Replay Mod recording instead of the pass-through: Replay Mod runs in your own game,
+ *   so it also works for games on servers this can't sit in front of (anything in online mode).
  *
  * Only for servers in offline mode (your local test server, online-mode=false): an online-mode connection is
  * encrypted, so it can't be read (and we don't try to get around that). It reads the connection; it never changes it.
@@ -27,6 +34,7 @@ const mineflayer = require('mineflayer')
 const mcData = require('minecraft-data')
 const { createDeserializer } = require('minecraft-protocol/src/transforms/serializer')
 const observe = require('../observe')
+const watch = require('./watch')
 
 const LEVELS = ['beginner', 'mediocre', 'advanced', 'hardcore', 'expert', 'master', 'impossible', 'complicated']
 
@@ -40,6 +48,9 @@ function args (argv) {
     level: String(opt('--level', 'advanced')).toLowerCase(),
     goal: opt('--goal', ''),
     out: opt('--out', path.join(__dirname, '..', 'data', 'training')),
+    replay: opt('--replay', ''),
+    others: String(opt('--others', 'on')).toLowerCase() !== 'off',
+    keepPackets: argv.includes('--keep-packets'),
     debug: argv.includes('--debug')
   }
 }
@@ -144,6 +155,20 @@ class Session extends EventEmitter {
     fs.mkdirSync(path.dirname(this.demoFile), { recursive: true })
     fs.mkdirSync(path.dirname(this.motionFile), { recursive: true })
     this.motion = fs.createWriteStream(this.motionFile, { flags: 'a' })
+    // --keep-packets: what the server sent, kept in the form of a Replay Mod recording (to run --replay on later).
+    if (this.opts.keepPackets) {
+      this.kept = []
+      this.keptFrom = Date.now()
+      let threshold = -1; let loggedIn = false
+      this.fromServerFrames = new Frames(() => threshold, (payload) => {
+        if (!loggedIn) { // the two login packets that matter here: compression on (not kept), and the login itself
+          if (payload[0] === 0x03) { threshold = readVarInt(payload, 1)?.value ?? -1; return }
+          if (payload[0] !== 0x02) return
+          loggedIn = true
+        }
+        this.kept.push({ t: Date.now() - this.keptFrom, data: Buffer.from(payload) })
+      })
+    }
     return true
   }
 
@@ -162,6 +187,7 @@ class Session extends EventEmitter {
     const bot = mineflayer.createBot({ client: this.obs, username, version: this.version, physicsEnabled: false, hideErrors: true, logErrors: false })
     bot.on('error', () => {})
     this.bot = bot
+    if (this.opts.others !== false) this.tracker = new watch.Tracker(bot, (row) => this.motion.write(JSON.stringify([Date.now(), ...row]) + '\n')).attach()
     for (const c of this.feedObserver.splice(0)) sink.push(c)
     bot.once('spawn', () => {
       this.log(`Watching ${username} (Minecraft ${this.version}). Play normally; say "goal: ..." in chat to say what you're working on.`)
@@ -176,6 +202,7 @@ class Session extends EventEmitter {
   }
 
   fromServer (chunk) {
+    this.fromServerFrames?.feed(chunk)
     if (this.sink) this.sink.push(chunk)
     else this.feedObserver.push(chunk)
   }
@@ -229,7 +256,8 @@ class Session extends EventEmitter {
       }
       case 'player_input': { // 1.21.2+: the movement keys themselves
         const k = d.inputs || d
-        const keys = ['forward', 'backward', 'left', 'right', 'jump', 'shift', 'sprint'].filter((x) => k[x]).map((x) => x[0]).join('')
+        // f b l r j, c for the sneak key (shift), s for sprint
+        const keys = ['forward', 'backward', 'left', 'right', 'jump', 'shift', 'sprint'].filter((x) => k[x]).map((x) => (x === 'shift' ? 'c' : x[0])).join('')
         m(['k', keys])
         this.sneaking = Boolean(k.shift)
         break
@@ -488,6 +516,9 @@ class Session extends EventEmitter {
     const near = Object.values(bot.entities).filter((e) => e !== bot.entity && e.position && (e.type === 'player' || e.kind === 'Hostile mobs') && e.position.distanceTo(me) < 24)
       .map((e) => [e.id, e.name || e.username, round2(e.position.x), round2(e.position.y + (e.height || 1.8) * 0.85), round2(e.position.z)])
     if (near.length) this.motion.write(JSON.stringify([Date.now(), 't', near]) + '\n')
+    // What you hold (other players' gear comes from the tracker; your own never arrives as a packet).
+    const held = bot.heldItem?.name || null
+    if (this.tracker && held !== this.heldName) { this.heldName = held; this.motion.write(JSON.stringify([Date.now(), 'eq', bot.entity.id, 0, held]) + '\n') }
   }
 
   end () {
@@ -495,8 +526,15 @@ class Session extends EventEmitter {
     this.close()
     this.flush(true)
     this.motion?.end()
+    this.tracker?.detach()
     safe(() => this.obs?.end())
-    if (this.username) this.log(`${this.username} left: ${this.examples} decisions recorded in ${this.demoFile}`)
+    if (this.kept?.length) {
+      const file = path.join(this.opts.out, 'replays', `${this.stamp}.mcpr`)
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      watch.writeReplay(file, { fileFormat: 'MCPR', generator: 'minecraft-bot record', mcversion: this.version, protocol: this.reg.version.version, date: this.keptFrom, duration: this.kept.at(-1).t }, this.kept)
+      this.log(`What the server sent is kept in ${file}`)
+    }
+    if (this.username) this.log(`${this.username} left: ${this.examples} decisions recorded in ${this.demoFile}${this.tracker ? `, ${this.tracker.rows} rows about others in ${this.motionFile}` : ''}`)
   }
 }
 
@@ -515,9 +553,64 @@ function shortPrompt (name, level) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// A Replay Mod recording instead of a live connection
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+ * Plays a .mcpr file into the same silent observer and writes the motion file: everyone the recording player saw,
+ * and that player too (Replay Mod stores them as one more player). Resolves { file, rows, version, seconds }.
+ */
+async function importReplay (file, opts, log = () => {}) {
+  const { meta, packets } = watch.readReplay(file)
+  const version = (meta.mcversion && safe(() => mcData(meta.mcversion)?.blocksArray?.length) && meta.mcversion) || versionFor(meta.protocol)
+  if (!version) throw new Error(`This recording's Minecraft version (${meta.mcversion || `protocol ${meta.protocol}`}) isn't known to minecraft-data.`)
+  if (!packets.length) throw new Error('The recording is empty.')
+  const base = Number(meta.date) || safe(() => fs.statSync(file).mtimeMs - (Number(meta.duration) || 0)) || Date.now()
+  const sink = new Duplex({ read () {}, write (chunk, enc, cb) { cb() } })
+  const obs = mc.createClient({ stream: sink, username: 'Recorder', version, auth: 'offline', keepAlive: false, hideErrors: true })
+  obs.emit('connect')
+  obs.on('error', (err) => { if (opts.debug) log(`observer: ${err.message}`) })
+  const bot = mineflayer.createBot({ client: obs, username: 'Recorder', version, physicsEnabled: false, hideErrors: true, logErrors: false })
+  bot.on('error', () => {})
+  const outFile = path.join(opts.out, 'motion', `replay-${path.basename(file).replace(/\.[^.]+$/, '').replace(/[^\w.-]+/g, '_')}.jsonl`)
+  fs.mkdirSync(path.dirname(outFile), { recursive: true })
+  const lines = []
+  let clock = base
+  const tracker = new watch.Tracker(bot, (row) => lines.push(JSON.stringify([clock, ...row])), { includeSelf: true }).attach()
+  const frame = (data) => Buffer.concat([watch.varint(data.length), data])
+  const breathe = () => new Promise((resolve) => setImmediate(resolve))
+  let loggedIn = false
+  let i = 0
+  await new Promise((resolve) => setTimeout(resolve, 50)) // the observer finishes setting itself up first
+  while (i < packets.length) {
+    const tick = Math.floor(packets[i].t / 50)
+    clock = base + packets[i].t
+    for (; i < packets.length && Math.floor(packets[i].t / 50) === tick; i++) {
+      const d = packets[i].data
+      if (!loggedIn) { if (d[0] === 0x03) continue; if (d[0] === 0x02) loggedIn = true } // never the compression switch: the file isn't compressed
+      sink.push(frame(d))
+    }
+    await breathe(); await breathe()
+  }
+  for (let k = 0; k < 5; k++) await breathe()
+  tracker.detach()
+  safe(() => obs.end())
+  fs.writeFileSync(outFile, lines.join('\n') + (lines.length ? '\n' : ''))
+  return { file: outFile, rows: lines.length, version, seconds: Math.round(packets.at(-1).t / 1000), players: new Set(lines.filter((l) => l.includes('"P"') && l.includes('"player"')).map((l) => JSON.parse(l)[2])).size }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 
 function main () {
   const opts = args(process.argv.slice(2))
+  if (opts.replay) {
+    importReplay(opts.replay, opts, (m) => console.log(`[record] ${m}`)).then((r) => {
+      console.log(`[record] ${r.seconds} s of Minecraft ${r.version}: ${r.rows} rows, ${r.players} other players, in ${r.file}`)
+      console.log(r.rows ? '[record] Now: npm run analyze-pvp' : '[record] Nothing could be read from it. Run it again with --debug and send the output.')
+      process.exit(0)
+    }).catch((e) => { console.log(`[record] Could not read that recording: ${e.message}`); process.exit(1) })
+    return
+  }
   if (!LEVELS.includes(opts.level)) { console.log(`--level should be one of: ${LEVELS.join(', ')}`); process.exit(1) }
   const log = (m) => console.log(`[record] ${m}`)
   const server = net.createServer((client) => {
@@ -552,4 +645,4 @@ function main () {
 
 if (require.main === module) main()
 
-module.exports = { Session, Frames, readVarInt, readHandshake, versionFor, shortPrompt, main }
+module.exports = { Session, Frames, readVarInt, readHandshake, versionFor, shortPrompt, main, importReplay }

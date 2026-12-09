@@ -603,7 +603,7 @@ async function fight (ctx, entity, style, maxSeconds) {
           else spear.jab(bot)
           s.lastJabAt = s.lastAttack = Date.now()
           used.jabs++
-          if (style.wtap && can('wtap')) s.wtapUntil = Date.now() + 90
+          if (style.wtap && can('wtap') && resets(prof.like)) s.wtapUntil = Date.now() + 90
           continue
         }
       }
@@ -618,7 +618,7 @@ async function fight (ctx, entity, style, maxSeconds) {
           bot.setControlState('forward', false); bot.setControlState('sprint', false)
           bot.setControlState('back', d < 2.9)
           if (style.strafe && can('strafe')) {
-            setStrafe(strafeStep(s, now, prof.skill))
+            setStrafe(strafeStep(s, now, prof.skill, Math.random, 1, prof.like))
           } else setStrafe(null)
         }
         await abortableSleep(50, signal)
@@ -653,7 +653,7 @@ async function fight (ctx, entity, style, maxSeconds) {
         // A critical hit only counts when it isn't sprinting: the sprint key comes up for the jump and the swing.
         bot.setControlState('sprint', Boolean(wantForward || tactics.rush) && !s.jumping)
         if (style.strafe && can('strafe') && !tactics.rush) {
-          setStrafe(strafeStep(s, now, prof.skill))
+          setStrafe(strafeStep(s, now, prof.skill, Math.random, 1, prof.like))
         } else {
           setStrafe(null)
         }
@@ -681,7 +681,7 @@ async function fight (ctx, entity, style, maxSeconds) {
         }
 
         if (ready) {
-          if (style.crit && !s.jumping && bot.entity.onGround && !bot.entity.isInWater && cooldown >= 500 && !blocking && Math.random() < prof.critChance) {
+          if (style.crit && !s.jumping && bot.entity.onGround && !bot.entity.isInWater && cooldown >= 500 && !blocking && Math.random() < critShare(prof)) {
             bot.setControlState('jump', true)
             s.jumping = true
             s.jumpAt = now
@@ -698,7 +698,7 @@ async function fight (ctx, entity, style, maxSeconds) {
               s.lastAttack = now
               s.comboStep++
               if (blocking && weapon === kit.axe) used.axeBreaks++
-              if (style.wtap && can('wtap')) s.wtapUntil = now + 90
+              if (style.wtap && can('wtap') && resets(prof.like)) s.wtapUntil = now + 90
               if (style.backOff || tactics.style === 'hitAndRun') s.backOffUntil = now + Math.min(700, cooldown)
             }
           }
@@ -821,7 +821,7 @@ async function shoot (ctx, target, kit, s, style, prof = FULL_PROFILE) {
   s.lastSwap = Date.now()
   const profile = PROJECTILES[crossbow ? 'crossbow' : 'arrow']
   const strafe = (on) => {
-    const dir = on ? strafeStep(s, Date.now(), prof.skill, Math.random, 1.3) : null
+    const dir = on ? strafeStep(s, Date.now(), prof.skill, Math.random, 1.3, prof.like) : null
     bot.setControlState('left', dir === 'left')
     bot.setControlState('right', dir === 'right')
   }
@@ -1027,10 +1027,12 @@ function opponentPower (entity) {
  * and between two sides the fingers are briefly on neither key (longer and more often for an unpractised player).
  * `s` carries strafeDir, nextStrafeSwitch and strafePause between calls; `slow` stretches the holds (drawing a bow).
  */
-function strafeStep (s, now, skill = 0.5, rnd = Math.random, slow = 1) {
+function strafeStep (s, now, skill = 0.5, rnd = Math.random, slow = 1, like = null) {
   if (now <= s.nextStrafeSwitch) return s.strafePause ? null : s.strafeDir
   const k = Math.max(0, Math.min(1, Number.isFinite(skill) ? skill : 0.5))
-  if (!s.strafePause && s.nextStrafeSwitch && rnd() < 0.06 + 0.24 * (1 - k)) {
+  // Copying a recorded fighter: how much of the time they are still, and how long they hold a side.
+  const still = Number.isFinite(like?.strafeShare) ? Math.max(0.03, Math.min(0.6, (1 - like.strafeShare) * 0.5)) : 0.06 + 0.24 * (1 - k)
+  if (!s.strafePause && s.nextStrafeSwitch && rnd() < still) {
     s.strafePause = true
     s.nextStrafeSwitch = now + 80 + rnd() * (140 + 260 * (1 - k))
     return null
@@ -1038,8 +1040,20 @@ function strafeStep (s, now, skill = 0.5, rnd = Math.random, slow = 1) {
   s.strafePause = false
   if (rnd() < 0.84) s.strafeDir = s.strafeDir === 'left' ? 'right' : 'left'
   const n = Math.sqrt(-2 * Math.log(Math.max(1e-9, rnd()))) * Math.cos(2 * Math.PI * rnd())
-  s.nextStrafeSwitch = now + Math.min(1900, (330 + 320 * rnd()) * Math.exp(0.45 * n)) * slow
+  const hold = Number.isFinite(like?.strafeHoldMs) ? Math.max(120, Math.min(1500, like.strafeHoldMs)) * (0.75 + 0.5 * rnd()) : 330 + 320 * rnd()
+  s.nextStrafeSwitch = now + Math.min(1900, hold * Math.exp(0.45 * n)) * slow
   return s.strafeDir
+}
+
+/** How often it goes for a critical hit: its own habit, or the share measured from a recorded fighter. */
+function critShare (prof) {
+  if (!prof.critChance) return 0 // not something it can do yet
+  return Number.isFinite(prof.like?.critShare) ? Math.max(0, Math.min(0.95, prof.like.critShare)) : prof.critChance
+}
+
+/** Does it reset its sprint after this hit? Always, unless it copies a fighter who only does so some of the time. */
+function resets (like) {
+  return !Number.isFinite(like?.sprintHitShare) || Math.random() < Math.min(1, like.sprintHitShare / 0.9)
 }
 
 /**
@@ -1085,4 +1099,4 @@ function describeKit (bot) {
 
 module.exports = {
   fight, shoot, canSee, readKit, describeKit, armorCut, availableStyles, gearPower, ownPower, opponentPower, boldness, attackCooldown, potionType, hasEffect, isBlocking, solveAim,
-  throwItem, consume, douse, pearlEscape, hold, isOnFire, PROJECTILES, UNDEAD, MOB_TACTICS, ActionError, strafeStep }
+  throwItem, consume, douse, pearlEscape, hold, isOnFire, PROJECTILES, UNDEAD, MOB_TACTICS, ActionError, strafeStep, critShare, resets }

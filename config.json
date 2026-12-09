@@ -178,6 +178,7 @@
     "hotbar": true,
     "hotbarHabit": "auto",
     "aimProfile": "",
+    "pvpProfile": "",
     "smoothTurning": true,
     "nightShelter": true,
     "autopilot": true,
