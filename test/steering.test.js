@@ -255,6 +255,79 @@ async function main () {
     assert.equal(await getOff(old.bot, instant), true)
     assert.ok(old.written.some((w) => w.name === 'dismount') && !old.written.some((w) => w.name === 'player_input'))
   }
+  { // A river in the way: since 1.21.11 a ridden horse floats, so the route goes through it (slowly) instead of failing.
+    const river = world((x, y, z) => (y <= 58 ? 'stone' : y <= 62 ? (z >= 6 && z <= 12 ? 'water' : 'stone') : 'air'))
+    const sizeNew = riding.steedSize({ name: 'horse' }, { registry: { isNewerOrEqualTo: () => true } })
+    const sizeOld = riding.steedSize({ name: 'horse' }, { registry: { isNewerOrEqualTo: () => false } })
+    assert.ok(sizeNew.floats && !sizeOld.floats && !riding.steedSize({ name: 'skeleton_horse' }, { registry: { isNewerOrEqualTo: () => true } }).floats, 'horses float from 1.21.11; skeleton horses never')
+    assert.ok(riding.steedSize({ name: 'camel_husk' }, null).half > 0.8 && vehicleKind({ name: 'camel_husk' }) === 'steed')
+    assert.ok(Math.abs(riding.swimLevel(river, 0, 8, 63) - (62 + 8 / 9 - 0.4)) < 1e-9, 'feet 0.4 under the surface')
+    assert.equal(riding.swimLevel(river, 0, 0, 63), null)
+    const afloat = landStand(river, sizeNew)(0, 8, 63)
+    assert.ok(afloat && afloat.swim && afloat.cost > 0, 'deep water is somewhere to go, at a price')
+    assert.equal(landStand(river, sizeOld)(0, 8, 63), null, 'before that, deep water is no place for a horse')
+    assert.equal(findPath({ start: { x: 0, z: 0, y: 63 }, goal: { x: 0.5, z: 20.5 }, near: 2, stand: landStand(river, sizeOld), link: landLink, radius: 30 })?.reached || false, false)
+    const plan = findPath({ start: { x: 0, z: 0, y: 63 }, goal: { x: 0.5, z: 20.5 }, near: 2, stand: landStand(river, sizeNew), link: landLink, radius: 30 })
+    assert.ok(plan.reached && plan.path.some((c) => c.z === 9 && c.y < 63), 'across the river')
+    const vehicle = { id: 5, name: 'horse', position: new Vec3(0.5, 63, 0.5), yaw: 0 }
+    const { bot, written } = fakeBot(river, vehicle)
+    bot.registry = { isNewerOrEqualTo: () => true }
+    const r = await new Rider(bot, { sleep: instant }).go({ x: 0.5, z: 20.5 }, { near: 2 })
+    const ms = moves(written)
+    const inWater = ms.filter((m) => m.z > 6.9 && m.z < 12.1)
+    assert.ok(r.arrived, 'reaches the far bank')
+    assert.ok(inWater.length > 30 && Math.min(...inWater.map((m) => m.y)) > 62.3 && inWater.some((m) => Math.abs(m.y - (62 + 8 / 9 - 0.4)) < 0.01), 'floats with its back out')
+    let top = 0
+    for (let i = 16; i < inWater.length; i++) top = Math.max(top, Math.hypot(inWater[i].x - inWater[i - 1].x, inWater[i].z - inWater[i - 1].z))
+    assert.ok(top < 0.12, `once the gallop has run out, the water sets the pace (${top.toFixed(3)} a tick)`)
+    assert.ok(ms.at(-1).y === 63 && ms.at(-1).onGround, 'and climbs out')
+    console.log(`  a 7-block river on horseback: ${inWater.length} ticks afloat, ${ms.length} in all`)
+  }
+  { // Mounted with nothing steering: the packets a game client keeps sending, and a boat in the air falls.
+    const air = world((x, y, z) => (y <= 60 ? 'stone' : 'air'))
+    const vehicle = { id: 9, name: 'oak_boat', position: new Vec3(0.5, 70, 0.5), yaw: 0 }
+    const { bot, written } = fakeBot(air, vehicle)
+    bot.entity.pitch = 0
+    const idle = riding.installIdleRiding(bot, { intervalMs: 1e6 })
+    bot.emit('mount')
+    for (let i = 0; i < 30; i++) idle.tick()
+    const ys = moves(written).map((m) => m.y)
+    assert.equal(written.filter((w) => w.name === 'player_input').length, 1, 'one key packet: nothing is held')
+    assert.equal(written.filter((w) => w.name === 'look').length, 30)
+    assert.equal(written.filter((w) => w.name === 'steer_boat').length, 30, 'the paddles every tick')
+    assert.equal(ys.length, 30)
+    for (let i = 1; i <= 8; i++) assert.ok(Math.abs(ys[i - 1] - (70 - 0.04 * i * (i + 1) / 2)) < 1e-7, 'the boat falls 0.04 faster each tick')
+    assert.equal(ys.at(-1), 61, 'and comes to rest on the ground')
+    // Something steering: the idle layer says nothing.
+    const n = written.length
+    bot._riding = 1
+    idle.tick()
+    assert.equal(written.length, n)
+    bot._riding = 0
+    // A passenger sends its look only.
+    const other = { id: 2 }
+    const v2 = { id: 10, name: 'oak_boat', position: new Vec3(0.5, 61, 0.5), yaw: 0 }
+    const p = fakeBot(air, v2)
+    v2.passengers = [other, p.bot.entity]
+    const idle2 = riding.installIdleRiding(p.bot, { intervalMs: 1e6 })
+    p.bot.emit('mount')
+    for (let i = 0; i < 5; i++) idle2.tick()
+    assert.ok(p.written.filter((w) => w.name === 'look').length === 5 && !p.written.some((w) => w.name === 'vehicle_move' || w.name === 'steer_boat'))
+    // A horse the server moves by itself (no saddle): the idle layer stops sending where it is.
+    const h = fakeBot(air, { id: 11, name: 'horse', position: new Vec3(0.5, 61, 0.5), yaw: 0 })
+    const idle3 = riding.installIdleRiding(h.bot, { intervalMs: 1e6 })
+    h.bot.emit('mount')
+    idle3.tick()
+    h.bot.vehicle.position.set(3.5, 61, 0.5)
+    const before = moves(h.written).length
+    for (let i = 0; i < 5; i++) idle3.tick()
+    assert.equal(moves(h.written).length, before, 'not ours to move')
+    // Off again: nothing more.
+    p.bot.vehicle = null
+    idle2.tick()
+    assert.equal(idle2.state(), null)
+    for (const x of [idle, idle2, idle3]) x.stop()
+  }
   console.log('steering tests passed')
 }
 main().catch((e) => { console.error(e); process.exit(1) })

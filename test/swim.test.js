@@ -105,6 +105,43 @@ async function drive (tick, promise, { each = null, max = 3000 } = {}) {
   assert.ok(half.x < ds.x && half.x > 0.08, 'half of it with the feet off the bottom')
   assert.equal(swim.striderTick({ x: 0.08, y: 0, z: 0 }, { level: 0 }).x, 0.08)
 
+  // Depth Strider on time: the library moves the body before the boots' push can be added, so it goes in a tick ahead.
+  {
+    const w = makeWorld(); w.fill(-5, 59, -3, 60, 59, 3, 'stone'); w.fill(-5, 60, -3, 60, 60, 3, 'water')
+    const pace = (boots) => {
+      const { bot, s, tick } = swimmer(w, { x: 0.5, y: 60, z: 0.5 })
+      if (boots) bot.inventory.slots[8] = boots
+      for (let i = 0; i < 20; i++) tick()
+      bot.setControlState('forward', true)
+      let last = 0
+      for (let i = 0; i < 60; i++) { const x = bot.entity.position.x; tick(); last = bot.entity.position.x - x }
+      bot.setControlState('forward', false)
+      for (let i = 0; i < 30; i++) tick()
+      return { last, rest: Math.abs(bot.entity.velocity.x), ticks: s.stats.striderTicks }
+    }
+    const bare = pace(null)
+    const three = pace({ enchants: [{ name: 'depth_strider', lvl: 3 }] })
+    const one = pace({ enchants: [{ name: 'depth_strider', lvl: 1 }] })
+    console.log(`  walking the bottom of knee-deep water, blocks a tick: bare ${bare.last.toFixed(3)}, Depth Strider I ${one.last.toFixed(3)}, III ${three.last.toFixed(3)} (land 0.216)`)
+    assert.ok(Math.abs(bare.last - 0.098) < 0.002 && bare.ticks === 0, 'no boots: plain wading')
+    assert.ok(Math.abs(three.last - 0.098 / (1 - 0.546)) < 0.002, 'level 3 walks under water as on land, not a tick behind')
+    assert.ok(Math.abs(one.last - (0.02 + 0.08 / 3) * 0.98 / (1 - (0.8 - 0.254 / 3))) < 0.002, 'level 1 by the game\'s numbers')
+    assert.ok(three.rest < 1e-3, 'letting go of the key leaves no push behind')
+    const t = swim.striderTerms(3, { onGround: true, speed: 0.1 })
+    assert.ok(Math.abs(t.drag - 0.546) < 1e-9 && Math.abs(t.push - 0.1) < 1e-9)
+    assert.ok(Math.abs(swim.striderTerms(3, { onGround: true, lib: true }).push - 0.7) < 1e-9, 'what the library does with a level it saw')
+    assert.ok(swim.striderTerms(3, { swimming: true }).drag > swim.striderTerms(3, {}).drag, 'swimming keeps its lighter drag')
+  }
+  // How high water stands, and wading where the library sees dry ground.
+  {
+    const lv = (n) => ({ name: 'water', getProperties: () => ({ level: n }) })
+    assert.ok(Math.abs(swim.waterHeight(lv(0)) - 8 / 9) < 1e-9 && Math.abs(swim.waterHeight(lv(7)) - 1 / 9) < 1e-9 && swim.waterHeight(lv(8)) === 1, 'still, a thin flow, falling')
+    const thin = { blockAt: (p) => (p.y === 60 ? lv(7) : { name: 'air' }) }
+    assert.ok(swim.submerged(thin, 0.5, 60.05, 0.5) && !swim.submerged(thin, 0.5, 60.3, 0.5), 'a thin flow only wets the feet')
+    const v = swim.wadeTick({ x: (0.05 + 0.098) * 0.546, y: 0, z: 0 }, { dir: { x: 1, z: 0 }, speed: 0.1 })
+    assert.ok(Math.abs(v.x - (0.05 + 0.0196) * 0.8) < 1e-9, 'the ground tick becomes the water tick')
+  }
+
   // ---- across a pool ----
   const fast = cross(30)
   const slow = cross(30, { style: () => 'paddle' })

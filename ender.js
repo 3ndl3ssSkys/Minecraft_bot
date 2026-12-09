@@ -400,7 +400,11 @@ function install (ACTIONS, h, SHORT = {}) {
   SHORT.fightDragon = 'fight the ender dragon: crystals first, then the dragon'
 }
 
-/** Mineflayer answers the credits with a packet 26.1 no longer reads; this sends the one it does. */
+/**
+ * Answers the End credits (the respawn request) a moment after they start. Mineflayer answers them too, under an old
+ * field name; checked with the 26.1 serialiser, both come out as the same bytes (0c 00), so this is a second answer
+ * in case the first went out too early, not a fix for a wrong packet. A second respawn request does nothing.
+ */
 function watchCredits (bot) {
   bot._client.on('game_state_change', (p) => {
     if (p.reason !== 4 && p.reason !== 'win_game') return

@@ -92,4 +92,18 @@ const { materialRank, MATERIAL_RANK } = require(path.join(root, 'util.js'))
   assert.ok(!/heavy core/.test(got('how do i make a mace heavy core', 1)), 'a beginner does not know the mace recipe')
 }
 
+// ---- drops the data library has no table for on 26.1 (its loot files stop at 1.20) --------------------------------------
+{
+  const knowledge = require(path.join(root, 'knowledge.js'))
+  const reg = require('minecraft-data')('26.1')
+  const old = require('minecraft-data')('1.20.4')
+  const rod = knowledge.howToObtain(reg, 'breeze_rod')
+  assert.ok(/breeze/i.test(JSON.stringify(rod)), `a breeze rod comes from a breeze (${JSON.stringify(rod).slice(0, 120)})`)
+  assert.ok(knowledge.lootSources(reg, 'resin_clump').includes('creaking_heart'), 'resin from a creaking heart')
+  assert.ok(knowledge.lootSources(reg, 'pale_oak_sapling').includes('pale_oak_leaves'))
+  assert.ok(!knowledge.lootSources(old, 'resin_clump').length, 'nothing invented for a version without it')
+  assert.ok(!/breeze/.test(JSON.stringify(knowledge.howToObtain(old, 'bone'))) && knowledge.NEWER_LOOT.mobs.bogged.some(([item]) => item === 'bone'))
+  assert.ok(require(path.join(root, 'acquire.js')).MOB_DROPS.breeze_rod.includes('breeze'))
+}
+
 console.log('player research tests passed')

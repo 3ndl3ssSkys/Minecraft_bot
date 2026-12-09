@@ -879,13 +879,22 @@ async function lancePasses (ctx, target, kit, s, style) {
     const hpBefore = playerHealth(bot, target)
     const hitsBefore = s.jabHitsAt
     let run = null
-    bot.activateItem()
+    // The spear comes down on the way in, not at the start of the run: it only unseats and knocks back for a few
+    // seconds after it is lowered, and needs a moment before it bites at all.
+    let lowered = false
+    const modern = (() => { try { return !bot.registry?.isOlderThan || !bot.registry.isOlderThan('26.1') } catch { return true } })()
+    const lower = (i) => {
+      s.lastJabAt = Date.now()
+      if (lowered || !i || i.out) return
+      const from = spear.lowerAt(kit.spear.name, { speed: Math.max(i.speed, 6), riderTarget: Boolean(target.vehicle), modern })
+      if (i.d <= from) { lowered = true; try { bot.activateItem() } catch { /* not in hand */ } }
+    }
     try {
-      run = await rider.charge(target, { signal, onTick: () => { s.lastJabAt = Date.now() } })
+      run = await rider.charge(target, { signal, onTick: lower })
     } catch (err) {
       if (err.code === 'ABORTED') throw err
       log?.debug?.(`lance pass ended: ${err.message}`)
-    } finally { try { bot.deactivateItem() } catch { /* nothing held any more */ } }
+    } finally { if (lowered) { try { bot.deactivateItem() } catch { /* nothing held any more */ } } }
     const hpAfter = playerHealth(bot, target)
     if (s.jabHitsAt > hitsBefore || (hpBefore !== null && hpAfter !== null && hpAfter < hpBefore) || !target.isValid) hits++
     if (!run?.passed) break

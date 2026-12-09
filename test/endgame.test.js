@@ -103,6 +103,17 @@ const intelligence = require(path.join(root, 'intelligence.js'))
   assert.ok(spear.cooldown('wooden_spear') < spear.cooldown('netherite_spear'), 'heavier spears are slower')
   assert.ok(spear.jabDps('diamond_spear') > spear.jabDps('wooden_spear'))
   assert.ok(spear.stats('made_up_spear').jab > 0, 'an unknown spear still has numbers')
+  // A charge by the game's numbers: nothing under 4.6 blocks a second, knockback from 5.1, unseating by tier and version.
+  assert.equal(spear.chargeAt('iron_spear', 4.3).damage, 0, 'walking pace does nothing')
+  assert.ok(Math.abs(spear.chargeAt('iron_spear', 5.6).damage - 0.95 * 5.6) < 1e-9 && spear.chargeAt('iron_spear', 5.6).knocks, 'a sprint: about 5 damage and a shove')
+  assert.ok(!spear.chargeAt('iron_spear', 9).unseats && spear.chargeAt('iron_spear', 9, { modern: false }).unseats, 'unseating takes 11 blocks a second in 26.1, 8 before it')
+  assert.ok(spear.chargeAt('netherite_spear', 9).unseats && !spear.chargeAt('wooden_spear', 13.9).unseats && spear.chargeAt('wooden_spear', 14).unseats)
+  // When to lower it on a pass: close enough that the hit lands inside the short windows, far enough for the delay.
+  const far = spear.lowerAt('iron_spear', { speed: 14, riderTarget: false })
+  const unseat = spear.lowerAt('iron_spear', { speed: 14, riderTarget: true })
+  assert.ok(far > unseat && unseat > spear.MAX_REACH + 14 / 20 * (600 / 50), `against a rider it comes down later (${far.toFixed(1)} vs ${unseat.toFixed(1)} blocks)`)
+  assert.ok((unseat - spear.MAX_REACH) / (14 / 20) <= 50, 'so the hit falls inside the 50 ticks an iron spear can unseat in')
+  assert.ok(spear.lowerAt('wooden_spear', { speed: 6 }) < 20, 'on a slow horse it is a short way out')
   const base = { los: true, name: 'iron_spear', holding: true, sinceJabMs: 5000, sinceSwapMs: 5000, canPoke: true, canCharge: true, runUp: true, canLunge: true, sinceChargeMs: 99999, only: true, food: 20 }
   assert.equal(spear.plan({ ...base, d: 3.6 }).act, 'jab')
   assert.equal(spear.plan({ ...base, d: 3.6, sinceJabMs: 200 }), null, 'not before it has recovered')

@@ -17,19 +17,23 @@
  * better with every hit that lands, and ends up taking to it or putting it away for good.
  *
  * plan() decides which of these (if any) fits the moment; the fight loop in combat.js does the moving.
- * The numbers are the game's as far as they could be checked: reach and attack speeds from the 1.21.11 notes, jab
- * damage and charge multipliers by tier from memory of the same.
+ * The numbers are the game's own item data for 26.1 (HISTORY.md §49, §50). A lowered spear only bites for a while:
+ * `windows` are the ticks after lowering it during which a hit still [damages, knocks back, unseats a rider], and
+ * `unseat` is the speed (blocks a second) the unseating needs, in 26.1 and before it.
  */
 
 const SPEARS = {
-  wooden_spear: { jab: 1, cooldownMs: 650, charge: 0.7, delayMs: 750 },
-  stone_spear: { jab: 2, cooldownMs: 750, charge: 0.82, delayMs: 700 },
-  copper_spear: { jab: 2, cooldownMs: 850, charge: 0.82, delayMs: 650 },
-  iron_spear: { jab: 3, cooldownMs: 950, charge: 0.95, delayMs: 600 },
-  golden_spear: { jab: 1, cooldownMs: 950, charge: 0.7, delayMs: 700 },
-  diamond_spear: { jab: 4, cooldownMs: 1050, charge: 1.075, delayMs: 500 },
-  netherite_spear: { jab: 5, cooldownMs: 1150, charge: 1.2, delayMs: 400 }
+  wooden_spear: { jab: 1, cooldownMs: 650, charge: 0.7, delayMs: 750, windows: [300, 200, 100], unseat: [14, 14] },
+  stone_spear: { jab: 2, cooldownMs: 750, charge: 0.82, delayMs: 700, windows: [275, 180, 90], unseat: [13, 10] },
+  copper_spear: { jab: 2, cooldownMs: 850, charge: 0.82, delayMs: 650, windows: [250, 165, 80], unseat: [12, 9] },
+  iron_spear: { jab: 3, cooldownMs: 950, charge: 0.95, delayMs: 600, windows: [225, 135, 50], unseat: [11, 8] },
+  golden_spear: { jab: 1, cooldownMs: 950, charge: 0.7, delayMs: 700, windows: [275, 170, 70], unseat: [13, 10] },
+  diamond_spear: { jab: 4, cooldownMs: 1050, charge: 1.075, delayMs: 500, windows: [200, 130, 60], unseat: [10, 7.5] },
+  netherite_spear: { jab: 5, cooldownMs: 1150, charge: 1.2, delayMs: 400, windows: [175, 110, 50], unseat: [9, 7] }
 }
+/** Closing speed (blocks a second) a charge needs to hurt at all, and its own speed needed to knock back. */
+const CHARGE_MIN = 4.6
+const KNOCK_MIN = 5.1
 const MIN_REACH = 2.0
 const MAX_REACH = 4.5
 /** The "stab" player action (after swap-hands, 6). */
@@ -40,6 +44,27 @@ const stats = (name) => SPEARS[name] || SPEARS.iron_spear
 const cooldown = (name) => stats(name).cooldownMs
 /** Damage per second of jabbing with it (for sizing up a fight). */
 const jabDps = (name) => stats(name).jab / (stats(name).cooldownMs / 1000)
+
+/** What a charge at this closing speed (blocks a second) does: { damage, knocks, unseats }. `modern`: 26.1's unseating speeds. */
+function chargeAt (name, speed, { modern = true } = {}) {
+  const st = stats(name)
+  const v = Math.max(0, Number(speed) || 0)
+  return { damage: v >= CHARGE_MIN ? st.charge * v : 0, knocks: v >= KNOCK_MIN, unseats: v >= st.unseat[modern ? 0 : 1] }
+}
+
+/**
+ * How far from the target to lower the spear on the way in, at `speed` blocks a second. Late enough that the hit falls
+ * inside the window that matters (unseating a rider is the shortest, then knockback), early enough that the delay
+ * before it bites is over. A rider who lowers it at the start of a long run-up arrives with a spear that only pokes.
+ */
+function lowerAt (name, { speed = 6, riderTarget = false, modern = true } = {}) {
+  const st = stats(name)
+  const got = chargeAt(name, speed, { modern })
+  const window = riderTarget && got.unseats ? st.windows[2] : got.knocks ? st.windows[1] : st.windows[0]
+  const delay = st.delayMs / 50
+  const ticks = Math.max(delay + 6, Math.min(window * 0.5, delay + 30))
+  return MAX_REACH + (Math.max(speed, 1) / 20) * ticks
+}
 
 /**
  * What to do with the spear right now, or null to leave it to the rest of the fight.
@@ -259,4 +284,4 @@ class Practice {
 /** Does this version have spears at all? */
 const supported = (bot) => Boolean(bot.registry?.itemsByName?.wooden_spear)
 
-module.exports = { SPEARS, MIN_REACH, MAX_REACH, STAB, isSpear, stats, cooldown, jabDps, plan, jab, supported, role, abilities, chosenWeapon, stage, practised, Practice, STAGES, STAGE_TEXT }
+module.exports = { SPEARS, MIN_REACH, MAX_REACH, STAB, CHARGE_MIN, KNOCK_MIN, chargeAt, lowerAt, isSpear, stats, cooldown, jabDps, plan, jab, supported, role, abilities, chosenWeapon, stage, practised, Practice, STAGES, STAGE_TEXT }

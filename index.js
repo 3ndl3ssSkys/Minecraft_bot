@@ -5838,6 +5838,8 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
       aimedHits: () => config.behavior.aimedHits !== false,
       precise: () => Boolean(this.reflexes?.busy)
     })
+    // Mounted and not steering: the look, paddle and vehicle packets a game client keeps sending (riding.js).
+    require('./riding').installIdleRiding(bot, { enabled: () => config.behavior.vanillaClient !== false })
     installHumanInput(bot, {
       enabled: () => config.behavior.smoothTurning !== false,
       loose: () => config.behavior.imprecise !== false,

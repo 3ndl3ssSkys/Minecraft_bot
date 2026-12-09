@@ -19,7 +19,11 @@
 const { Vec3 } = require('vec3')
 
 const BOAT = /(^|_)(boat|raft)$/
-const STEED = /^(horse|donkey|mule|camel|skeleton_horse|zombie_horse)$/
+const STEED = /^(horse|donkey|mule|camel|camel_husk|skeleton_horse|zombie_horse)$/
+/** Mounts that float with a rider on them (the game's can_float_while_ridden list, from 1.21.11). */
+const FLOATERS = /^(horse|zombie_horse|mule|donkey|camel|camel_husk)$/
+const FLOAT_DEPTH = 0.4 // how deep a floating mount's feet ride under the surface
+const WATER_TOP = 8 / 9
 const WATER = /^(water|kelp|kelp_plant|seagrass|tall_seagrass|bubble_column)$/
 const HAZARD = /^(lava|magma_block|cactus|campfire|soul_campfire|fire|soul_fire|sweet_berry_bush|powder_snow|wither_rose)$/
 const BOAT_HALF = 0.6875
@@ -28,7 +32,13 @@ const STEED_HALF = 0.7
 const STEED_HEIGHT = 2.5 // the horse and the rider's head
 const HORSE_SIZE = { half: STEED_HALF, height: STEED_HEIGHT }
 /** The footprint of what it rides: a camel is 1.7 wide and taller than a horse. */
-const steedSize = (entity) => entity?.name === 'camel' ? { half: 0.85, height: 3 } : HORSE_SIZE
+const steedSize = (entity, bot = null) => {
+  const size = /^camel/.test(String(entity?.name || '')) ? { half: 0.85, height: 3 } : { ...HORSE_SIZE }
+  let modern = false
+  try { modern = Boolean(bot?.registry?.isNewerOrEqualTo?.('1.21.11')) } catch { modern = false }
+  size.floats = modern && FLOATERS.test(String(entity?.name || ''))
+  return size
+}
 
 const rad = (deg) => (deg * Math.PI) / 180
 const wrap = (deg) => ((((deg + 180) % 360) + 360) % 360) - 180
@@ -84,6 +94,20 @@ function supportTop (blockAt, x, y, z, half, { step = 1, down = 6 } = {}) {
   return best
 }
 
+/**
+ * Where a floating mount's feet ride in the column (x, z) near height y: under the top of water at least two blocks
+ * deep, or null (no water there, or shallow enough to wade).
+ */
+function swimLevel (blockAt, x, z, y) {
+  const wet = (yy) => { const b = blockAt(new Vec3(x, yy, z)); return Boolean(b && WATER.test(b.name)) }
+  for (let yy = Math.floor(y) + 1; yy >= Math.floor(y) - 4; yy--) {
+    if (!wet(yy)) continue
+    if (wet(yy + 1)) return null // under water here: not somewhere to plan from
+    return wet(yy - 1) ? yy + WATER_TOP - FLOAT_DEPTH : null
+  }
+  return null
+}
+
 // ---------------------------------------------------------------------------
 // One tick of motion
 // ---------------------------------------------------------------------------
@@ -127,9 +151,11 @@ function boatKeys (s, tx, tz, stopAt = 2) {
  * A horse's tick on flat ground: turns toward `wantYaw` (the rider's look), speeds up by the game's ground friction.
  * s: { x, z, yaw, v }. Returns the step it wants to take { dx, dz }; the caller checks the ground (moveSteed).
  */
-function steedStep (s, wantYaw, throttle, maxSpeed) {
+function steedStep (s, wantYaw, throttle, maxSpeed, swim = false) {
   s.yaw += clamp(wrap(wantYaw - s.yaw), -25, 25)
-  s.v = s.v * 0.546 + maxSpeed * 0.454 * clamp(throttle, 0, 1)
+  // Afloat it is the water that sets the pace, whatever the horse: drag 0.8 and the small push anything gets in water.
+  if (swim) s.v = s.v * 0.8 + 0.02 * 0.98 * clamp(throttle, 0, 1)
+  else s.v = s.v * 0.546 + maxSpeed * 0.454 * clamp(throttle, 0, 1)
   return { dx: -Math.sin(rad(s.yaw)) * s.v, dz: Math.cos(rad(s.yaw)) * s.v }
 }
 
@@ -140,13 +166,21 @@ function steedStep (s, wantYaw, throttle, maxSpeed) {
 function moveSteed (blockAt, s, dx, dz, size = HORSE_SIZE) {
   const tryTo = (nx, nz) => {
     const g = supportTop(blockAt, nx, s.y, nz, size.half)
-    const ny = g !== null && g > s.y && s.onGround ? g : s.y
+    const ny = g !== null && g > s.y && (s.onGround || s.swim) ? g : s.y
     if (collides(blockAt, nx, ny, nz, size.half, size.height)) return false
     s.x = nx; s.z = nz; s.y = ny
     return true
   }
   const moved = tryTo(s.x + dx, s.z + dz) || (Math.abs(dx) > 1e-4 && tryTo(s.x + dx, s.z)) || (Math.abs(dz) > 1e-4 && tryTo(s.x, s.z + dz))
   const g = supportTop(blockAt, s.x, s.y, s.z, size.half, { step: 0 })
+  const afloat = size.floats ? swimLevel(blockAt, Math.floor(s.x), Math.floor(s.z), s.y) : null
+  if (afloat !== null && (g === null || g < afloat) && s.y <= afloat + 0.5) {
+    // Deep water under a mount that floats: it rides with its back out, drawn to that level.
+    s.y += clamp(afloat - s.y, -0.12, 0.06)
+    s.vy = 0; s.onGround = false; s.swim = true
+    return moved
+  }
+  s.swim = false
   if (g === null || g < s.y - 0.001) {
     s.vy = ((s.vy || 0) - 0.08) * 0.98
     const ny = s.y + s.vy
@@ -187,6 +221,10 @@ function landStand (blockAt, size = HORSE_SIZE) {
   return (x, z, y) => {
     const cx = x + 0.5; const cz = z + 0.5
     const top = supportTop(blockAt, cx, y, cz, size.half, { step: 1, down: 4 })
+    const afloat = size.floats ? swimLevel(blockAt, x, z, y) : null
+    if (afloat !== null && (top === null || top < afloat)) { // deep water, and a mount that floats: it swims it, slowly
+      return collides(blockAt, cx, afloat, cz, size.half, size.height) ? null : { y: afloat, cost: 3, swim: true }
+    }
     if (top === null) return null
     if (collides(blockAt, cx, top, cz, size.half, size.height)) return null
     let wet = false
@@ -201,7 +239,7 @@ function landStand (blockAt, size = HORSE_SIZE) {
       }
     }
     const chest = blockAt(new Vec3(x, Math.floor(top + 1.01), z))
-    if (chest && WATER.test(chest.name)) return null // deep water: a horse throws its rider there
+    if (chest && WATER.test(chest.name)) return null // deep water: a mount that sinks throws its rider there
     return { y: top, cost: wet ? 2 : 0 }
   }
 }
@@ -330,7 +368,7 @@ class Rider {
     }
     bot._client.on('vehicle_move', onFix)
     let lastKeys = ''
-    let lastPaddles = ''
+    bot._riding = (bot._riding || 0) + 1 // the idle layer (installIdleRiding) stands down while something steers
     const send = (keys, pitch = 0) => {
       const k = `${keys.forward}|${keys.back}|${keys.left}|${keys.right}`
       bot._client.write('look', { yaw: s.yaw, pitch, onGround: false, flags: { onGround: false, hasHorizontalCollision: false } })
@@ -341,7 +379,7 @@ class Rider {
       }
       if (boat) {
         const l = Boolean((keys.right && !keys.left) || keys.forward); const r = Boolean((keys.left && !keys.right) || keys.forward)
-        if (`${l}|${r}` !== lastPaddles) { lastPaddles = `${l}|${r}`; bot._client.write('steer_boat', { leftPaddle: l, rightPaddle: r }) }
+        bot._client.write('steer_boat', { leftPaddle: l, rightPaddle: r }) // the game sends the paddles every tick
       }
       bot._client.write('vehicle_move', { x: s.x, y: s.y, z: s.z, yaw: s.yaw, pitch: 0, onGround: boat ? false : s.onGround })
       bot._vanilla?.endTick(true) // the client ends every tick, mounted or not (Mineflayer's own ticks stop while riding)
@@ -354,7 +392,8 @@ class Rider {
       bot.entity.velocity?.set?.(0, 0, 0)
       bot.emit('move', old)
     }
-    const stop = () => bot._client.removeListener('vehicle_move', onFix)
+    let stopped = false
+    const stop = () => { bot._client.removeListener('vehicle_move', onFix); if (!stopped) { stopped = true; bot._riding = Math.max(0, (bot._riding || 1) - 1) } }
     return { s, send, fixes, stop, blockAt, boat, seat }
   }
 
@@ -370,7 +409,7 @@ class Rider {
     if (!this.drives()) throw new RideError('NOT_DRIVER', 'Someone else is steering: you are the passenger.')
     const { s, send, fixes, stop, blockAt, boat } = this._session(vehicle, kind)
     const idle = { forward: false, back: false, left: false, right: false }
-    const size = steedSize(vehicle)
+    const size = steedSize(vehicle, bot)
     const stand = boat ? waterStand(blockAt) : landStand(blockAt, size)
     const link = boat ? waterLink : landLink
     const cellOf = () => {
@@ -424,7 +463,7 @@ class Rider {
           const want = yawTo(tx - s.x, tz - s.z)
           const off = Math.abs(wrap(want - s.yaw))
           const remaining = dist()
-          const step = steedStep(s, want, off > 70 ? 0.25 : remaining < 4 ? 0.5 : 1, maxSpeed)
+          const step = steedStep(s, want, off > 70 ? 0.25 : remaining < 4 ? 0.5 : 1, maxSpeed, s.swim)
           keys = { forward: true, back: false, left: false, right: false }
           if (!moveSteed(blockAt, s, step.dx, step.dz, size)) { s.v = 0; stuck += 4 }
         }
@@ -444,7 +483,7 @@ class Rider {
           Object.assign(s, next)
           if (Math.hypot(s.vx, s.vz) < 0.03) break
         } else {
-          const step = steedStep(s, s.yaw, 0, maxSpeed)
+          const step = steedStep(s, s.yaw, 0, maxSpeed, s.swim)
           if (s.v < 0.02 || !moveSteed(blockAt, s, step.dx, step.dz, size)) break
         }
         send(idle)
@@ -468,7 +507,7 @@ class Rider {
     if (this.kind() !== 'steed') throw new RideError('NOT_RIDING', 'A lance pass needs a horse under you.')
     if (!this.drives()) throw new RideError('NOT_DRIVER', 'Someone else is steering: you are the passenger.')
     const { s, send, fixes, stop, blockAt, seat } = this._session(vehicle, 'steed')
-    const size = steedSize(vehicle)
+    const size = steedSize(vehicle, bot)
     const stand = landStand(blockAt, size)
     const maxSpeed = steedSpeed(vehicle)
     const keys = { forward: true, back: false, left: false, right: false }
@@ -488,7 +527,7 @@ class Rider {
         if (!out && (d < 1.6 || (closest < 3 && d > closest + 1))) out = { x: s.x, z: s.z } // through: now ride on
         if (out && Math.hypot(s.x - out.x, s.z - out.z) >= runOut) break
         const want = out ? s.yaw : yawTo(dx, dz)
-        const step = steedStep(s, want, 1, maxSpeed)
+        const step = steedStep(s, want, 1, maxSpeed, s.swim)
         // Two blocks ahead has to be ground a horse can stand on (no drop, lava, cactus or wall): else pull up.
         const ax = s.x - Math.sin(rad(s.yaw)) * 2; const az = s.z + Math.cos(rad(s.yaw)) * 2
         if (!stand(Math.floor(ax), Math.floor(az), s.y)) { blocked = true; break }
@@ -497,7 +536,7 @@ class Rider {
         const chest = entity.position.y + (entity.height || 1.8) * 0.6
         const pitch = out ? 0 : clamp((Math.atan2(eyeY - chest, Math.max(d, 0.5)) * 180) / Math.PI, -30, 60)
         send(keys, pitch)
-        onTick?.()
+        onTick?.({ d, speed: Math.abs(s.v) * 20, out: Boolean(out) })
         await this.sleep(50)
       }
     } finally {
@@ -506,6 +545,77 @@ class Rider {
     }
     return { passed: Boolean(out), closest, blocked }
   }
+}
+
+/**
+ * Mounted and not steering. The game's client goes on sending every tick while it rides: its look, the paddles (in a
+ * boat) and, when it is the one in control, where the vehicle is, falling included (a boat or a horse in the air is
+ * moved by its rider's client). Mineflayer stops its physics while mounted and sends nothing, so a vehicle dropped
+ * with the bot in it would hang in the air and a server that watches for these packets sees none.
+ * Stands down while a Rider is steering, and for a mount the server moves itself (an unsaddled horse).
+ */
+function installIdleRiding (bot, { enabled = () => true, intervalMs = 50 } = {}) {
+  const stats = { ticks: 0, moves: 0, fell: 0 }
+  let timer = null; let st = null
+  const blockAt = (p) => bot.blockAt(p)
+  const onFix = (p) => { if (st) { st.x = p.x; st.y = p.y; st.z = p.z; st.vy = 0 } }
+  const stop = () => { if (timer) clearInterval(timer); timer = null; st = null; try { bot._client.removeListener('vehicle_move', onFix) } catch { /* gone */ } }
+  const tick = () => {
+    const v = bot.vehicle
+    if (!v || !bot.entity || !v.position) return stop()
+    let on = true
+    try { on = enabled() !== false } catch { on = true }
+    if (!on || bot._riding > 0) { st = null; return }
+    try {
+      const kind = vehicleKind(v)
+      const first = (v.passengers || [])[0]
+      const drives = Boolean(kind) && (!first || first === bot.entity || first.id === bot.entity.id)
+      if (!st || st.id !== v.id) {
+        st = { id: v.id, x: v.position.x, y: v.position.y, z: v.position.z, vy: 0, onGround: true, passive: false, seat: bot.entity.position.y - v.position.y }
+        let modern = true
+        try { modern = bot.supportFeature('newPlayerInputPacket') } catch { modern = true }
+        if (modern) bot._client.write('player_input', { inputs: { forward: false, backward: false, left: false, right: false, jump: false, shift: false, sprint: false } })
+        else bot._client.write('steer_vehicle', { sideways: 0, forward: 0, jump: 0 })
+      }
+      // The server moving it on its own (not ours to steer): only the look goes out.
+      if (Math.hypot(v.position.x - st.x, v.position.z - st.z) > 0.5 || Math.abs(v.position.y - st.y) > 1.5) st.passive = true
+      const yaw = wrap(180 - (bot.entity.yaw * 180) / Math.PI)
+      const pitch = -((bot.entity.pitch || 0) * 180) / Math.PI
+      bot._client.write('look', { yaw, pitch, onGround: false, flags: { onGround: false, hasHorizontalCollision: false } })
+      if (drives && !st.passive) {
+        const before = st.y
+        if (kind === 'boat') {
+          bot._client.write('steer_boat', { leftPaddle: false, rightPaddle: false })
+          const here = blockAt(new Vec3(Math.floor(st.x), Math.floor(st.y), Math.floor(st.z)))
+          const floor = supportTop(blockAt, st.x, st.y, st.z, BOAT_HALF, { step: 0, down: 2 })
+          if ((here && WATER.test(here.name)) || (floor !== null && floor >= st.y - 0.001)) st.vy = 0
+          else { // in the air: the game's boat falls 0.04 faster each tick
+            st.vy -= 0.04
+            st.y = floor !== null && st.y + st.vy <= floor ? floor : st.y + st.vy
+          }
+        } else {
+          moveSteed(blockAt, st, 0, 0, steedSize(v, bot))
+        }
+        if (st.y !== before) { stats.fell++; v.position.set(st.x, st.y, st.z); bot.entity.position.set(st.x, st.y + st.seat, st.z) }
+        bot._client.write('vehicle_move', { x: st.x, y: st.y, z: st.z, yaw: Number.isFinite(v.yaw) ? wrap(180 - (v.yaw * 180) / Math.PI) : yaw, pitch: 0, onGround: kind === 'boat' ? false : st.onGround })
+        stats.moves++
+      }
+      bot._vanilla?.endTick(true)
+      stats.ticks++
+    } catch { /* never break the connection over an idle packet */ }
+  }
+  const start = () => {
+    if (timer) return
+    st = null
+    try { bot._client.on('vehicle_move', onFix) } catch { /* no client yet */ }
+    timer = setInterval(tick, intervalMs)
+    timer.unref?.()
+  }
+  bot.on('mount', start)
+  bot.on('dismount', stop)
+  bot.on('end', stop)
+  bot._idleRiding = { stats, tick, start, stop, state: () => st }
+  return bot._idleRiding
 }
 
 // ---------------------------------------------------------------------------
@@ -660,4 +770,4 @@ function install (ACTIONS, h, SHORT = {}) {
   SHORT.dismount = 'get off what you are riding'
 }
 
-module.exports = { install, Rider, RideError, findPath, waterStand, landStand, landLink, waterLink, boatStep, boatKeys, steedStep, moveSteed, steedSpeed, collides, supportTop, vehicleKind, getOff, beforeWalking, goalPoint, BOAT, STEED, steedSize }
+module.exports = { install, Rider, RideError, findPath, waterStand, landStand, landLink, waterLink, boatStep, boatKeys, steedStep, moveSteed, steedSpeed, collides, supportTop, vehicleKind, getOff, beforeWalking, goalPoint, BOAT, STEED, steedSize, swimLevel, installIdleRiding, FLOATERS }

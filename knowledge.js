@@ -247,6 +247,22 @@ const USES = {
   cobweb: 'place to trap/slow enemies', hay_block: 'feed horses or break falls', slime_block: 'bouncy blocks: cancel fall damage'
 }
 
+/**
+ * Drops the data library has no table for: its block and mob loot for 26.1 are the 1.20 files, so everything added
+ * since is missing. Only what could be checked against the 26.1 game data (HISTORY.md §49, §50), and only used when
+ * the version has both the source and the item.
+ */
+const NEWER_LOOT = {
+  blocks: { creaking_heart: ['resin_clump'], pale_oak_leaves: ['pale_oak_sapling', 'stick'] },
+  mobs: {
+    breeze: [['breeze_rod', 1]],
+    bogged: [['bone', 1], ['arrow', 1]],
+    parched: [['bone', 1], ['arrow', 1]],
+    camel_husk: [['rotten_flesh', 1]],
+    zombie_nautilus: [['rotten_flesh', 1]]
+  }
+}
+
 /** Cached reverse loot tables per registry version. */
 const cache = new WeakMap()
 
@@ -264,6 +280,14 @@ function index (registry) {
   }
   for (const [mob, data] of Object.entries(registry.entityLoot || {})) {
     for (const drop of data.drops || []) (fromMobs[drop.item] ||= []).push({ mob, chance: drop.dropChance })
+  }
+  for (const [block, items] of Object.entries(NEWER_LOOT.blocks)) {
+    if (!registry.blocksByName?.[block] || registry.blockLoot?.[block]) continue
+    for (const item of items) if (registry.itemsByName?.[item] && !(fromBlocks[item] || []).includes(block)) (fromBlocks[item] ||= []).push(block)
+  }
+  for (const [mob, drops] of Object.entries(NEWER_LOOT.mobs)) {
+    if (!registry.entitiesByName?.[mob] || registry.entityLoot?.[mob]) continue
+    for (const [item, chance] of drops) if (registry.itemsByName?.[item]) (fromMobs[item] ||= []).push({ mob, chance })
   }
   const out = { fromBlocks, fromMobs }
   cache.set(registry, out)
@@ -426,4 +450,4 @@ function learnFrom (text, opts = {}, chance = 0.5) {
 const CROP_BLOCK = /^(wheat|carrots|potatoes|beetroots|nether_wart|\w+_stem|attached_\w+_stem|torchflower_crop|pitcher_crop|cocoa|sweet_berry_bush|cave_vines\w*)$/
 function lootSources (registry, itemName) { return [...new Set(index(registry).fromBlocks[itemName] || [])].filter((b) => !CROP_BLOCK.test(b)) }
 
-module.exports = { FACTS, USES, SMELTING, relevantFacts, howToObtain, describeItem, recipeText, lookup, learnFrom, lootSources }
+module.exports = { FACTS, USES, SMELTING, relevantFacts, howToObtain, describeItem, recipeText, lookup, learnFrom, lootSources, NEWER_LOOT }

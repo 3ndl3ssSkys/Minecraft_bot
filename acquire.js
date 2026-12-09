@@ -15,7 +15,7 @@ const { SMELTING, lootSources } = require('./knowledge')
 const MOB_DROPS = {
   beef: ['cow', 'mooshroom'], leather: ['cow', 'mooshroom'], porkchop: ['pig'], chicken: ['chicken'], feather: ['chicken'],
   mutton: ['sheep'], white_wool: ['sheep'], rabbit: ['rabbit'], rabbit_hide: ['rabbit'], cod: ['cod'], salmon: ['salmon'],
-  string: ['spider', 'cave_spider'], spider_eye: ['spider'], bone: ['skeleton', 'stray'], arrow: ['skeleton', 'stray'],
+  string: ['spider', 'cave_spider'], spider_eye: ['spider'], bone: ['skeleton', 'stray', 'bogged', 'parched'], arrow: ['skeleton', 'stray', 'bogged', 'parched'], breeze_rod: ['breeze'],
   gunpowder: ['creeper'], rotten_flesh: ['zombie', 'husk', 'drowned'], ender_pearl: ['enderman'], slime_ball: ['slime']
 }
 const FUEL = /^(coal|charcoal|coal_block|.*_log|.*_planks|.*_wood|.*_stem|stick|blaze_rod|lava_bucket|dried_kelp_block)$/
