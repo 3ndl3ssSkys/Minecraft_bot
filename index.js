@@ -60,6 +60,7 @@ const { installMotion, adjustLook } = require('./motion')
 const { installNaturalStop, installSmoothPaths, installBodies, installDoors, installKeys, installClicks } = require('./natural')
 const { installSwimming, attachMoves: attachWaterMoves } = require('./swim')
 const { installHands } = require('./hands')
+const { installVanillaClient } = require('./vanilla')
 const { TaskManager, KINDS: TASK_KINDS, EFFORTS, RISKS } = require('./tasks')
 const combat = require('./combat')
 const knowledge = require('./knowledge')
@@ -304,6 +305,11 @@ const DEFAULT_CONFIG = {
     pushedByOthers: true, // players and creatures push it like they push any player (it doesn't walk through people)
     closeDoors: true, // closes the doors it opened behind it: nearly always at home and in villages, sometimes elsewhere
     lively: true, // looks around while walking and shifts about when standing (a step, a crouch, a flick through the hotbar)
+    // The game client's own habits (vanilla.js): the end-of-tick and key-state packets, an arm swing on every tick of
+    // mining and the pause between blocks, slow walking while eating or blocking, no keys while the inventory is
+    // open, no sprint when hungry.
+    vanillaClient: true,
+    aimedHits: true, // a hit only lands with the crosshair on the target; otherwise the click is a swing at the air
     imprecise: true, // a hand's accuracy: headings drift a few degrees before they're corrected, clicks land near the middle of a face (not on it), the crosshair wanders over a block being dug
     // Swimming (swim.js): 'auto' = by survival level (a Beginner paddles with its head out, everyone else swims:
     // head under, sprint, up for air), 'swim', 'paddle', or 'off' (the pathfinder's plain paddling, no diving).
@@ -2775,6 +2781,8 @@ const SETTABLE = {
   'behavior.lively': BOOL,
   'behavior.hotbar': BOOL,
   'behavior.imprecise': BOOL,
+  'behavior.vanillaClient': BOOL,
+  'behavior.aimedHits': BOOL,
   'behavior.swimming': oneOf('auto', 'swim', 'paddle', 'off'),
   'behavior.craftByHand': BOOL,
   'behavior.menuTime': BOOL,
@@ -5822,6 +5830,12 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
     bot.setMaxListeners(Math.max(bot.getMaxListeners(), 40)) // many small layers listen to every tick
     // Keys go out as they stand at the end of a tick (natural.js): layers that disagree within one don't flood the server.
     installKeys(bot)
+    // What the game's own client sends and enforces each tick, which Mineflayer leaves out (vanilla.js).
+    installVanillaClient(bot, {
+      enabled: () => config.behavior.vanillaClient !== false,
+      aimedHits: () => config.behavior.aimedHits !== false,
+      precise: () => Boolean(this.reflexes?.busy)
+    })
     installHumanInput(bot, {
       enabled: () => config.behavior.smoothTurning !== false,
       loose: () => config.behavior.imprecise !== false,

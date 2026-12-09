@@ -79,7 +79,7 @@ function installHands (bot, o = {}) {
   const pressure = o.pressure || (() => false)
   const wheel = o.wheel || (() => true)
   const raw = bot.equip.bind(bot)
-  const stats = { keys: 0, wheel: 0, overshoots: 0, fromPack: 0, slips: 0, lookalikes: 0, worn: 0, direct: 0 }
+  const stats = { keys: 0, wheel: 0, overshoots: 0, fromPack: 0, closed: 0, slips: 0, lookalikes: 0, worn: 0, direct: 0 }
   const select = (slot) => { try { if (bot.quickBarSlot !== slot) bot.setQuickBarSlot(slot) } catch { /* fine */ } }
   let queue = Promise.resolve()
 
@@ -101,8 +101,13 @@ function installHands (bot, o = {}) {
         const now = find(w)
         if (!now) return raw(w, destination)
         stats.worn++
-        await sleep(wearTime(skill(), now.slot >= HOTBAR_START && now.slot <= HOTBAR_END, destination === 'off-hand'))
-        return raw(find(w) || w, destination)
+        const onBar = now.slot >= HOTBAR_START && now.slot <= HOTBAR_END
+        const put = async () => {
+          await sleep(wearTime(skill(), onBar, destination === 'off-hand'))
+          return raw(find(w) || w, destination)
+        }
+        // From the bar it is a key (swap hands) or a right click; anything else means the inventory screen.
+        return onBar ? put() : visit(put)
       }
       const q = queue.then(wear, wear)
       queue = q.catch(() => {})
@@ -159,7 +164,10 @@ function installHands (bot, o = {}) {
         stats.fromPack++
         // Not where it thought: a look over the rows before it is found (beginners, and anyone in a hurry).
         const lost = Math.random() < fumbleChance(s, safe(pressure)) * 1.5
-        await sleep(packTime(s) * (lost ? rand(1.4, 1.9) : 1))
+        return visit(async () => {
+          await sleep(packTime(s) * (lost ? rand(1.4, 1.9) : 1))
+          return raw(find(it) || it, 'hand')
+        })
       }
       if (safe(precise)) return raw(it, 'hand')
       now = find(it)
@@ -168,6 +176,20 @@ function installHands (bot, o = {}) {
     const p = queue.then(run, run)
     queue = p.catch(() => {})
     return p
+  }
+  /**
+   * The inventory screen is open for `fn`: the keys do nothing meanwhile (vanilla.js reads `bot._invOpen`), and
+   * closing it is told to the server, as the game does.
+   */
+  async function visit (fn) {
+    bot._invOpen = (bot._invOpen || 0) + 1
+    try {
+      return await fn()
+    } finally {
+      bot._invOpen = Math.max(0, (bot._invOpen || 1) - 1)
+      if (!bot._invOpen && !bot.currentWindow) { try { bot._client?.write?.('close_window', { windowId: 0 }) } catch {} }
+      stats.closed++
+    }
   }
   bot._hands = { raw, stats }
   return bot._hands

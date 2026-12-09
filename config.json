@@ -171,6 +171,8 @@
     "pushedByOthers": true,
     "closeDoors": true,
     "lively": true,
+    "vanillaClient": true,
+    "aimedHits": true,
     "imprecise": true,
     "swimming": "auto",
     "hotbar": true,

@@ -341,6 +341,7 @@ class Rider {
         if (`${l}|${r}` !== lastPaddles) { lastPaddles = `${l}|${r}`; bot._client.write('steer_boat', { leftPaddle: l, rightPaddle: r }) }
       }
       bot._client.write('vehicle_move', { x: s.x, y: s.y, z: s.z, yaw: s.yaw, pitch: 0, onGround: boat ? false : s.onGround })
+      bot._vanilla?.endTick(true) // the client ends every tick, mounted or not (Mineflayer's own ticks stop while riding)
       // Keep the library's picture of the world in step, so everything else (senses, distances) stays right.
       const old = bot.entity.position.clone()
       vehicle.position.set(s.x, s.y, s.z)
