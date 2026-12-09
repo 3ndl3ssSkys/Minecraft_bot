@@ -61,6 +61,7 @@ const { installNaturalStop, installSmoothPaths, installBodies, installDoors, ins
 const { installSwimming, attachMoves: attachWaterMoves } = require('./swim')
 const { installHands } = require('./hands')
 const { installVanillaClient } = require('./vanilla')
+const { materialRank } = require('./util')
 const { TaskManager, KINDS: TASK_KINDS, EFFORTS, RISKS } = require('./tasks')
 const combat = require('./combat')
 const knowledge = require('./knowledge')
@@ -214,7 +215,7 @@ const DEFAULT_CONFIG = {
     falls: true, // predict landings and clutch (water bucket, blocks, pearls, elytra, boats... by skill level)
     hazards: true, // lava, fire, drowning, suffocation, lit TNT
     hitReactions: true, // flinch and look toward a hit; weapon out when it's a real attack
-    reactionMs: null, // fixed reaction time; null = from skill (≈420 ms beginner → ≈70 ms impossible)
+    reactionMs: null, // fixed reaction time; null = from skill (≈410 ms beginner → ≈180 ms master; ≈70 ms impossible)
     learnSaves: true, // figure out new saves from bad falls and from what players say
     truce: true // a player can talk it out of a fight ("sorry", "stop", "truce"), depending on how it feels about them
   },
@@ -315,6 +316,7 @@ const DEFAULT_CONFIG = {
     // head under, sprint, up for air), 'swim', 'paddle', or 'off' (the pathfinder's plain paddling, no diving).
     swimming: 'auto',
     hotbar: true, // changing what it holds takes a keypress; things in the backpack take opening the inventory (hands.js)
+    hotbarHabit: 'auto', // number keys, the wheel, or both: auto picks one for the bot's name and keeps it ('keys' | 'wheel' | 'mixed')
     aimProfile: '', // a recording of your own aim (npm run record, then npm run analyze-motion): the bot turns at your speed and accuracy
     smoothTurning: true, // turn the head over a few ticks like a person instead of snapping (aiming and fights stay instant)
     nightShelter: true, // at nightfall: bed if it has one, otherwise dig in (skilled, armed players keep playing)
@@ -2784,6 +2786,7 @@ const SETTABLE = {
   'behavior.vanillaClient': BOOL,
   'behavior.aimedHits': BOOL,
   'behavior.swimming': oneOf('auto', 'swim', 'paddle', 'off'),
+  'behavior.hotbarHabit': oneOf('auto', 'keys', 'wheel', 'mixed'),
   'behavior.craftByHand': BOOL,
   'behavior.menuTime': BOOL,
   'behavior.watchWhileBusy': BOOL,
@@ -4360,8 +4363,7 @@ ${said ? `${name} just said: ${said}
   /** The situation tags experience.js files outcomes under: where, when, what pickaxe. */
   situation () {
     const { bot, perception } = this.agent
-    const picks = ['wooden', 'stone', 'iron', 'golden', 'diamond', 'netherite']
-    const best = Math.max(-1, ...bot.inventory.items().filter((i) => /_pickaxe$/.test(i.name)).map((i) => picks.indexOf(i.name.split('_')[0])))
+    const best = Math.max(-1, ...bot.inventory.items().filter((i) => /_pickaxe$/.test(i.name)).map((i) => materialRank(i.name)))
     return Experience.situation({ layout: perception?.latest?.layout || '', time: bot.time?.timeOfDay ?? 6000, pickTier: best })
   }
 
@@ -5879,7 +5881,8 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
       enabled: () => config.behavior.hotbar !== false,
       skill: () => safe(() => this.intelligence.skill(this.executor?.current?.name === 'attackTarget' ? 'combat' : 'survival')) ?? 0.5,
       precise: () => Boolean(this.reflexes?.busy || this.executor?.current?.name === 'parkour'),
-      pressure: () => ['attackTarget', 'retreat'].includes(this.executor?.current?.name)
+      pressure: () => ['attackTarget', 'retreat'].includes(this.executor?.current?.name),
+      habit: () => config.behavior.hotbarHabit
     })
     // Experienced players sprint-jump along straight flat stretches; beginners walk (motion.js).
     installMotion(bot, {

@@ -287,7 +287,7 @@ function installHumanInput (bot, o = {}) {
     if (pathing) {
       movingTicks++
       if (safe(precise)) { send(walk.moveYaw, 0); combo = null; hold = null; return }
-      if ((e.isInWater || bot._swim?.state?.swimming) && !e.isInLava) {
+      if ((e.isInWater || bot._swim?.state?.swimming || bot._swim?.state?.band) && !e.isInLava) {
         // Water: swim.js has the keys (head under, sprint, out at the bank) and says where the eyes go; the camera
         // turns toward the way ahead as on land. A beginner's paddle, or a block to dig, keeps the pathfinder's own steering.
         const n0 = path && path[0]
@@ -317,8 +317,10 @@ function installHumanInput (bot, o = {}) {
       const ahead = lookAhead(e.position, path, walk.moveYaw, hopping ? 10 : 5)
       const feetYaw = ahead.far && openTo(ahead.node) ? ahead.yaw : walk.moveYaw
       // Setting off with the way on well off to the side or behind: turn first, then go. Walking off at once had the
-      // keys make up the difference in 45° steps while the camera came round, and the first metres curved.
-      if (movingTicks <= 2 && !job && !hold && Math.abs(wrap(ahead.yaw - e.yaw)) > 55 * DEG) {
+      // keys make up the difference in 45° steps while the camera came round, and the first metres curved. That is
+      // a newer player's way; a practised one is already moving on A, S or D while the mouse comes round, and only
+      // waits when the way on is nearly behind.
+      if (movingTicks <= 2 && !job && !hold && Math.abs(wrap(ahead.yaw - e.yaw)) > turnFirstOver(s) * DEG) {
         const pts = planFlick(e.yaw, e.pitch, ahead.yaw, -(22 - 14 * s) * DEG, s, 1, { react: false })
         if (pts.length > 1) job = { pts, i: 0, resolve: () => {}, turnFirst: true }
       }
@@ -326,7 +328,7 @@ function installHumanInput (bot, o = {}) {
       if (job) {
         const [y, p] = job.pts[job.i++]
         send(y, p)
-        if (job.turnFirst && Math.abs(wrap(feetYaw - y)) > 35 * DEG) {
+        if (job.turnFirst && Math.abs(wrap(feetYaw - y)) > (35 + 45 * s) * DEG) {
           for (const c of ['forward', 'back', 'left', 'right', 'sprint']) bot.setControlState(c, false)
           combo = null
         } else if (moving) applyKeys(y, feetYaw)
@@ -526,9 +528,20 @@ const ticksOf = (a, b) => Math.round(rand(a, b))
  * the knees. A flick through the hotbar or a swing at nothing happens here and now and returns null. Steps only
  * onto solid, harmless floor with room for the whole body (natural.clearLine).
  */
-function planFidget (bot, { near = null } = {}) {
+/** Degrees off the way on above which it turns before it walks: about 60 for a beginner, 140 for an expert. */
+const turnFirstOver = (skill) => 55 + 85 * Math.max(0, Math.min(1, Number.isFinite(skill) ? skill : 0.5))
+
+function planFidget (bot, { near = null, rnd = Math.random } = {}) {
   const e = bot.entity
-  const r = Math.random()
+  const r = rnd()
+  // A hop on the spot, or two: what most players' space bar does while they wait.
+  if (!near && r < 0.16 && e.onGround) {
+    const up = safe(() => bot.blockAt(e.position.offset(0, 2.2, 0)))
+    if (!up || up.boundingBox !== 'block') {
+      const hop = [{ key: 'jump', ticks: 2 }, { key: null, ticks: ticksOf(10, 13) }]
+      return Math.random() < 0.4 ? [...hop, ...hop] : hop
+    }
+  }
   if (r < 0.55 || near) {
     const y = Math.floor(e.position.y + 0.51)
     // At work (`near` is what it is working on): only a short step sideways or back, and never out of reach of it.
@@ -609,4 +622,4 @@ function turnSpeed (skill) {
   return Math.round(25 + 45 * Math.max(0, Math.min(1, skill || 0)))
 }
 
-module.exports = { installHumanInput, installSmoothLook: installHumanInput, planFlick, flickTime, pickKeys, lookAhead, minJerk, turnSpeed, wrap, COMBOS, planFidget }
+module.exports = { installHumanInput, installSmoothLook: installHumanInput, planFlick, flickTime, pickKeys, lookAhead, minJerk, turnSpeed, wrap, COMBOS, planFidget, turnFirstOver }

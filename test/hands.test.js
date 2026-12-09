@@ -3,7 +3,8 @@
 // Covers: changing the held item takes a keypress (hotbar) or opening the inventory (backpack); slips; reflexes go straight through
 const path = require('path')
 const assert = require('assert')
-const { installHands, keyTime, packTime, fumbleChance, wearTime, usesWheel, wheelPath, lookOf } = require(path.join(__dirname, '..', 'hands.js'))
+const { installHands, keyTime, packTime, fumbleChance, wearTime, usesWheel, wheelPath, lookOf, habitFor } = require(path.join(__dirname, '..', 'hands.js'))
+const { reactionAt, skillAt } = require(path.join(__dirname, '..', 'intelligence.js'))
 
 function mk (o = {}) {
   const slots = new Array(46).fill(null)
@@ -94,6 +95,16 @@ const time = async (fn) => { const t0 = Date.now(); await fn(); return Date.now(
   assert.deepEqual(wheelPath(1, 7), [0, 8, 7], 'the short way round')
   assert.deepEqual(wheelPath(8, 0), [0])
   assert.ok(usesWheel(1, () => 0.5) && !usesWheel(4, () => 0.5), 'a neighbour by wheel, a far slot by number')
+  // The way of switching is a habit, not a matter of distance: keys only, the wheel only, or keys low and wheel high.
+  assert.ok(!usesWheel(1, () => 0, 'keys', 1) && usesWheel(4, () => 0.5, 'wheel', 4))
+  assert.ok(!usesWheel(1, () => 0.5, 'mixed', 1) && usesWheel(3, () => 0.5, 'mixed', 7), 'mixed: number keys for 1-4, the wheel for 5-9')
+  assert.equal(habitFor('TheBestWanderer'), habitFor('TheBestWanderer'), 'the same name keeps its habit')
+  const seen = new Set(); for (let i = 0; i < 200; i++) seen.add(habitFor('player' + i))
+  assert.deepEqual([...seen].sort(), ['keys', 'mixed', 'wheel'], 'all three habits exist among players')
+  assert.ok(packTime(0) > 1500, 'a beginner takes a couple of seconds in the inventory')
+  // Reactions: no human level under about 180 ms; only the top level is quicker than a person.
+  for (let i = 0; i < 7; i++) assert.ok(reactionAt(skillAt(i)) >= 180, `level ${i} reacts like a person (${reactionAt(skillAt(i))} ms)`)
+  assert.ok(reactionAt(skillAt(0)) > 380 && reactionAt(skillAt(7)) === 70 && reactionAt(0.6) > 250 && reactionAt(0.6) < 290)
   const wh = mk({ skill: () => 0 })
   await wh.bot.equip(wh.slots[40], 'hand') // Math.random is still 0.01: wheel, and one notch too far
   Math.random = rnd

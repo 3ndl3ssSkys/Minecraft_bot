@@ -43,7 +43,7 @@ const POTION_IDS = ['water', 'mundane', 'thick', 'awkward', 'night_vision', 'lon
 
 /** Undead mobs: instant damage heals them, instant health hurts them, poison does nothing. */
 const UNDEAD = new Set(['zombie', 'husk', 'drowned', 'zombie_villager', 'skeleton', 'stray', 'wither_skeleton', 'bogged', 'phantom',
-  'zombified_piglin', 'zoglin', 'wither', 'skeleton_horse', 'zombie_horse'])
+  'zombified_piglin', 'zoglin', 'wither', 'skeleton_horse', 'zombie_horse', 'parched', 'camel_husk', 'zombie_nautilus'])
 
 /** Per-mob tactics. */
 const MOB_TACTICS = {
@@ -147,6 +147,18 @@ function isBlocking (bot, entity) {
 }
 
 /** Attack cooldown (ms) for the held item on 1.9+ combat. Swapping items resets it. */
+/** Turn to a hotbar slot that holds no spear (plain hits don't count with one in the hand). → true when it did. */
+function putSpearAway (bot) {
+  try {
+    const start = bot.inventory.hotbarStart ?? 36
+    for (let i = 0; i < 9; i++) {
+      const it = bot.inventory.slots[start + i]
+      if (!it || !spear.isSpear(it.name)) { if (bot.quickBarSlot !== i) bot.setQuickBarSlot(i); return true }
+    }
+  } catch { /* stays as it is */ }
+  return false
+}
+
 function attackCooldown (bot) {
   if (bot.registry.version['<']('1.9')) return 120 // old combat: just click fast
   const n = bot.heldItem?.name || ''
@@ -154,10 +166,10 @@ function attackCooldown (bot) {
   if (n === 'trident') return 910
   if (spear.isSpear(n)) return spear.cooldown(n)
   if (n === 'mace') return 1670
-  if (n.endsWith('_axe')) return /^(wooden|stone)_/.test(n) ? 1250 : n.startsWith('iron') ? 1110 : 1000
+  if (n.endsWith('_axe')) return /^(wooden|stone|copper)_/.test(n) ? 1250 : n.startsWith('iron') ? 1110 : 1000
   if (n.endsWith('_pickaxe')) return 830
   if (n.endsWith('_shovel')) return 1000
-  if (n.endsWith('_hoe')) return 500
+  if (n.endsWith('_hoe')) return /^(wooden|golden)_/.test(n) ? 1000 : /^(stone|copper)_/.test(n) ? 500 : n.startsWith('iron') ? 333 : 250
   return 250
 }
 
@@ -638,7 +650,8 @@ async function fight (ctx, entity, style, maxSeconds) {
         bot.setControlState('back', false)
         const wantForward = now >= s.wtapUntil && d > 2.2 && !tactics.waitForSwoop
         bot.setControlState('forward', Boolean(wantForward || tactics.rush))
-        bot.setControlState('sprint', Boolean(wantForward || tactics.rush))
+        // A critical hit only counts when it isn't sprinting: the sprint key comes up for the jump and the swing.
+        bot.setControlState('sprint', Boolean(wantForward || tactics.rush) && !s.jumping)
         if (style.strafe && can('strafe') && !tactics.rush) {
           setStrafe(strafeStep(s, now, prof.skill))
         } else {
@@ -651,7 +664,10 @@ async function fight (ctx, entity, style, maxSeconds) {
         if (blocking && kit.axe && can('axeVsShield')) weapon = kit.axe // axes knock shields down for 5 seconds
         else if (style.combo && can('combo') && kit.axe && kit.sword) weapon = s.comboStep % 3 === 0 ? kit.axe : kit.sword // heavy axe crit, then quick sword hits
         else if (kit.sword) weapon = kit.sword
+        // With a spear in the hand the server takes only stabs (26.1), so plain swings need another item there.
+        if (s.stabBroken && weapon && spear.isSpear(weapon.name)) weapon = kit.sword || kit.axe || null
         if (weapon) await swap(weapon)
+        else if (spear.isSpear(bot.heldItem?.name)) putSpearAway(bot)
 
         const cooldown = attackCooldown(bot)
         // Beginners click before the cooldown is back (weak hits); good players wait for it.

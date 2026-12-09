@@ -39,7 +39,7 @@ const isSpear = (name) => /_spear$/.test(String(name || ''))
 const stats = (name) => SPEARS[name] || SPEARS.iron_spear
 const cooldown = (name) => stats(name).cooldownMs
 /** Damage per second of jabbing with it (for sizing up a fight). */
-const jabDps = (name) => (stats(name).jab + 1) / (stats(name).cooldownMs / 1000)
+const jabDps = (name) => stats(name).jab / (stats(name).cooldownMs / 1000)
 
 /**
  * What to do with the spear right now, or null to leave it to the rest of the fight.

@@ -29,7 +29,7 @@ function keyTime (skill, steps = 1) {
 }
 /** Time to fetch something from the backpack onto the bar (ms). */
 function packTime (skill) {
-  return (1250 - 800 * skill) * rand(0.8, 1.25)
+  return (2000 - 1550 * skill) * rand(0.8, 1.25)
 }
 /** Chance the wrong neighbouring slot is hit first. */
 function fumbleChance (skill, pressure = false) {
@@ -40,8 +40,25 @@ function wearTime (skill, onBar, offHand) {
   if (onBar) return (offHand ? 2 : 2.4) * (190 - 120 * skill) * rand(0.8, 1.25) // select it, then swap (or right-click to wear)
   return (offHand ? 0.7 : 0.85) * packTime(skill)
 }
-/** Does the wheel get used for this switch (a neighbour mostly, far slots by number key)? */
-function usesWheel (steps, rnd = Math.random) {
+/**
+ * A player's own way of switching, fixed for a name: in polls about half use only the number keys, a quarter or so
+ * only the wheel, and the rest both (keys for the low slots under the left hand, the wheel for 5 to 9).
+ */
+function habitFor (name) {
+  let h = 2166136261
+  for (const c of String(name || '')) h = Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0
+  h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b) >>> 0; h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35) >>> 0; h ^= h >>> 16 // mix: similar names differ
+  const u = (h >>> 0) / 4294967296
+  return u < 0.45 ? 'keys' : u < 0.7 ? 'wheel' : 'mixed'
+}
+/**
+ * Does the wheel get used for this switch? By habit: 'keys' never, 'wheel' nearly always, 'mixed' for slots 5-9
+ * (`target` 4-8). Without a habit: a neighbour mostly, far slots by number key.
+ */
+function usesWheel (steps, rnd = Math.random, habit = null, target = null) {
+  if (habit === 'keys') return false
+  if (habit === 'wheel') return rnd() < 0.92
+  if (habit === 'mixed' && Number.isInteger(target)) return rnd() < (target >= 4 ? 0.85 : 0.1)
   return rnd() < (steps <= 1 ? 0.6 : steps === 2 ? 0.45 : steps === 3 ? 0.2 : 0.05)
 }
 /** The slots the wheel passes from `cur` to `target` the short way round, the target last. */
@@ -78,6 +95,7 @@ function installHands (bot, o = {}) {
   const precise = o.precise || (() => false)
   const pressure = o.pressure || (() => false)
   const wheel = o.wheel || (() => true)
+  const habit = () => { const h = safe(o.habit); return ['keys', 'wheel', 'mixed'].includes(h) ? h : habitFor(bot.username) }
   const raw = bot.equip.bind(bot)
   const stats = { keys: 0, wheel: 0, overshoots: 0, fromPack: 0, closed: 0, slips: 0, lookalikes: 0, worn: 0, direct: 0 }
   const select = (slot) => { try { if (bot.quickBarSlot !== slot) bot.setQuickBarSlot(slot) } catch { /* fine */ } }
@@ -127,7 +145,7 @@ function installHands (bot, o = {}) {
         const target = now.slot - HOTBAR_START
         const cur = bot.quickBarSlot ?? 0
         const steps = Math.min((target - cur + 9) % 9, (cur - target + 9) % 9)
-        if (steps > 0 && safe(wheel) !== false && usesWheel(steps)) {
+        if (steps > 0 && safe(wheel) !== false && usesWheel(steps, Math.random, habit(), target)) {
           // The wheel: every slot on the way is in hand for a moment, and now and then it rolls one past.
           stats.wheel++
           await sleep((150 - 80 * s) * rand(0.7, 1.3))
@@ -197,4 +215,4 @@ function installHands (bot, o = {}) {
 
 function safe (fn) { try { return fn ? fn() : undefined } catch { return undefined } }
 
-module.exports = { installHands, keyTime, packTime, fumbleChance, wearTime, usesWheel, wheelPath, lookOf }
+module.exports = { installHands, keyTime, packTime, fumbleChance, wearTime, usesWheel, wheelPath, lookOf, habitFor }

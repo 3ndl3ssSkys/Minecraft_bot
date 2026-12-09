@@ -335,8 +335,9 @@ function install (ACTIONS, h, SHORT = {}) {
           if (flat(head, me) > 3) await walk(ctx, new goals.GoalNearXZ(Math.round(head.x), Math.round(head.z), 2), 4000, "the dragon's head")
           await bot.lookAt(head, true).catch(() => {})
           const cd = combat.attackCooldown(bot)
-          if (Date.now() - lastSwing >= cd && bot.entity.position.offset(0, 1.6, 0).distanceTo(head) <= 5) {
-            bot.attack({ id: dragon.id + 1, position: head }) // its head is its own target: full damage there, a quarter anywhere else
+          if (Date.now() - lastSwing >= cd && bot.entity.position.offset(0, 1.6, 0).distanceTo(head) <= 3.6) {
+            // Its head is its own target (a box a block across): full damage there, a quarter anywhere else.
+            bot.attack({ id: dragon.id + 1, position: head.offset(0, -0.5, 0), width: 1, height: 1 })
             lastSwing = Date.now(); report.hits++
           }
           await sleep(60)

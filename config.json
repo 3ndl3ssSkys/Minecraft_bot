@@ -176,6 +176,7 @@
     "imprecise": true,
     "swimming": "auto",
     "hotbar": true,
+    "hotbarHabit": "auto",
     "aimProfile": "",
     "smoothTurning": true,
     "nightShelter": true,

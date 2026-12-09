@@ -423,11 +423,15 @@ All of these are on by default. Turn one off if it gets in the way, in `config.l
 | `behavior.pushedByOthers` | players and creatures push it | it walks through them |
 | `behavior.closeDoors` | closes doors behind it (most of the time at home and in villages) | leaves them open |
 | `behavior.hotbar` | switching items takes a key press, or an inventory visit | instant |
+| `behavior.vanillaClient` | sends what the real game sends each tick, pauses between blocks, slows down while eating, stands still in menus | the library's own behaviour |
+| `behavior.aimedHits` | a hit needs the crosshair on the target | every attack counts, wherever it looks |
 | `behavior.craftByHand` | clicks ingredients into the grid and waits for the result | Mineflayer's instant craft first |
 | `behavior.menuTime` | menus take time, more for beginners | no waiting in menus |
 | `behavior.watchWhileBusy` | notices a monster coming while it works | reacts between actions or when hit |
 | `senses.fieldOfView` | sees only what is on its screen | sees all around |
 
+- `behavior.hotbarHabit` (default `"auto"`): how it switches hotbar slots. `"auto"` picks a habit from the bot's name and keeps it; `"keys"` = number keys only, `"wheel"` = the mouse wheel, `"mixed"` = keys for slots 1–4 and the wheel for 5–9.
+  - Example: `npm run set -- behavior.hotbarHabit keys`.
 - `behavior.swimming` (default `"auto"`): how it crosses water.
   - `"auto"`: by level. A Beginner paddles with its head out; everyone else swims with its head under, sprinting, and comes up for air.
   - `"swim"`: always swims. `"paddle"`: never puts its head under to travel (it still dives to mine).

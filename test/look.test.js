@@ -113,7 +113,7 @@ async function headWhileWalking () {
   const nodes = Array.from({ length: 12 }, (_, i) => Object.assign(new Vec3(0.5, 64, -i - 0.5), { toBreak: [], toPlace: [] }))
   b.pathfinder = { isMoving: () => true }
   const look = require(path.join(__dirname, '..', 'look.js'))
-  look.installHumanInput(b, { skill: () => 0.6, lively: () => false })
+  look.installHumanInput(b, { skill: () => 0.6, lively: () => false, loose: () => false }) // exact headings: the loose ones are a few degrees off on purpose
   b.emit('path_update', { path: nodes })
   const tick = () => { keys.forward = true; b.look(0, 0); b.emit('physicsTick') } // the pathfinder: forward, look at the next node
   for (let i = 0; i < 10; i++) tick()
@@ -137,16 +137,23 @@ async function headWhileWalking () {
   for (let i = 0; i < 40; i++) tick()
   assert.ok(Math.abs(b.entity.yaw) < 12 * DEG && keys.forward, 'then the eyes are back on the way ahead')
   // Small idle movements only go where the whole body has floor.
-  const flat = { entity: { yaw: 0, position: new Vec3(0.5, 64, 0.5) }, blockAt: b.blockAt, swingArm () {}, setQuickBarSlot () {}, quickBarSlot: 0 }
+  const flat = { entity: { yaw: 0, onGround: true, position: new Vec3(0.5, 64, 0.5) }, blockAt: b.blockAt, swingArm () {}, setQuickBarSlot () {}, quickBarSlot: 0 }
   const pillar = { ...flat, blockAt: (pos) => ({ name: pos.y < 64 && Math.floor(pos.x) === 0 && Math.floor(pos.z) === 0 ? 'stone' : 'air', boundingBox: pos.y < 64 && Math.floor(pos.x) === 0 && Math.floor(pos.z) === 0 ? 'block' : 'empty', position: pos }) }
-  let steps = 0
+  let steps = 0; let hops = 0
   for (let i = 0; i < 200; i++) {
     const f = look.planFidget(flat)
-    if (f && f[0].key !== 'sneak') steps++
+    if (f && f[0].key === 'jump') hops++
+    else if (f && f[0].key !== 'sneak') steps++
     const g = look.planFidget(pillar)
-    assert.ok(!g || g[0].key === 'sneak', 'on a pillar top it never steps off')
+    assert.ok(!g || g[0].key === 'sneak' || g[0].key === 'jump', 'on a pillar top it never steps off')
   }
   assert.ok(steps > 40, 'on open floor it shifts about')
+  assert.ok(hops > 8 && hops < 70, `and hops on the spot now and then (${hops} of 200)`)
+  const hop = look.planFidget(flat, { rnd: () => 0.05 })
+  assert.ok(hop[0].key === 'jump' && hop[0].ticks <= 2 && hop[1].key === null && hop[1].ticks >= 10, 'a tap of the space bar, then the landing')
+  assert.equal(look.planFidget(flat, { rnd: () => 0.05, near: new Vec3(1, 65, 1) })?.[0].key === 'jump', false, 'not while it is working on something')
+  // Turning before walking is a newer player's habit: a practised one only waits when the way on is nearly behind.
+  assert.ok(look.turnFirstOver(0.08) < 65 && look.turnFirstOver(0.97) > 130)
 }
 
 ;(async () => {

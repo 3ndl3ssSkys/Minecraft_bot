@@ -25,14 +25,14 @@ const ORES = /(_ore|ancient_debris)$/
 
 /** Where each ore is most common: 1.18+ worlds (deepslate exists) vs older ones. */
 const DEPTHS = {
-  modern: { diamond: -54, redstone: -54, lapis: 0, gold: -16, iron: 16, copper: 48, coal: 96, emerald: 100, debris: 15, quartz: 40 },
+  modern: { diamond: -59, redstone: -59, lapis: 0, gold: -16, iron: 16, copper: 48, coal: 96, emerald: 100, debris: 15, quartz: 40 },
   legacy: { diamond: 11, redstone: 11, lapis: 14, gold: 12, iron: 40, copper: 40, coal: 50, emerald: 20, debris: 15, quartz: 40 }
 }
 const NEEDS = { diamond: 'iron', redstone: 'iron', gold: 'iron', emerald: 'iron', lapis: 'stone', iron: 'stone', copper: 'stone', coal: 'wooden', debris: 'diamond', quartz: 'wooden' }
 /** Ores of the Nether (the rest are Overworld ores). Ancient debris: most around y 15, never touching air, blast-proof. */
 const NETHER_ORES = new Set(['debris', 'quartz'])
 const ORE_ALIAS = { ancient_debris: 'debris', netherite: 'debris', netherite_scrap: 'debris', nether_quartz: 'quartz' }
-const TIERS = ['wooden', 'stone', 'iron', 'golden', 'diamond', 'netherite']
+const { materialRank, MATERIAL_RANK } = require('./util')
 
 function install (ACTIONS, h, SHORT = {}) {
   const { argNumber, argString, ActionError, sleep, gotoGoal, goals, placeAt, digWithAbort, equipToolFor, findInventoryItem, throwIfAborted } = h
@@ -44,7 +44,7 @@ function install (ACTIONS, h, SHORT = {}) {
     return items.find((i) => { const b = bot.registry.blocksByName[i.name]; return b && b.boundingBox === 'block' && /stone|dirt|planks|deepslate|cobble/.test(i.name) }) || null
   }
   const blockCount = (bot) => bot.inventory.items().filter((i) => CHEAP.includes(i.name) || /_planks$/.test(i.name)).reduce((a, i) => a + i.count, 0)
-  const pickTier = (bot) => Math.max(-1, ...bot.inventory.items().filter((i) => /_pickaxe$/.test(i.name)).map((i) => TIERS.indexOf(i.name.split('_')[0])))
+  const pickTier = (bot) => Math.max(-1, ...bot.inventory.items().filter((i) => /_pickaxe$/.test(i.name)).map((i) => materialRank(i.name)))
 
   /** Lava or water touching this cell (opening it would let it in). */
   const hazardAround = (bot, pos) => {
@@ -294,7 +294,7 @@ function install (ACTIONS, h, SHORT = {}) {
       if (NETHER_ORES.has(ore) !== inNether && (NETHER_ORES.has(ore) || ore !== 'gold')) {
         throw new ActionError('WRONG_PLACE', NETHER_ORES.has(ore) ? `${ore === 'debris' ? 'Ancient debris' : 'Quartz'} is only in the Nether (enterPortal).` : `There is no ${ore} ore in the Nether (only quartz, nether gold and ancient debris).`)
       }
-      const need = TIERS.indexOf(NEEDS[ore])
+      const need = MATERIAL_RANK[NEEDS[ore]] ?? 0
       if (pickTier(bot) < need) throw new ActionError('NO_SUITABLE_TOOL', `${ore} needs at least a ${NEEDS[ore]} pickaxe (obtainItem ${NEEDS[ore]}_pickaxe).`)
       const modern = Boolean(bot.registry.blocksByName.deepslate)
       const targetY = inNether && ore === 'gold' ? 40 : DEPTHS[modern ? 'modern' : 'legacy'][ore]

@@ -41,7 +41,7 @@ function layout (recipe, w, h, nameOf) {
 /** Milliseconds between two clicks in a menu: a beginner about a third of a second, a practised player a tenth. */
 function clickTime (skill = 0.5, rnd = Math.random) {
   const s = Math.max(0, Math.min(1, Number.isFinite(skill) ? skill : 0.5))
-  return Math.round((330 - 230 * s) * (0.7 + 0.6 * rnd()))
+  return Math.round((330 - 150 * s) * (0.7 + 0.6 * rnd())) // people manage five or six separate clicks a second at best
 }
 
 /** Finding the next ingredient among the slots takes a little longer than a click on something already found. */

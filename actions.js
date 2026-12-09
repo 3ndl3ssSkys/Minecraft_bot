@@ -576,10 +576,11 @@ async function diveFor (ctx, block, label) {
   const p = block.position
   const wet = (dx, dy, dz) => isWater(bot.blockAt(p.offset(dx, dy, dz)))
   if (![[0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, -1, 0]].some((d) => wet(...d))) return null
-  if (!bot.entity.isInWater) {
+  const inWater = () => Boolean(bot.entity.isInWater || swim.wet?.())
+  if (!inWater()) {
     const dist = bot.entity.position.distanceTo(p)
     await gotoGoal(ctx, new goals.GoalNearXZ(p.x, p.z, 2), { timeoutMs: travelTimeout(ctx, dist), label }).catch((e) => { if (e.code === 'ABORTED') throw e })
-    if (!bot.entity.isInWater) return null
+    if (!inWater()) return null
   }
   const centre = p.offset(0.5, 0.5, 0.5)
   const near = (c) => Math.hypot(c.x + 0.5 - centre.x, c.y + 1.62 - centre.y, c.z + 0.5 - centre.z) <= 3.4
@@ -984,7 +985,7 @@ const ACTIONS = {
           let fresh = bot.blockAt(pos)
           if (!fresh || !ids.includes(fresh.type)) { skip.add(pos.toString()); continue } // someone else mined it
           let face = clickableFace(bot, fresh)
-          if (!face && bot.entity.isInWater) face = await diveFor(ctx, fresh, fresh.name)
+          if (!face && (bot.entity.isInWater || bot._swim?.wet?.())) face = await diveFor(ctx, fresh, fresh.name)
           // Leaves or grass in the way: punch through them like anyone would (never someone's build).
           for (let i = 0; !face && i < 3; i++) {
             const inWay = obstacle(bot, fresh)

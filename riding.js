@@ -26,6 +26,9 @@ const BOAT_HALF = 0.6875
 const BOAT_HEIGHT = 0.5625
 const STEED_HALF = 0.7
 const STEED_HEIGHT = 2.5 // the horse and the rider's head
+const HORSE_SIZE = { half: STEED_HALF, height: STEED_HEIGHT }
+/** The footprint of what it rides: a camel is 1.7 wide and taller than a horse. */
+const steedSize = (entity) => entity?.name === 'camel' ? { half: 0.85, height: 3 } : HORSE_SIZE
 
 const rad = (deg) => (deg * Math.PI) / 180
 const wrap = (deg) => ((((deg + 180) % 360) + 360) % 360) - 180
@@ -134,16 +137,16 @@ function steedStep (s, wantYaw, throttle, maxSpeed) {
  * Apply a horse's step against the world: steps up to one block, falls with gravity, stops at walls (sliding along
  * one axis if it can). s: { x, y, z, vy, onGround }. Returns false when it couldn't move at all.
  */
-function moveSteed (blockAt, s, dx, dz) {
+function moveSteed (blockAt, s, dx, dz, size = HORSE_SIZE) {
   const tryTo = (nx, nz) => {
-    const g = supportTop(blockAt, nx, s.y, nz, STEED_HALF)
+    const g = supportTop(blockAt, nx, s.y, nz, size.half)
     const ny = g !== null && g > s.y && s.onGround ? g : s.y
-    if (collides(blockAt, nx, ny, nz, STEED_HALF, STEED_HEIGHT)) return false
+    if (collides(blockAt, nx, ny, nz, size.half, size.height)) return false
     s.x = nx; s.z = nz; s.y = ny
     return true
   }
   const moved = tryTo(s.x + dx, s.z + dz) || (Math.abs(dx) > 1e-4 && tryTo(s.x + dx, s.z)) || (Math.abs(dz) > 1e-4 && tryTo(s.x, s.z + dz))
-  const g = supportTop(blockAt, s.x, s.y, s.z, STEED_HALF, { step: 0 })
+  const g = supportTop(blockAt, s.x, s.y, s.z, size.half, { step: 0 })
   if (g === null || g < s.y - 0.001) {
     s.vy = ((s.vy || 0) - 0.08) * 0.98
     const ny = s.y + s.vy
@@ -180,12 +183,12 @@ function waterStand (blockAt) {
  * The same footprint the mover uses, so a route the planner finds is one the horse fits through: that keeps it one
  * block clear of walls and trunks.
  */
-function landStand (blockAt) {
+function landStand (blockAt, size = HORSE_SIZE) {
   return (x, z, y) => {
     const cx = x + 0.5; const cz = z + 0.5
-    const top = supportTop(blockAt, cx, y, cz, STEED_HALF, { step: 1, down: 4 })
+    const top = supportTop(blockAt, cx, y, cz, size.half, { step: 1, down: 4 })
     if (top === null) return null
-    if (collides(blockAt, cx, top, cz, STEED_HALF, STEED_HEIGHT)) return null
+    if (collides(blockAt, cx, top, cz, size.half, size.height)) return null
     let wet = false
     for (let dx = -1; dx <= 1; dx++) {
       for (let dz = -1; dz <= 1; dz++) {
@@ -367,7 +370,8 @@ class Rider {
     if (!this.drives()) throw new RideError('NOT_DRIVER', 'Someone else is steering: you are the passenger.')
     const { s, send, fixes, stop, blockAt, boat } = this._session(vehicle, kind)
     const idle = { forward: false, back: false, left: false, right: false }
-    const stand = boat ? waterStand(blockAt) : landStand(blockAt)
+    const size = steedSize(vehicle)
+    const stand = boat ? waterStand(blockAt) : landStand(blockAt, size)
     const link = boat ? waterLink : landLink
     const cellOf = () => {
       if (!boat) return { x: Math.floor(s.x), z: Math.floor(s.z), y: s.y }
@@ -422,7 +426,7 @@ class Rider {
           const remaining = dist()
           const step = steedStep(s, want, off > 70 ? 0.25 : remaining < 4 ? 0.5 : 1, maxSpeed)
           keys = { forward: true, back: false, left: false, right: false }
-          if (!moveSteed(blockAt, s, step.dx, step.dz)) { s.v = 0; stuck += 4 }
+          if (!moveSteed(blockAt, s, step.dx, step.dz, size)) { s.v = 0; stuck += 4 }
         }
         if (Math.hypot(s.x - before.x, s.z - before.z) < 0.01) stuck++
         else stuck = Math.max(0, stuck - 1)
@@ -441,7 +445,7 @@ class Rider {
           if (Math.hypot(s.vx, s.vz) < 0.03) break
         } else {
           const step = steedStep(s, s.yaw, 0, maxSpeed)
-          if (s.v < 0.02 || !moveSteed(blockAt, s, step.dx, step.dz)) break
+          if (s.v < 0.02 || !moveSteed(blockAt, s, step.dx, step.dz, size)) break
         }
         send(idle)
         await this.sleep(50)
@@ -464,7 +468,8 @@ class Rider {
     if (this.kind() !== 'steed') throw new RideError('NOT_RIDING', 'A lance pass needs a horse under you.')
     if (!this.drives()) throw new RideError('NOT_DRIVER', 'Someone else is steering: you are the passenger.')
     const { s, send, fixes, stop, blockAt, seat } = this._session(vehicle, 'steed')
-    const stand = landStand(blockAt)
+    const size = steedSize(vehicle)
+    const stand = landStand(blockAt, size)
     const maxSpeed = steedSpeed(vehicle)
     const keys = { forward: true, back: false, left: false, right: false }
     const started = Date.now()
@@ -487,7 +492,7 @@ class Rider {
         // Two blocks ahead has to be ground a horse can stand on (no drop, lava, cactus or wall): else pull up.
         const ax = s.x - Math.sin(rad(s.yaw)) * 2; const az = s.z + Math.cos(rad(s.yaw)) * 2
         if (!stand(Math.floor(ax), Math.floor(az), s.y)) { blocked = true; break }
-        if (!moveSteed(blockAt, s, step.dx, step.dz)) { s.v = 0; if (++jammed > 8) { blocked = true; break } } else jammed = 0
+        if (!moveSteed(blockAt, s, step.dx, step.dz, size)) { s.v = 0; if (++jammed > 8) { blocked = true; break } } else jammed = 0
         const eyeY = s.y + seat + 1.62
         const chest = entity.position.y + (entity.height || 1.8) * 0.6
         const pitch = out ? 0 : clamp((Math.atan2(eyeY - chest, Math.max(d, 0.5)) * 180) / Math.PI, -30, 60)
@@ -655,4 +660,4 @@ function install (ACTIONS, h, SHORT = {}) {
   SHORT.dismount = 'get off what you are riding'
 }
 
-module.exports = { install, Rider, RideError, findPath, waterStand, landStand, landLink, waterLink, boatStep, boatKeys, steedStep, moveSteed, steedSpeed, collides, supportTop, vehicleKind, getOff, beforeWalking, goalPoint, BOAT, STEED }
+module.exports = { install, Rider, RideError, findPath, waterStand, landStand, landLink, waterLink, boatStep, boatKeys, steedStep, moveSteed, steedSpeed, collides, supportTop, vehicleKind, getOff, beforeWalking, goalPoint, BOAT, STEED, steedSize }

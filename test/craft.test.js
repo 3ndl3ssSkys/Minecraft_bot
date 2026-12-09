@@ -196,7 +196,8 @@ const planks = { result: { id: ID('birch_planks'), count: 4 }, inShape: [[{ id: 
     assert.equal(batch(['a', null, null, null], 20, { a: 30 }), 20, 'one cell: all at once')
     assert.equal(batch(['a', 'a', null, null], 20, { a: 30 }), 4, 'several cells: a few rounds at a time')
     assert.equal(batch(['a', 'a', null, null], 20, { a: 3 }), 1, 'no more than the materials allow')
-    assert.ok(clickTime(0, () => 0.5) > 2.5 * clickTime(1, () => 0.5), 'a beginner clicks much slower than an expert')
+    assert.ok(clickTime(0, () => 0.5) > 1.6 * clickTime(1, () => 0.5), 'a beginner clicks much slower than an expert')
+    assert.ok(clickTime(1, () => 0.5) >= 170 && clickTime(1, () => 0) >= 120, 'and nobody makes more than five or six separate clicks a second')
     assert.ok(clickTime(1, () => 0) >= 60, 'nobody clicks faster than a person can')
     assert.ok(findTime(0.5, () => 0.5) > clickTime(0.5, () => 0.5), 'finding the item takes longer than a click')
   }

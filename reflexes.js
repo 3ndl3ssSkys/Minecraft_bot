@@ -24,6 +24,7 @@
 
 const { Vec3 } = require('vec3')
 const combat = require('./combat')
+const { reactionAt } = require('./intelligence')
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const safe = (fn) => { try { return fn() } catch { return undefined } }
@@ -84,6 +85,30 @@ function landingFactor (name) {
   if (name === 'hay_block' || name === 'honey_block') return 0.2
   if (/_bed$/.test(name)) return 0.5
   return null
+}
+
+/**
+ * Lava doesn't break a fall the way water does: it halves the fall so far for every tick spent sinking in it. A
+ * shallow pool is nearly a hard landing; three blocks of it leave nothing of the fall (the burning stays).
+ */
+function lavaFallFactor (depth) {
+  if (!(depth >= 1)) return 1
+  return depth >= 3 ? 0 : depth >= 2 ? 0.25 : 0.75
+}
+
+/** How many blocks of lava there are from this block down (up to 4). */
+function lavaDepth (bot, pos) {
+  let n = 0
+  try {
+    for (let i = 0; i < 4; i++) { if (bot.blockAt(pos.offset(0, -i, 0))?.name === 'lava') n++; else break }
+  } catch { /* unknown: what was counted stands */ }
+  return n
+}
+
+/** A stalagmite's point: landing on one adds 2.5 blocks to the fall and doubles the damage. */
+function spike (block) {
+  if (block?.name !== 'pointed_dripstone') return false
+  try { const p = block.getProperties?.() || {}; return p.vertical_direction !== 'down' } catch { return true }
 }
 
 function effectLevel (bot, name) {
@@ -233,11 +258,11 @@ class Reflexes {
     return clamp(p, 0.02, 0.99)
   }
 
-  /** Human reaction time: ~420 ms for a beginner, ~70 ms at the top. */
+  /** Human reaction time: ~410 ms for a beginner, ~180 ms for the best people, ~70 ms at the top level. */
   reactionMs (factor = 1) {
     if (Number.isFinite(this.cfg.reactionMs)) return this.cfg.reactionMs * factor
     const s = this.agent.intelligence.skill('survival')
-    return Math.round((450 - 380 * s) * (0.8 + Math.random() * 0.4) * factor)
+    return Math.round(reactionAt(s) * (0.85 + Math.random() * 0.4) * factor)
   }
 
   /** One game tick — or 60 ms per tick if physics has stopped (death, a lag spike), so nothing hangs. */
@@ -313,7 +338,7 @@ class Reflexes {
   grounded () {
     const e = this.bot.entity
     if (!e) return true
-    if (e.onGround || e.isInWater || e.isInLava || e.isInWeb || this.bot.vehicle) return true
+    if (e.onGround || e.isInWater || e.isInLava || e.isInWeb || this.bot.vehicle || this.bot._swim?.state?.band) return true
     const at = this.bot.blockAt(e.position)
     return Boolean(at && /ladder|vine|scaffolding|powder_snow|sweet_berry_bush|cobweb/.test(at.name))
   }
@@ -359,6 +384,8 @@ class Reflexes {
     const height = bot.entity.position.y - land.surfaceY
     const distance = this.fallDistance + height
     let damage = land.void ? 1000 : fallDamage(bot, distance) * (landingFactor(land.block?.name) ?? 1)
+    if (land.lava && land.block?.position) damage = fallDamage(bot, distance) * lavaFallFactor(lavaDepth(bot, land.block.position))
+    if (!land.void && spike(land.block)) damage = fallDamage(bot, distance + 2.5) * 2
     if (land.lava && !effectLevel(bot, 'fire_resistance')) damage += 14
     if (land.hot) damage += 2
     const hp = bot.health
@@ -879,7 +906,7 @@ class Reflexes {
       return notice('suffocate', () => this.unstuck(eyes), 1500)
     }
     if (combat.isOnFire(e) && !e.isInWater) return notice('fire', () => this.putOut(), 4000)
-    const tnt = bot.nearestEntity((x) => /^(tnt|tnt_minecart)$/.test(x.name || '') && x.position.distanceTo(e.position) < 7)
+    const tnt = bot.nearestEntity((x) => /^(tnt|tnt_minecart)$/.test(x.name || '') && x.position.distanceTo(e.position) < 8.5)
     if (tnt) return notice('tnt', () => this.runFrom(tnt.position, 30), 3000)
     if (this.pending && now - this.pending.at > 3000) this.pending = null // the danger went away by itself
   }
@@ -1138,4 +1165,4 @@ class Reflexes {
   toJSON () { return { known: this.known, practice: this.practice } }
 }
 
-module.exports = { Reflexes, TRICKS, predictLanding, fallDamage, landingFactor, avoidHazards }
+module.exports = { Reflexes, TRICKS, predictLanding, fallDamage, landingFactor, avoidHazards, lavaFallFactor, lavaDepth, spike }

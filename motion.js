@@ -83,6 +83,15 @@ function passedNodes (path, pos, sideMax = 0.6) {
  *   hurry()          running from something or racing: always, and on shorter stretches
  *   crowded()        people right around it: nobody bunny-hops through a group
  */
+/** With Speed II or more, running is faster than sprint-jumping (every hop spends ticks in the air's slower push). */
+function fastOnFoot (bot) {
+  try {
+    const id = bot.registry?.effectsByName?.Speed?.id ?? 1
+    const fx = bot.entity?.effects?.[id]
+    return Boolean(fx) && (fx.amplifier ?? 0) >= 1
+  } catch { return false }
+}
+
 function installMotion (bot, { canSprintJump = () => false, chance = () => 1, hurry = () => false, crowded = () => false } = {}) {
   if (bot._motion) return bot._motion
   let path = null
@@ -106,8 +115,8 @@ function installMotion (bot, { canSprintJump = () => false, chance = () => 1, hu
     // On the ground: jump again if the next stretch is straight and flat. (The pathfinder sets jump itself every
     // tick, so there is nothing to release: when this says no, its own choice stands.)
     const rushed = safely(hurry)
-    const able = canSprintJump() && bot.getControlState('sprint') && bot.getControlState('forward') && !e.isInWater && !e.isInLava &&
-      (bot.food ?? 20) > 6 && straightFlat(path, e.position, rushed ? 4 : 6) && facing(e, path, rushed ? 4 : 6) && headroom(bot, path)
+    const able = canSprintJump() && bot.getControlState('sprint') && bot.getControlState('forward') && !e.isInWater && !bot._swim?.state?.band && !e.isInLava &&
+      (bot.food ?? 20) > 6 && !fastOnFoot(bot) && straightFlat(path, e.position, rushed ? 4 : 6) && facing(e, path, rushed ? 4 : 6) && headroom(bot, path)
     if (!able) {
       jumping = false
       if (++offStraight > 12) stretch = null // the stretch is over: the next one is a new choice
@@ -164,4 +173,4 @@ function adjustLook (bot, yaw, pitch) {
   return [yaw, pitch]
 }
 
-module.exports = { installMotion, straightFlat, passedNodes, adjustLook, ledgeAhead }
+module.exports = { installMotion, straightFlat, passedNodes, adjustLook, ledgeAhead, fastOnFoot }

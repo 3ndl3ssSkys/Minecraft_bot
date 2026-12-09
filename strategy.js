@@ -19,8 +19,8 @@
 
 const ender = require('./ender')
 const sum = (inv, re) => Object.entries(inv).filter(([n]) => re.test(n)).reduce((a, [, c]) => a + (Number(c) || 0), 0)
-const TIERS = ['wooden', 'stone', 'iron', 'golden', 'diamond', 'netherite']
-const tierOf = (inv, kind) => Math.max(-1, ...Object.keys(inv).filter((n) => n.endsWith(`_${kind}`) && inv[n] > 0).map((n) => TIERS.indexOf(n.split('_')[0])))
+const { materialRank } = require('./util')
+const tierOf = (inv, kind) => Math.max(-1, ...Object.keys(inv).filter((n) => n.endsWith(`_${kind}`) && inv[n] > 0).map((n) => materialRank(n)))
 const FOOD = /^(cooked_\w+|bread|baked_potato|golden_carrot|apple|carrot|melon_slice|sweet_berries|pumpkin_pie|cookie|beetroot|mushroom_stew|rabbit_stew|beetroot_soup|steak|beef|porkchop|mutton|chicken|rabbit|cod|salmon|potato|dried_kelp)$/
 const RAW = /^(beef|porkchop|mutton|chicken|rabbit|cod|salmon|potato)$/
 

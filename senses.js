@@ -371,8 +371,9 @@ class Senses {
   // ---------------------------------------------------------------------------
 
   /**
-   * Is this point on the screen? A game window shows about 56-66° to each side and 43° up and down
-   * (70-90 FOV on a wide monitor; sharper players run a wider one). Off with `senses.fieldOfView: false`.
+   * Is this point on the screen? On a wide monitor the game's default FOV of 70 shows about 51° to each side and
+   * 35° up and down; most practised players turn it up to 90-110 (in polls only about one in seven keeps 70),
+   * which shows about 65° and 50°. So the window widens with attention. Off with `senses.fieldOfView: false`.
    */
   inView (bot, point) {
     if (this.cfg.fieldOfView === false || !Number.isFinite(bot.entity.yaw)) return true
@@ -383,7 +384,8 @@ class Senses {
     const turn = Math.atan2(-d.x, -d.z) - bot.entity.yaw
     const side = Math.abs(Math.atan2(Math.sin(turn), Math.cos(turn)))
     const up = Math.abs(Math.atan2(d.y, flat) - bot.entity.pitch)
-    return side <= (56 + 10 * this.intel.attention()) * Math.PI / 180 && up <= 0.75
+    const a = Math.max(0, Math.min(1, Number(this.intel.attention()) || 0))
+    return side <= (51 + 15 * a) * Math.PI / 180 && up <= (35 + 16 * a) * Math.PI / 180
   }
 
   onSound (bot, name, pos, volume, preset) {

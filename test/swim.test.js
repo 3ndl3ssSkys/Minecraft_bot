@@ -41,7 +41,7 @@ function lungs (bot, s, start = 300) {
   bot.oxygenLevel = Math.round(air / 15)
   return () => {
     const p = bot.entity.position
-    const under = swim.submerged(bot, p.x, p.y + (s.state.swimming ? 0.4 : 1.62), p.z)
+    const under = swim.submerged(bot, p.x, p.y + (s.state.swimming ? 0.4 : 1.62) - swim.EYE_DIP, p.z)
     air = under ? Math.max(0, air - 1) : Math.min(300, air + 4)
     bot.oxygenLevel = Math.round(air / 15)
     return air
@@ -61,7 +61,9 @@ function cross (len, o = {}, { air = false, food = 20 } = {}) {
     const p = bot.entity.position
     while (i < nodes.length && Math.abs(nodes[i].x - p.x) <= 0.35 && Math.abs(nodes[i].z - p.z) <= 0.35 && Math.abs(nodes[i].y - p.y) < 1) i++
     if (i >= nodes.length) break
-    bot.setControlState('forward', true); bot.setControlState('jump', true); bot.jumpQueued = true; bot.setControlState('sprint', false)
+    // (The pathfinder holds jump in water, and on land only for a step up.)
+    const wet = Boolean(bot.entity.isInWater)
+    bot.setControlState('forward', true); bot.setControlState('jump', wet); bot.jumpQueued = wet; bot.setControlState('sprint', false)
     const r = s.route(nodes[i], nodes[i + 1])
     bot.entity.yaw = Math.atan2(-(nodes[i].x - p.x), -(nodes[i].z - p.z))
     bot.entity.pitch += ((r.pitch || 0) - bot.entity.pitch) * 0.25
@@ -92,6 +94,17 @@ async function drive (tick, promise, { each = null, max = 3000 } = {}) {
   assert.ok(swim.swimPhysics({ x: 0, y: 0, z: 0 }, { pitch: 0.8, waterAbove: true }).y > 0.03)
   assert.ok(swim.airNeeded(0) <= 5 && swim.airNeeded(12) > swim.airNeeded(3) && swim.airNeeded(100) <= 19, 'deeper down, more air kept for the way up')
 
+  // The last stretch under the surface, which the library runs as air: the game's water tick instead.
+  const band = swim.waterBand({ x: 0.091, y: (0.05 - 0.08) * 0.98, z: 0 }, { jump: true })
+  assert.ok(Math.abs(band.y - ((0.05 + 0.04) * 0.8 - 0.005)) < 1e-9 && Math.abs(band.x - 0.08) < 1e-9, 'water drag, slight sinking and the lift of the jump key')
+  assert.ok(swim.waterBand({ x: 0, y: (0 - 0.08) * 0.98, z: 0 }).y > -0.006, 'without the key it only sinks slowly')
+  // Depth Strider, with the game's numbers: level 3 on the bottom walks as on land.
+  const ds = swim.striderTick({ x: 0.08, y: 0, z: 0 }, { level: 3, onGround: true, dir: { x: 1, z: 0 }, speed: 0.1 })
+  assert.ok(Math.abs(ds.x - (0.1 + 0.08 * 0.98) * 0.546) < 1e-9, 'drag 0.546 and a push toward walking speed')
+  const half = swim.striderTick({ x: 0.08, y: 0, z: 0 }, { level: 3, onGround: false, dir: { x: 1, z: 0 } })
+  assert.ok(half.x < ds.x && half.x > 0.08, 'half of it with the feet off the bottom')
+  assert.equal(swim.striderTick({ x: 0.08, y: 0, z: 0 }, { level: 0 }).x, 0.08)
+
   // ---- across a pool ----
   const fast = cross(30)
   const slow = cross(30, { style: () => 'paddle' })
@@ -104,7 +117,7 @@ async function drive (tick, promise, { each = null, max = 3000 } = {}) {
   console.log(`  a 31-block pool: ${fast.t} ticks swimming, ${slow.t} paddling`)
   // Too hungry to sprint: it paddles.
   const hungry = cross(30, {}, { food: 6 })
-  assert.ok(hungry.onLand && hungry.stats.swimTicks === 0 && hungry.t > fast.t * 1.2)
+  assert.ok(hungry.onLand && hungry.stats.swimTicks === 0 && hungry.t > fast.t * 1.2, `too hungry to swim: it paddles across (${hungry.t} ticks, on land ${hungry.onLand}, at ${hungry.pos}, swim ticks ${hungry.stats.swimTicks})`)
   // Swimming switched off.
   const off = cross(30, { enabled: () => false })
   assert.ok(off.onLand && off.stats.swimTicks === 0 && off.stats.treadTicks === 0)
@@ -121,6 +134,13 @@ async function drive (tick, promise, { each = null, max = 3000 } = {}) {
     for (let i = 0; i < 200; i++) a.tick()
     assert.ok(a.s.state.treading && a.bot.entity.position.y > TOP - 0.4, `treading: it floats (${a.bot.entity.position.y.toFixed(2)})`)
     assert.ok(!swim.submerged(a.bot, 10.5, a.bot.entity.position.y + 1.62, 0.5), 'head out')
+    // Holding jump, as in the game: it bobs with its feet near the surface, most of the body out of the water.
+    let lo = 99; let hi = -99
+    for (let i = 0; i < 80; i++) { a.tick(); assert.ok(a.bot.controlState.jump, 'the key stays down'); lo = Math.min(lo, a.bot.entity.position.y); hi = Math.max(hi, a.bot.entity.position.y) }
+    const surface = TOP + 0.888
+    assert.ok(lo > surface - 0.5 && hi < surface + 0.25 && hi > surface - 0.05, `the bob stays at the surface (${(lo - surface).toFixed(2)} to ${(hi - surface).toFixed(2)})`)
+    assert.ok(a.s.stats.bandTicks > 20, 'the stretch under the surface counts as water')
+    console.log(`  treading: feet from ${(lo - surface).toFixed(2)} to ${(hi - surface).toFixed(2)} of the surface`)
     const b = swimmer(pool(), { x: 10.5, y: TOP, z: 0.5 }, { enabled: () => false })
     for (let i = 0; i < 200; i++) b.tick()
     assert.ok(b.bot.entity.position.y < TOP - 2, 'without it, it sank')

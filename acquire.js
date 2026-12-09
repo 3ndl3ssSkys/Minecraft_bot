@@ -20,7 +20,7 @@ const MOB_DROPS = {
 }
 const FUEL = /^(coal|charcoal|coal_block|.*_log|.*_planks|.*_wood|.*_stem|stick|blaze_rod|lava_bucket|dried_kelp_block)$/
 
-const TIER_ORDER = ['wooden', 'stone', 'iron', 'golden', 'diamond', 'netherite']
+const TIER_ORDER = ['wooden', 'stone', 'copper', 'iron', 'golden', 'diamond', 'netherite']
 const COMPRESSED = /_(block|nugget)$/
 
 /**

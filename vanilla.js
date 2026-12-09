@@ -114,6 +114,8 @@ function installVanillaClient (bot, opts = {}) {
 
   // --- the body: slowed while using an item, keys dead in a menu ---------------------------------------------------
   const physics = bot.physics
+  // A jump off a honey block keeps half its height in the game; the library has 0.4.
+  if (physics && physics.honeyblockJumpSpeed === 0.4) physics.honeyblockJumpSpeed = 0.5
   if (physics && typeof physics.simulatePlayer === 'function') {
     const sim = physics.simulatePlayer
     physics.simulatePlayer = function (state, world) {

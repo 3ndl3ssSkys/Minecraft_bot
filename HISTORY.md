@@ -1285,6 +1285,51 @@ Its split (a fast hands layer plus a slow brain with task memory) is the same de
 - Stairs stay block steps; the planner often prefers getting out and walking around (water costs double).
 - The first item change before a walk is waited for; a wrong item is never moved out of the backpack.
 
+## 49. Deep research: is this what a PC player does, and the 26.1 niches
+
+**The user:** "please do more deep research into minecraft. I want you to confirm everything you did is what a PC player would do (at every level of the bot/ai), and then research as many niches as you can for 26.1".
+
+**How it was done:** eight research strands (how players control the game, movement and swimming physics, combat, saves and mob rules, movement tech, chat manners and what gives a bot away, version changes up to 26.1, progression and resources). Their notes are in `research_notes/Minecraft player habits and niches/`, and the report with every source is `reports/Minecraft player habits and niches.md` (its last section lists what was then changed, and one finding that failed a test). Seven strands were cut off once by a usage limit; six had saved complete notes and the eighth was finished afterwards.
+
+**What the research could read:** the 26.1 game data (misode's `mcmeta`, `minecraft-data`), vanilla code through the context lines of NeoForge 26.1.x and Paper 26.1.2 patches, azalea, Grim 2.0 and Botcraft. minecraft.wiki, mcpk.wiki, arxiv and hypixel.net did not open: those are search digests only.
+
+**Confirmed as matching the game** (no change): every swim constant and the 3.92 m/s swim speed (the "5.6" doubt from §48 was the land sprint), both under-water mining penalties, walking, sprinting, sneaking and sprint-jump speeds, the slide to a stop, reach, clicking anywhere on a face, attack cooldowns but two, every spear value and the stab action id, shield, mace and bow constants, boats, the fall rules but two, the door air pocket and bubble columns, hunger, the pushing between bodies (the code was right; this file's description of it was not), and the chat behaviour.
+
+**The biggest difference was the client library, not the behaviour.** Mineflayer leaves out things the game client does every tick. New `vanilla.js` (`behavior.vanillaClient`) adds them where the version has the packets:
+- `tick_end` after each tick's movement packet (the game has sent it since 1.21.2), also after `vehicle_move`.
+- `player_input` with all seven keys, sent when they change (Mineflayer sends it for sneak only, with one field).
+- An arm swing every tick while digging (Mineflayer swings every 350 ms) and the game's 300 ms pause between two blocks, none after an instant break.
+- No sprinting at 6 food or with Blindness; a fifth of the speed while eating, drinking, blocking or drawing a bow (never with a spear).
+- No walking while a screen is open, and `close_window` after an inventory visit (`hands.js`).
+- `behavior.aimedHits`: an attack only goes out when the crosshair is on the target's box within reach; otherwise the click is a swing at the air.
+- A jump off a honey block keeps half its height (the library had 0.4).
+
+**Corrected in the bot** (each with tests):
+- **Swimming:** treading water is holding jump. The library stops counting the body as in water once its feet are within about 0.3 of the surface and lets it fall as through air; `swim.waterBand` turns such a tick back into the game's water tick (drag, slight sinking, the lift of the jump key, the hop at a bank). So it bobs at the surface with most of its body out, and paddling has the game's speed. The eyes-under-water test is 0.111 below the eyes. Depth Strider is read on new versions (`striderTick`).
+- **Combat:** the sprint key comes up for a critical hit (a sprinting hit is never one). Copper axe 1250 ms; hoes by material. A spear's damage per second no longer has 1 added. When stabs don't land, it changes weapon or turns to a hotbar slot without a spear before plain attacks (a 26.1 server ignores plain attacks with a spear in the hand). Parched, camel husk and zombie nautilus count as undead. The dragon's head is hit from within reach.
+- **Falls and blasts:** lava is not a soft landing (fall damage by its depth, plus the burning); pointed dripstone under a fall counts 2.5 blocks longer and double; lit TNT is noticed within 8.5 blocks.
+- **Hands and reactions:** number keys or the wheel is a habit per bot (`behavior.hotbarHabit`, `hands.habitFor(name)`: about 45% keys, 25% wheel, 30% keys for 1–4 and the wheel for 5–9). A beginner's inventory visit takes about 2 s. Crafting clicks top out at five to six a second. `intelligence.reactionAt`: no level below Impossible reacts in under 180 ms (median for people is about 270); Impossible keeps 70.
+- **Moving:** turning before walking is a beginner's habit (`look.turnFirstOver`: about 60° off for a beginner, 140° for an expert). Idle hops on the spot. No sprint-jumping with Speed II (running is faster). A camel is planned 1.7 wide. The view cone widens with attention, from the default FOV of 70 to about 100.
+- **Tool tiers:** `util.materialRank`: gold mines like wood and copper like stone, in skills.js, strategy.js, acquire.js, knowledge.js and index.js. Before, a golden pickaxe ranked above iron and a copper one counted as none.
+- **Mining depth:** diamonds and redstone at y −59 (was −54).
+- **Knowledge:** six notes corrected (diamond and emerald heights, the piglin rules, bartering, spawner light, sand dupers still working in vanilla 26.1, horses swimming since 1.21.11) and nineteen added from the 26.1 data: copper tools, the craftable saddle, lead and name tag, the golden dandelion, the locator bar, copper golems and shelves, nautiluses, fishing odds, useful trades, the Nether structure grid and portal search distances, eyes of ender, the mace's parts, loot-only enchantments, leads, swamp slimes and patrols, crits against sprint hits, dripstone and lava landings, blast distances, treading water, version names. 189 notes.
+
+**One finding did not survive a test.** The research said a flat 4-block gap is an ordinary jump from a short run-up. On prismarine-physics every one of 24 attempts fell (the body is 0.05 short when it comes down). The jump needs momentum from a hop just before it. The bot's rule stands; the lead-in hop is not built.
+
+**Measured** (prismarine-physics 1.21.4): a 31-block pool in 179 ticks swimming and 315 paddling (the game's wading speed gives 316); 150 blocks in 750 ticks with the air bar never under 13.2 of 20; treading with the feet from 0.30 under to 0.08 over the surface.
+
+**Not found anywhere:** measured data on how players turn, glance, fidget, slip on hotbar keys, pause before digging, strafe, or decide in fights. Those values stay estimates. The user's own recordings (`npm run record`, `npm run analyze-motion`) are the way to get them; the VPT, BASALT and MineRL datasets were not opened.
+
+**Not run:** anything on a real server. In particular: whether a vanilla 26.1 server is content with the new packets, hits with the crosshair check in a real fight, the new swimming at a real bank.
+
+**Still open:**
+- The lead-in hop for 4-block gaps.
+- Water less than 0.4 deep is walked at land speed (the game slows it); the swimmer's body stays 1.8 tall; Depth Strider's push arrives a tick late (slower than the game, never faster).
+- Loot lookups on 26.1 read the 1.20 loot tables that `minecraft-data` ships (no breeze rods, resin, heavy cores).
+- Steeds are routed over land only (ridden horses float since 1.21.11); the mounted lance's speed gates for 26.1.
+- A join test some servers run (Sonar's boat stage) while the bot sits in a vehicle as a passenger.
+- The End credits: the research could not reproduce the cause given in the gotchas (`action` against `actionId` encode alike); check on a real server.
+
 ## Where it stands now
 
 **Next for the user:**
@@ -1292,7 +1337,7 @@ Its split (a fast hands layer plus a slow brain with task memory) is the same de
 2. Restart Ollama so the `setx` settings apply.
 3. `npm run doctor`, to see the new real timings with the compact prompt.
 4. The local test server is the vanilla 26.1 one (START-HERE step 4: Java 25, Mojang's `server.jar`, EULA, `online-mode=false` on that fresh world only).
-5. `npm start`, then join and talk to it. For §48, lead it across a lake and ask it to mine something under water; watch it set off, dig and strafe. For §47, watch how it moves: walk with it, stand next to it, talk to it while it works, walk into it, and let it craft at a table (nothing should be left in the grid). Things from §45 worth trying first: put it in a boat and ask it to sail somewhere; give it a spear and spar; ask it to stay under water.
+5. `npm start`, then join and talk to it. For §49, watch it tread water, fight (does it hit, does it crit), mine a row of blocks, and say what looks off. For §48, lead it across a lake and ask it to mine something under water; watch it set off, dig and strafe. For §47, watch how it moves: walk with it, stand next to it, talk to it while it works, walk into it, and let it craft at a table (nothing should be left in the grid). Things from §45 worth trying first: put it in a boat and ask it to sail somewhere; give it a spear and spar; ask it to stay under water.
 6. Measure the models you have, with Andy-4-micro for comparison: `ollama pull sweaterdog/andy-4:micro-q8_0`, then `npm run compare-models -- qwen3:4b-instruct qwen3:1.7b sweaterdog/andy-4:micro-q8_0`.
 7. For good training data: `npm run record -- --server localhost:25565 --level advanced`, join `localhost:25566`, play, say `goal: ...` in chat (TRAINING.md). Then `npm run analyze-motion`.
 

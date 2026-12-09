@@ -24,7 +24,16 @@
  *             no way across. The game does let a player out there (swim at the edge, hold jump). waterMoves adds
  *             the two steps the planner lacks: up to the top of the water, and out onto a block level with it.
  *
- * Limit: its body stays 1.8 tall for collisions here (a swimming player is 0.6), so it can't use one-block gaps.
+ *   the top   The library counts the body as out of the water once its feet are within 0.4 of the surface, and falls
+ *             from there as through air. The game keeps the water's drag and the lift of the jump key until the
+ *             feet leave it. waterBand turns such a tick back into a water tick, so holding jump bobs the way it
+ *             does in the game (feet from about 0.45 under to 0.2 over the surface, most of the body out).
+ *   boots     Depth Strider is read from the item the way each version stores it (the library only reads the old
+ *             format, so on new versions it saw none), with the game's numbers.
+ *
+ * Limits: its body stays 1.8 tall for collisions here (a swimming player is 0.6), so it can't use one-block gaps.
+ * Walking through water less than 0.4 deep is at land speed (the game slows it). With Depth Strider the push of a
+ * tick arrives one tick late, so it is a little slower than the game, never faster.
  */
 
 const { Vec3 } = require('vec3')
@@ -34,6 +43,9 @@ const wrap = (a) => ((a + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2
 const WATER_PLANTS = /^(kelp|kelp_plant|seagrass|tall_seagrass|bubble_column)$/
 const SURFACE = 0.888 // how high the water stands in its top block
 const RIDE = 0.1 // feet this far above the top water block's floor: the highest a swimmer rides (no water at y + 0.9)
+const EYE_DIP = 0.111 // the game tests for water this far below the eyes
+const EYES = 1.62
+const SWIM_EYES = 0.4
 
 function blockAt (bot, x, y, z) {
   try { return bot.blockAt(new Vec3(Math.floor(x), Math.floor(y), Math.floor(z))) } catch { return null }
@@ -55,9 +67,37 @@ function submerged (bot, x, y, z) {
 /** The y of the top water block above (or at) a point, or null when the point isn't in water. */
 function topWater (bot, x, y, z, max = 48) {
   let cy = Math.floor(y)
-  if (!waterAt(bot, x, cy, z)) { if (waterAt(bot, x, cy + 1, z)) cy++; else return null }
+  // (A body bobbing at the surface has the point half a block up its legs just over the water: look below too.)
+  if (!waterAt(bot, x, cy, z)) { if (waterAt(bot, x, cy + 1, z)) cy++; else if (waterAt(bot, x, cy - 1, z)) cy--; else return null }
   for (let i = 0; i < max && waterAt(bot, x, cy + 1, z); i++) cy++
   return cy
+}
+
+/**
+ * A tick the library ran as air while the feet were still in water, turned into the water tick the game runs there:
+ * drag 0.8, the water's slight sinking instead of gravity, and the lift of a held jump key.
+ */
+function waterBand (vel, { gravity = 0.08, airDrag = 0.98, waterGravity = 0.005, jump = false } = {}) {
+  const before = vel.y / airDrag + gravity
+  vel.y = (before + (jump ? 0.04 : 0)) * 0.8 - waterGravity
+  vel.x *= 0.8 / 0.91
+  vel.z *= 0.8 / 0.91
+  return vel
+}
+
+/**
+ * Depth Strider for a tick the library ran without it: the drag drawn toward the ground's and the push toward
+ * walking speed, by a third per level (half that with the feet off the bottom).
+ * `dir` is the unit direction the keys push in (x, z), `speed` the movement speed attribute (0.1, sprinting 0.13).
+ */
+function striderTick (vel, { level = 0, onGround = false, dir = null, speed = 0.1 } = {}) {
+  const e = Math.min(Math.max(level, 0), 3) / 3 * (onGround ? 1 : 0.5)
+  if (!(e > 0)) return vel
+  const drag = 0.8 + (0.546 - 0.8) * e
+  const push = (speed - 0.02) * e * 0.98
+  vel.x = (vel.x / 0.8 + (dir ? dir.x * push : 0)) * drag
+  vel.z = (vel.z / 0.8 + (dir ? dir.z * push : 0)) * drag
+  return vel
 }
 
 /** Depth Strider on its boots (0-3). */
@@ -201,10 +241,34 @@ function installSwimming (bot, o = {}) {
   const style = o.style || (() => 'swim')
   const busy = o.busy || (() => false)
   const st = { swimming: false, treading: false, diving: false, dipping: 0, ticks: 0, intent: null, gaspUntil: 0, cameUpAt: 0, surfacing: null }
-  const stats = { swimTicks: 0, dips: 0, treadTicks: 0, dives: 0, gasps: 0, cameUp: 0 }
+  const stats = { swimTicks: 0, dips: 0, treadTicks: 0, dives: 0, gasps: 0, cameUp: 0, bandTicks: 0 }
   const modern = () => { try { return !bot.registry?.isOlderThan || !bot.registry.isOlderThan('1.13') } catch { return true } }
   const canSprint = () => (bot.food ?? 20) > 6
-  const eyesUnder = () => { const p = bot.entity.position; return submerged(bot, p.x, p.y + (st.swimming ? 0.4 : 1.62), p.z) }
+  const eyesUnder = () => { const p = bot.entity.position; return submerged(bot, p.x, p.y + (st.swimming ? SWIM_EYES : EYES) - EYE_DIP, p.z) }
+  /** In water as the game counts it: the library's own test, or feet still in the water near the surface. */
+  const wet = () => Boolean(bot.entity && (bot.entity.isInWater || st.band))
+  /** Room for the body with its feet at this point: nothing solid and no liquid in its box. */
+  const roomAt = (x, y, z) => {
+    for (const dx of [-0.3, 0.3]) {
+      for (const dz of [-0.3, 0.3]) {
+        for (const dy of [0, 0.9, 1.79]) {
+          const b = blockAt(bot, x + dx, y + dy, z + dz)
+          if (!b || solid(b) || /lava/.test(b.name)) return false
+          if (isWater(b) && submerged(bot, x + dx, y + dy, z + dz)) return false
+        }
+      }
+    }
+    return true
+  }
+  /** The direction the movement keys push in (unit, world x/z), or null with none held. */
+  const keyDir = () => {
+    const f = (bot.getControlState('forward') ? 1 : 0) - (bot.getControlState('back') ? 1 : 0)
+    const s = (bot.getControlState('right') ? 1 : 0) - (bot.getControlState('left') ? 1 : 0)
+    const len = Math.hypot(f, s)
+    if (len < 0.01) return null
+    const yaw = Math.PI - bot.entity.yaw
+    return { x: -(s * Math.cos(yaw) + f * Math.sin(yaw)) / len, z: (f * Math.cos(yaw) - s * Math.sin(yaw)) / len }
+  }
   // A key let go in the same tick it was pressed must not still count as pressed (Mineflayer queues a jump on press).
   const set = (k, v) => { if (bot.getControlState(k) !== v) bot.setControlState(k, v); if (k === 'jump' && !v) bot.jumpQueued = false }
 
@@ -213,12 +277,26 @@ function installSwimming (bot, o = {}) {
     if (!e) return
     st.ticks++
     const on = safe(enabled) !== false && modern() && !bot.vehicle
-    const inWater = Boolean(e.isInWater) && !e.isInLava
+    let inWater = Boolean(e.isInWater) && !e.isInLava
+    // Feet still in the water, though the library has stopped counting it: the game's water tick (see waterBand).
+    st.band = on && !inWater && !e.isInLava && !e.onGround && !e.elytraFlying && submerged(bot, e.position.x, e.position.y + 0.001, e.position.z)
+    if (st.band) {
+      waterBand(e.velocity, { gravity: bot.physics?.gravity ?? 0.08, waterGravity: bot.physics?.waterGravity ?? 0.005, jump: bot.getControlState('jump') })
+      // The game's hop at a bank: pushed against something with room for the body 0.6 higher, out of any liquid.
+      if (e.isCollidedHorizontally && roomAt(e.position.x + e.velocity.x, e.position.y + 0.6 + e.velocity.y, e.position.z + e.velocity.z)) e.velocity.y = bot.physics?.outOfLiquidImpulse ?? 0.3
+      stats.bandTicks++
+      inWater = true
+    } else if (on && inWater && !st.swimming) {
+      // Depth Strider, where the library didn't see it (it reads only the old item format).
+      const level = strider(bot)
+      if (level > 0 && !bot.inventory?.slots?.[8]?.nbt) striderTick(e.velocity, { level, onGround: e.onGround, dir: keyDir(), speed: bot.getControlState('sprint') ? 0.13 : 0.1 })
+    }
     if (!on || !inWater) {
-      if (st.treading) { st.treading = false; safe(() => bot.setControlState('jump', false)) }
+      st.outTicks = (st.outTicks || 0) + 1
+      // The top of a bob lifts the feet clear for a tick or two: the key stays down, as a player's finger does.
+      if (st.treading && (!on || st.outTicks > 8 || e.onGround)) { st.treading = false; safe(() => bot.setControlState('jump', false)) }
       // A kick that carries it clear of the water for a moment doesn't end the swim (for the game it is still
       // touching the water); a few ticks later it is back in.
-      st.outTicks = (st.outTicks || 0) + 1
       if (on && st.swimming && st.outTicks <= 8 && !e.onGround && !e.isInLava && bot.getControlState('forward')) {
         const mine = st.intent && st.ticks - st.intent.tick <= 1 ? st.intent : null
         if (mine) for (const k of ['sprint', 'jump', 'sneak', 'forward']) if (k in mine) set(k, mine[k])
@@ -267,13 +345,11 @@ function installSwimming (bot, o = {}) {
     if (!steered && standing) {
       if (st.treading) { st.treading = false; set('jump', false) }
     } else if (!steered) {
-      // Head out, shoulders in: kick when it has sunk a little, let go near the top (holding jump all the time
-      // throws it half out of the water with every stroke).
+      // What everyone does: hold the jump key. The game lifts it until its feet are near the surface and lets it
+      // bob there, most of the body out of the water.
       st.treading = true
       stats.treadTicks++
-      const depth = topHere === null ? 1 : topHere - e.position.y // how far the feet are below the top water block's floor
-      if (depth > 0.45 || e.velocity.y < -0.06) set('jump', true)
-      else if (depth < 0.3) set('jump', false)
+      set('jump', true)
     } else if (st.treading) {
       st.treading = false
       if (!bot.pathfinder?.isMoving?.()) set('jump', false)
@@ -293,7 +369,7 @@ function installSwimming (bot, o = {}) {
   function steer (next, after) {
     const e = bot.entity
     if (safe(enabled) === false || !modern() || safe(style) !== 'swim' || !e || e.isInLava) return { handled: false }
-    if (!e.isInWater) {
+    if (!e.isInWater && !st.band) {
       // Mid-kick, just clear of the water: keep swimming.
       if (!st.swimming || e.onGround) return { handled: false }
       set('sneak', false); set('forward', true); set('sprint', true); set('jump', false)
@@ -368,7 +444,7 @@ function installSwimming (bot, o = {}) {
   async function breathe ({ signal = null, timeoutMs = 9000 } = {}) {
     if (st.surfacing) await st.surfacing
     const e = bot.entity
-    if (e?.isInWater && submerged(bot, e.position.x, e.position.y + 1.62, e.position.z)) await surface({ signal })
+    if (wet() && submerged(bot, e.position.x, e.position.y + 1.62, e.position.z)) await surface({ signal })
     const until = Date.now() + timeoutMs
     while (Number.isFinite(bot.oxygenLevel) && bot.oxygenLevel < 18 && Date.now() < until && !signal?.aborted) await tick()
     return true
@@ -377,7 +453,7 @@ function installSwimming (bot, o = {}) {
   /** Come up for air: straight up where it can, else along a planned way to the nearest surface. */
   async function surface ({ signal = null, timeoutMs = 20000 } = {}) {
     const e = bot.entity
-    if (!e?.isInWater) return true
+    if (!wet()) return true
     st.diving = true
     const until = Date.now() + timeoutMs
     try {
@@ -388,7 +464,7 @@ function installSwimming (bot, o = {}) {
         path = planDive(bot, p0, p0.offset(0, 24, 0), (c) => !waterAt(bot, c.x, c.y + 1, c.z) && !solid(blockAt(bot, c.x, c.y + 1, c.z)))
       }
       if (path) await follow(path, { signal, until, air: false })
-      while (Date.now() < until && !signal?.aborted && bot.entity?.isInWater && submerged(bot, bot.entity.position.x, bot.entity.position.y + 1.62, bot.entity.position.z)) {
+      while (Date.now() < until && !signal?.aborted && wet() && submerged(bot, bot.entity.position.x, bot.entity.position.y + 1.62, bot.entity.position.z)) {
         set('sneak', false); set('sprint', false); set('forward', false); set('jump', true)
         await tick()
       }
@@ -459,7 +535,7 @@ function installSwimming (bot, o = {}) {
    */
   async function diveTo (target, isEnd, { signal = null, timeoutMs = 25000, skill = 0.5, maxDist = 32, maxNodes = 6000 } = {}) {
     const e = bot.entity
-    if (!e?.isInWater) return { ok: false, why: 'not in water' }
+    if (!wet()) return { ok: false, why: 'not in water' }
     const cells = planDive(bot, e.position, target, isEnd, { maxDist, maxNodes })
     if (!cells) return { ok: false, why: 'no way' }
     // Enough air for the trip down and back up? If not, breathe first.
@@ -487,6 +563,7 @@ function installSwimming (bot, o = {}) {
     comeUp,
     release: () => { st.diving = false },
     isSwimming: () => st.swimming,
+    wet,
     stayDown: (on) => { st.diving = Boolean(on) }
   }
   return bot._swim
@@ -494,4 +571,4 @@ function installSwimming (bot, o = {}) {
 
 function safe (fn) { try { return fn() } catch { return false } }
 
-module.exports = { installSwimming, waterMoves, attachMoves, swimPhysics, planDive, airNeeded, submerged, topWater, isWater, waterAt, strider, SURFACE, RIDE }
+module.exports = { installSwimming, waterMoves, attachMoves, swimPhysics, planDive, airNeeded, submerged, topWater, isWater, waterAt, strider, SURFACE, RIDE, waterBand, striderTick, EYE_DIP }

@@ -36,6 +36,15 @@ const LABELS = {
 const DOMAINS = ['combat', 'building', 'survival', 'knowledge', 'senses', 'parkour']
 
 /** Concave-down skill curve over level index 0..7 (fractional levels allowed). */
+/**
+ * Reaction time (ms) at a skill of 0..1. People don't get under about 180 ms to something they see (the middle of
+ * the range is around 270); only the top level, which is meant to be more than human, goes below that.
+ */
+function reactionAt (skill) {
+  const s = Number.isFinite(skill) ? Math.max(0, Math.min(1, skill)) : 0.5
+  return s >= 0.995 ? 70 : Math.round(Math.max(180, 430 - 270 * s))
+}
+
 function skillAt (index) {
   const k = 0.42
   const curve = (1 - Math.exp(-k * index)) / (1 - Math.exp(-k * 7))
@@ -124,7 +133,7 @@ class Intelligence {
       level,
       mainWeapon: f.mainWeapon || null,
       spear: spear.abilities(spearRole, level, UNLOCKS, { hits: f.spearHits || 0 }),
-      reactionMs: Math.round(420 - 360 * s), // how long before it reacts to a swing / low health
+      reactionMs: reactionAt(s), // how long before it reacts to a swing / low health
       aimErrorDeg: 14 * Math.pow(1 - s, 1.3), // bow / throw inaccuracy
       missChance: 0.25 * (1 - s), // flailing swings that don't connect
       cooldownDiscipline: 0.5 + 0.5 * s, // beginners spam-click before the cooldown is back
@@ -151,4 +160,4 @@ class Intelligence {
   toJSON () { return { xp: this.xp } }
 }
 
-module.exports = { Intelligence, LEVELS, LABELS, DOMAINS, UNLOCKS, MINDSETS, skillAt }
+module.exports = { Intelligence, LEVELS, LABELS, DOMAINS, UNLOCKS, MINDSETS, skillAt, reactionAt }

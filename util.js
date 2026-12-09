@@ -62,4 +62,12 @@ function seededRandom (seed) {
   }
 }
 
-module.exports = { ActionError, sleep, abortError, throwIfAborted, abortableSleep, normalizeName, fmtPos, seededRandom }
+/**
+ * How good a tool material is at mining (what it can harvest): gold mines like wood, copper like stone.
+ * The numbers keep the scale the rest of the code compares against (iron 2, diamond 4, netherite 5).
+ */
+const MATERIAL_RANK = { wooden: 0, golden: 0, stone: 1, copper: 1, iron: 2, diamond: 4, netherite: 5 }
+/** The rank of an item by its material ("iron_pickaxe" → 2), or -1 for none. */
+const materialRank = (name) => MATERIAL_RANK[String(name || '').split('_')[0]] ?? -1
+
+module.exports = { ActionError, sleep, abortError, throwIfAborted, abortableSleep, normalizeName, fmtPos, seededRandom, MATERIAL_RANK, materialRank }
