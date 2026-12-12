@@ -162,6 +162,17 @@ The full list, with what each source said and how sure it is, is in [the report]
 | This project's own tests on prismarine-physics | The tick windows for a flat 4-block gap (one tick from a plain run, 2–3 with a hop), Depth Strider walking speeds, the floating pace of a ridden horse. |
 | Vanilla 26.1 code through the NeoForge and Paper patches listed above, and the 26.1 data pack (misode/mcmeta) | Depth Strider's terms, water height by level, which mounts float while ridden, the spear's damage, knockback and dismount windows, the drops in `knowledge.NEWER_LOOT`. |
 
+## The Claude API as the bot's model (HISTORY.md §51)
+
+| Source | What was used |
+| --- | --- |
+| [Claude API pricing](https://platform.claude.com/docs/en/about-claude/pricing) (read December 2026) | Haiku 5.5: $0.10 per million input tokens and $0.50 per million output for prompts up to 100K tokens (five times that above), cache writes 1.25×, cache reads a tenth; the other models' prices in `claude.js` `PRICES`; that Haiku has no fast mode. |
+| [OpenAI SDK compatibility](https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk) | Why `provider: "openai"` can't be used for Claude: a temperature below 1 and `response_format: json_object` are refused for current models, thinking can't be turned off, effort is ignored, nothing is cached. |
+| [Prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) | `cache_control` on the system block, the order a cache prefix is built in, the minimum cacheable length, `cache_read_input_tokens` to check it works. |
+| The Claude API reference notes for Haiku 5.5 (model migration, structured outputs, thinking and effort) | Thinking on by default and `thinking: disabled` allowed at effort high or below; effort levels and the `medium` default; no temperature; refusals as `stop_reason: "refusal"`; what a JSON schema may contain (`additionalProperties: false`, no number or length limits). |
+| [`@anthropic-ai/sdk`](https://github.com/anthropics/anthropic-sdk-typescript) 1.20.0, read from the installed package | `messages.create` options (`signal`, `timeout`, `maxRetries`), the error classes, `models.retrieve`, where the key is read from. |
+| This project's own stand-in for the API (`test/claude.test.js`, `test/tools/mock-ollama.js`) | That the route works end to end with the real bot. No real request has been sent to the Claude API from here. |
+
 ## Models and training
 
 | Source | What was used |

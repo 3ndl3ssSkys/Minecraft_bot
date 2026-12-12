@@ -282,6 +282,20 @@ You can also put the whole object inline: `"personality": { "name": "...", ... }
 - **`lawfulness`:** 0 (anarchist) to 1 (follows every rule). Leave `null` to take it from the personality (`"lawfulness": 0.75` by default; the `anarchist` preset is 0.05).
 - **In game:** `!rules`, `!rules forget 2`, `!rules clear`.
 
+### Which model does the thinking
+
+```json
+"llm": { "provider": "ollama", "model": "qwen3:4b-instruct", "think": false, "effort": "", "spendLimitUsd": 0 }
+```
+
+- **`provider`:** `ollama` (a model on your PC), `anthropic` (the Claude API) or `openai` (other hosted APIs). Reflexes, movement and fighting are code and don't change with it; plans, decisions and chat do.
+- **`model`:** the model's name there: `qwen3:4b-instruct`, `claude-haiku-5-5`, ...
+- **`think`:** `false` = answer straight away (fastest). `null` = the model's own default.
+- **`effort`** (Claude only): `low`, `medium`, `high`, `xhigh` or `max`. Empty = the model's default (`medium` on Haiku 5.5). `low` is the quickest and cheapest.
+- **`spendLimitUsd`** (Claude only): the bot adds up an estimate of what its requests cost and stops asking the model when the total reaches this many dollars. `0` = no limit. The total is in `data/api-spend.json`; delete that file to start counting again.
+- The Claude key is read from the `ANTHROPIC_API_KEY` variable (`setx ANTHROPIC_API_KEY <your key>`, then a new Command Prompt). Don't put it in a config file.
+- Switching is one command each way: `npm run set -- llm.provider anthropic` or `npm run set -- llm.provider ollama` (and `llm.model` to match). README → "Which model, and making it fast" has the details and the prices.
+
 ---
 
 ## Chat and reactions

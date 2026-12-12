@@ -1361,9 +1361,41 @@ Its split (a fast hands layer plus a slow brain with task memory) is the same de
 
 **Still open:** the swimmer's body stays 1.8 tall (no one-block gaps under water); `moveToBlock` under water and picking up sunken items don't dive; stairs stay grid steps; the planner prefers land; the first equip before a walk is awaited; a wrong item is never moved out of the backpack. From the recorder: a learned movement model from many hours of recordings; reading Flashback files; using more of the measured numbers (spacing, combo timing, aim error) in the fight loop.
 
+## 51. Thinking with the Claude API (Haiku) instead of the local model
+
+**The user:** "Could I use my 100 dollars of API credits to use the AI instead? I could run haiku on its fastest setting", then "Wouldn't I have to generate a haiku API token" and "This will let me use either haiku or local right? (Or other connected). Haiku is faster and smarter than local as of now right?"
+
+**Answer given:** yes. One API key from the Claude Console works for every model (it isn't a Haiku token); the user sets it themselves with `setx ANTHROPIC_API_KEY`, never in the chat or in a file. Local, Claude and other hosted APIs are one setting apart (`llm.provider`), and can be mixed. Smarter than a 4B local model: almost certainly. Faster: expected, but not measured, because no real request was sent from here.
+
+**What was wrong before:** the README said Haiku works through `provider: "openai"`. It doesn't. At Anthropic's OpenAI-compatible address, current Claude models refuse the temperature (0.7) and the plain JSON mode the bot sends, thinking can't be turned off, effort is ignored and nothing is cached.
+
+**Built:**
+- **`claude.js`**, a native route through Anthropic's SDK (`llm.provider: "anthropic"`):
+  - `llm.think: false` sends thinking off; `llm.effort` (new) sends the effort level. Together (`false` + `low`) they are Haiku's fastest setting; Haiku has no fast mode.
+  - No temperature is sent (Claude refuses one).
+  - The system prompt is marked for caching. It is the same from one decision to the next, so it is read at a tenth of the price. A kind of request whose system prompt never comes back from the cache stops being marked after five writes.
+  - Small calls with a schema use structured outputs, with a copy of the schema the API accepts (`schemaFor`: every object closed, number and length limits moved into the description). Decisions stay plain JSON read by the bot's own parser.
+  - A setting a model refuses (thinking off, effort, a schema) is left out from then on and said once.
+  - A declined answer (`stop_reason: "refusal"`), a bad key, no credits, an unknown model and a rate limit each give one plain line. The SDK does the retries.
+  - `Spend`: tokens and an estimate in dollars per answer (`PRICES`), a line every ten minutes and at shutdown, the total in `data/api-spend.json`, and `llm.spendLimitUsd` (new) to stop at a total.
+- **The model client** (`OllamaClient` in index.js): `requestClaude`, `chatModel()` (with Claude, chat and decisions get a lane each on the same model, so a reply never waits behind a decision), a free check of the key and model at the start, a "Thought for … s (read …, … from cache; wrote …)" line per decision, and a warning when Claude is configured through the OpenAI-compatible address.
+- **The doctor** checks the key and the model for free, then times two small real requests and says what they cost.
+- `@anthropic-ai/sdk` is an optional dependency.
+
+**Checked:**
+- `test/claude.test.js` against a stand-in for the API on the same machine: the request for the fastest setting, the cached system block, the schema copy, an answer behind a thinking block, the three refused settings, a declined answer, a bad key, two lanes (a reply in 63 ms while a 500 ms decision ran), giving up at a deadline, the prices, the saved total, the spend limit.
+- Live on flying-squid 1.16.5 with the stand-in (`test/tools/mock-ollama.js` now also answers as the Claude API): the real bot made 14 decisions in a minute, the 7,200-token system prompt was read from the cache from the second decision on, a second player's chat was answered and a request judged, and the bill was printed at shutdown.
+
+**Cost, as estimated** (not measured on the real API): a decision reads about 8,600 tokens (about 7,200 of them cached) and writes 100–250, which is about $0.0003. The stand-in run priced out near 30 cents an hour. With $100 that is hundreds of hours.
+
+**Not done:** no real request to the Claude API (there is no key here, and it would spend the user's money). So real speed, how well Haiku keeps to the bot's JSON and goal tree, and whether Haiku accepts every schema copy are unknown until the user runs it.
+
+**Next for the user:** `git pull`, `npm install`, create a key, `setx ANTHROPIC_API_KEY <key>`, a new Command Prompt, the five `npm run set` lines in START-HERE.md, `npm run doctor`, `npm start`. Send the log.
+
 ## Where it stands now
 
 **Next for the user:**
+0. To think with Claude Haiku instead of the local model (§51): `git pull`, `npm install`, then START-HERE.md → "Optional: Claude instead of the model on your PC". Everything below still applies; step 2 and 3's Ollama parts only matter for the local model.
 1. `git pull`.
 2. Restart Ollama so the `setx` settings apply.
 3. `npm run doctor`, to see the new real timings with the compact prompt.

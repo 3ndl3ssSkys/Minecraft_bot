@@ -239,10 +239,20 @@ New open models come out all the time, so check [ollama.com/library](https://oll
 - **Any OpenAI-compatible API** works with `"provider": "openai"`, the full `.../v1/chat/completions` URL, and `apiKey` (or the `LLM_API_KEY` environment variable):
   - fast open-model hosts: Groq, Cerebras;
   - OpenRouter (almost any model);
-  - OpenAI's small models;
-  - Anthropic's Claude Haiku 5.5 (`claude-haiku-5-5`) through its OpenAI-compatible endpoint. Its JSON mode isn't enforced there, but the bot's prompts and parser cope.
+  - OpenAI's small models.
 
   Hosted models usually answer in well under a second.
+- **The Claude API** works with `"provider": "anthropic"` (for example Claude Haiku 5.5, which is cheap and quick):
+  ```json
+  "llm": { "provider": "anthropic", "model": "claude-haiku-5-5", "think": false, "effort": "low", "spendLimitUsd": 20 }
+  ```
+  - **The key never goes in a file.** Create one in the Claude Console ([API keys](https://platform.claude.com/keys/api-keys)), run `setx ANTHROPIC_API_KEY <your key>` in a Command Prompt, and open a new window. One key works for every Claude model; the bot asks for the model by name.
+  - **The fastest setting** is `think: false` (answer straight away) with `effort: "low"`. Haiku has no separate fast mode; these two are what make it quick.
+  - **Cost:** Haiku 5.5 is $0.10 per million tokens read and $0.50 per million written (December 2026). The bot's long instructions are read from a cache at a tenth of that. A decision comes to a few hundredths of a cent, so an hour of play is some tens of cents by estimate. The real count is in the log: every decision says what it read and wrote, and every ten minutes (and when it stops) a line like `Claude API: 412 answers, … about $0.11 this session and $1.90 since …`. The total is kept in `data/api-spend.json`, and `llm.spendLimitUsd` stops the model calls when the estimate reaches that many dollars.
+  - Chat replies and decisions run side by side on the same model, so `fastModel` isn't needed.
+  - As with any hosted model, what the bot sees and the chat around it (other players' lines too) are sent to the provider.
+  - **Not through `"provider": "openai"`:** at Anthropic's OpenAI-compatible address the current Claude models refuse the temperature and JSON mode this bot sends, thinking can't be turned off, and nothing is cached.
+  - Back to your own PC: `npm run set -- llm.provider ollama` and `npm run set -- llm.model qwen3:4b-instruct`.
 - **Watch the bill:** decisions send ~5,000 tokens every few seconds, which is millions of tokens per hour of play. The cheap split is **decisions on your GPU, chat on a hosted model**:
   ```json
   "llm": { "model": "qwen3:4b-instruct", "think": false,

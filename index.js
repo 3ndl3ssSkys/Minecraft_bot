@@ -133,9 +133,10 @@ const DEFAULT_CONFIG = {
     maxReconnectDelayMs: 120000
   },
   llm: {
-    // 'ollama', or 'openai' for any OpenAI-compatible API: LM Studio, llama.cpp server, vLLM, or hosted ones
-    // (Groq, Cerebras, OpenRouter, OpenAI, Anthropic's compatibility endpoint...). Then url is the full
-    // .../v1/chat/completions address and apiKey (or env LLM_API_KEY) the key.
+    // 'ollama'; 'openai' for any OpenAI-compatible API (LM Studio, llama.cpp server, vLLM, or hosted ones: Groq,
+    // Cerebras, OpenRouter, OpenAI...): then url is the full .../v1/chat/completions address and apiKey (or env
+    // LLM_API_KEY) the key; or 'anthropic' for the Claude API (model e.g. claude-haiku-5-5): the key comes from the
+    // ANTHROPIC_API_KEY variable, url is not used, and chat and decisions run side by side.
     provider: 'ollama',
     url: 'http://localhost:11434/api/chat',
     apiKey: '',
@@ -149,7 +150,9 @@ const DEFAULT_CONFIG = {
     fastUrl: '',
     fastApiKey: '',
     fastNumCtx: 4096, // context for the chat model (its prompts are short; less memory, so both models fit on a 6 GB card)
-    think: null, // thinking models (Qwen3 and the like): false = answer straight away (much faster); null = model default
+    think: null, // thinking models (Qwen3 and the like, Claude): false = answer straight away (much faster); null = model default
+    effort: '', // Claude API only: low | medium | high | xhigh | max ('' = the model's own default). low is the quickest and cheapest
+    spendLimitUsd: 0, // Claude API only: stop asking the model once the estimated total reaches this many dollars (0 = no limit)
     maxTokens: 400, // cap on each answer (a decision is ~150 tokens); stops rambling from eating seconds
     // Shorter decision prompt (same rules and tools, tersely): ~1.4k instead of ~3.4k tokens. A small GPU reads
     // every token of it before each decision. 'auto' = on for local models of 8B or smaller.
@@ -1164,19 +1167,27 @@ class OllamaClient {
   target (lane) {
     const c = this.cfg
     if (lane !== 'fast') return { provider: c.provider, url: c.url, apiKey: c.apiKey, model: c.model }
-    return { provider: c.fastProvider || c.provider, url: c.fastUrl || c.url, apiKey: c.fastApiKey || c.apiKey, model: c.fastModel }
+    return { provider: c.fastProvider || c.provider, url: c.fastUrl || c.url, apiKey: c.fastApiKey || c.apiKey, model: this.chatModel() }
+  }
+
+  /**
+   * The model of the chat lane ('' = one lane for everything). A hosted Claude model answers several requests at once,
+   * so there the same model gets both lanes and a reply never waits behind a decision.
+   */
+  chatModel () {
+    return this.cfg.fastModel || (this.cfg.provider === 'anthropic' ? this.cfg.model : '')
   }
 
   laneFor (priority) {
     const chatty = priority === PRIORITY.reply || priority === PRIORITY.reaction || priority === PRIORITY.smalltalk
-    return this.cfg.fastModel && chatty && !this.fastOff ? 'fast' : 'main'
+    return this.chatModel() && chatty && !this.fastOff ? 'fast' : 'main'
   }
 
   /** Queue a chat request. Resolves to the parsed JSON object the model produced. */
   chat (messages, { schema, priority = PRIORITY.decision, temperature, label = 'llm', maxTokens, fast = false, signal } = {}) {
     return new Promise((resolve, reject) => {
       // fast: a split-second choice (Brain.quickChoice) goes to the small model whatever its priority.
-      const lane = fast && this.cfg.fastModel && !this.fastOff ? 'fast' : this.laneFor(priority)
+      const lane = fast && this.chatModel() && !this.fastOff ? 'fast' : this.laneFor(priority)
       const q = this.lanes[lane].queue
       const job = { messages, schema, priority, temperature, label, lane, maxTokens, resolve, reject, at: Date.now() }
       if (signal) {
@@ -1265,9 +1276,52 @@ class OllamaClient {
     return body
   }
 
+  /** The Claude API layer (claude.js), made on first use. */
+  claudeApi () {
+    this.claude ||= new Claude(this.cfg, this.log, this.claudeOptions)
+    return this.claude
+  }
+
+  /**
+   * One request to the Claude API. The SDK does its own retries (rate limits, overload, dropped connections); only an
+   * answer that can't be read is asked for once more here.
+   */
+  async requestClaude (job) {
+    const target = this.target(job.lane)
+    let lastErr
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const started = Date.now()
+      try {
+        const answer = await this.claudeApi().ask(job, target)
+        const parsed = parseJsonLoose(answer.text)
+        const ms = Date.now() - started
+        const u = answer.usage
+        const read = (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0)
+        this.log.debug(`${job.label}: ${ms}ms, ${u.output_tokens ?? '?'} tokens (Claude)`)
+        if (job.label === 'decision') this.log.info(`Thought for ${(ms / 1000).toFixed(1)} s (read ${read} tokens, ${u.cache_read_input_tokens || 0} from cache; wrote ${u.output_tokens || 0})`)
+        return parsed
+      } catch (err) {
+        if (job.preempted && job.ctrl?.signal.aborted) { job.preempted = false; throw Object.assign(new Error('preempted'), { preempted: true }) }
+        if (job.ctrl?.signal.aborted) throw Object.assign(new Error('gave up'), { name: 'AbortError' })
+        lastErr = err
+        if (err.retryable !== true || attempt === 1) break
+        this.log.warn(`${job.label} request failed (${err.message}); asking again`)
+      }
+    }
+    throw lastErr
+  }
+
+  /** Before the program ends: keep the Claude API bill, and say it once. */
+  close () {
+    if (!this.claude) return
+    this.claude.spend.save()
+    if (this.claude.spend.session.calls) this.log.info(this.claude.spend.line())
+  }
+
   async request (job) {
     const { label } = job
     const { provider, url, apiKey } = this.target(job.lane)
+    if (provider === 'anthropic') return this.requestClaude(job)
     const openai = provider === 'openai'
     const who = openai ? 'LLM API' : 'Ollama'
     let lastErr
@@ -1381,7 +1435,7 @@ class OllamaClient {
     this.warmedUp = true
     for (const lane of this.cfg.fastModel ? ['main', 'fast'] : ['main']) {
       const { provider, url, model } = this.target(lane)
-      if (provider === 'openai') continue
+      if (provider !== 'ollama') continue
       fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model, messages: [], keep_alive: this.cfg.keepAlive }), signal: AbortSignal.timeout(120000) })
         .then(() => this.log.debug(`${model} loaded`)).catch(() => {})
     }
@@ -1394,8 +1448,24 @@ class OllamaClient {
   async checkLane (lane) {
     const { provider, url, model } = this.target(lane)
     const what = lane === 'fast' ? 'chat model' : 'model'
+    if (provider === 'anthropic') {
+      try {
+        const api = this.claudeApi()
+        const name = await api.check(this.target(lane))
+        const limit = Number(this.cfg.spendLimitUsd) || 0
+        this.log.info(`Claude API OK, ${what} ${name} (${api.describe(model)}); estimated spend so far $${api.spend.total.usd.toFixed(2)}${limit ? ` of a $${limit} limit` : ''}`)
+        if (!PRICES[model]) this.log.warn(`No prices are listed for "${model}" in claude.js, so its cost can't be estimated (and llm.spendLimitUsd can't stop it).`)
+      } catch (err) {
+        const text = String(err.message || err)
+        this.log.warn(/authentication method|api[_ ]?key|401|invalid x-api-key/i.test(text)
+          ? 'The Claude API has no working key. Create one at platform.claude.com (API keys), then in a Command Prompt: setx ANTHROPIC_API_KEY <your key>, open a new window and start the bot again.'
+          : /404|not_found/i.test(text) ? `The Claude API knows no model "${model}" (try claude-haiku-5-5).` : `Claude API check failed (${text.slice(0, 160)}). The bot will keep trying.`)
+      }
+      return
+    }
     if (provider === 'openai') {
       this.log.info(`Using an OpenAI-compatible API at ${new URL(url).origin}, ${what} ${model}`)
+      if (/anthropic\.com/i.test(url)) this.log.warn('Claude through the OpenAI-compatible address does not work with this bot (current Claude models refuse its temperature and JSON mode there, and thinking cannot be turned off). Use: npm run set -- llm.provider anthropic')
       return
     }
     const base = new URL(url).origin
@@ -3391,6 +3461,7 @@ function instructionFromText (text) {
 const threat = require('./threat')
 const routines = require('./routines')
 const strategy = require('./strategy')
+const { Claude, PRICES } = require('./claude')
 const observe = require('./observe')
 const mindcraft = require('./mindcraft')
 const farming = require('./farming')
@@ -6040,6 +6111,7 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
     this.smalltalk?.stop()
     this.executor?.abort('shutdown')
     this.llm.clear('shutdown')
+    this.llm.close()
     this.learning.close()
     try { this.bot?.quit('Bye!') } catch { /* already gone */ }
     setTimeout(() => process.exit(0), 1000).unref()

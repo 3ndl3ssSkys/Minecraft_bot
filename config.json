@@ -31,6 +31,8 @@
     "fastApiKey": "",
     "fastNumCtx": 4096,
     "think": null,
+    "effort": "",
+    "spendLimitUsd": 0,
     "maxTokens": 400,
     "compactPrompt": "auto",
     "trained": false,

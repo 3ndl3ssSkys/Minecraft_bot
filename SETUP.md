@@ -315,6 +315,7 @@ Owners can use every `!command` and their requests get the owner obedience level
 - **Too slow:** use `qwen2.5:3b`, or the two-model setup from step 4.
 - **Doesn't fit on the GPU** (the doctor says so): lower `numCtx` to `6144`.
 - **A hosted API** instead of Ollama, or just for chat: `provider`, `url` and `apiKey` (or `fastProvider`, `fastUrl` and `fastApiKey` for the chat lane only). See README → "Which model, and making it fast".
+- **The Claude API** (Claude Haiku 5.5 and others) instead of Ollama: `"provider": "anthropic"`, `"model": "claude-haiku-5-5"`, `"think": false`, `"effort": "low"`, with the key in the `ANTHROPIC_API_KEY` variable (never in a file). Same README section: cost, the spend limit, and how to switch back.
 
 ### Reflexes
 

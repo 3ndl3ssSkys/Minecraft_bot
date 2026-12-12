@@ -58,7 +58,8 @@ async function main () {
   // --- LLM
   console.log('\nOllama / LLM')
   const fastOnOllama = (config.llm.fastProvider || config.llm.provider) !== 'openai' && !config.llm.fastUrl
-  if (config.llm.provider === 'openai') await timeRequest(config, 'decision-sized', 'main')
+  if (config.llm.provider === 'anthropic') await checkClaude(config)
+  else if (config.llm.provider === 'openai') await timeRequest(config, 'decision-sized', 'main')
   else await checkOllama(config, fastOnOllama)
   if (config.llm.fastModel && !(config.llm.provider !== 'openai' && fastOnOllama)) await timeRequest(config, 'chat reply', 'fast')
 
@@ -101,8 +102,7 @@ async function main () {
 }
 
 /** One real request through the bot's own client: how long a decision or a reply takes. */
-async function timeRequest (config, what, lane) {
-  const client = new OllamaClient(config, quiet)
+async function timeRequest (config, what, lane, client = new OllamaClient(config, quiet)) {
   const model = lane === 'fast' ? config.llm.fastModel : config.llm.model
   const big = lane === 'main' ? knowledge.FACTS.map((f) => f[1]).join('\n').slice(0, 9000) : ''
   const messages = [
@@ -123,6 +123,29 @@ async function timeRequest (config, what, lane) {
   } catch (err) {
     bad(`${what} with ${model} failed: ${errText(err)}`)
   }
+}
+
+/** The Claude API: is there a key and does the model exist (both free), then two small real requests for the time. */
+async function checkClaude (config) {
+  const client = new OllamaClient(config, quiet)
+  const model = config.llm.model
+  let api
+  try {
+    api = client.claudeApi()
+    ok(`The Claude API key works, model ${await api.check(client.target('main'))} (${api.describe(model)})`)
+  } catch (err) {
+    bad(`Claude API: ${errText(err)}`)
+    tip('Create a key at platform.claude.com (API keys), then in a Command Prompt: setx ANTHROPIC_API_KEY <your key>')
+    tip('and open a new Command Prompt window. Never put the key in a file you share.')
+    return
+  }
+  if (config.llm.think !== false) warn('llm.think is not false: the model thinks before each answer (slower, and the thinking is billed). Fastest: npm run set -- llm.think false')
+  if (!config.llm.effort) tip('Quickest and cheapest answers: npm run set -- llm.effort low')
+  console.log('  Timing two real requests (together well under a cent)...')
+  await timeRequest(config, 'decision-sized', 'main', client)
+  const s = api.spend.session
+  if (s.calls) ok(`Those ${s.calls} requests read ${s.input} tokens (${s.cached} from the cache) and wrote ${s.output}: about $${s.usd.toFixed(5)}. Total so far: $${api.spend.total.usd.toFixed(2)}${config.llm.spendLimitUsd ? ` of a $${config.llm.spendLimitUsd} limit` : ' (no limit set: npm run set -- llm.spendLimitUsd 20)'}`)
+  api.spend.save()
 }
 
 async function checkOllama (config, withFast) {

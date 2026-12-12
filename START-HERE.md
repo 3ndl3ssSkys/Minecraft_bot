@@ -178,6 +178,37 @@ MIND [curious 5/10] Nobody's around. I'll punch a tree to get started.
 | Keep it running all the time | SETUP.md step 11 (`scripts\start-bot.bat` restarts it if it crashes) |
 | Get updates | `git pull`, then `npm install` (your `config.local.json` is never touched) |
 
+## Optional: Claude instead of the model on your PC
+
+With credits on the Claude API, the bot can think with Claude Haiku 5.5 instead of Ollama (quicker and smarter than a small local model; it costs a little per hour). You make an API key yourself in the Claude Console ([API keys](https://platform.claude.com/keys/api-keys)); it works for every Claude model. Then, in a Command Prompt:
+
+```bash
+setx ANTHROPIC_API_KEY <your key>
+```
+
+Open a new Command Prompt, go to the bot folder, and:
+
+```bash
+npm run set -- llm.provider anthropic
+```
+```bash
+npm run set -- llm.model claude-haiku-5-5
+```
+```bash
+npm run set -- llm.think false
+```
+```bash
+npm run set -- llm.effort low
+```
+```bash
+npm run set -- llm.spendLimitUsd 20
+```
+```bash
+npm run doctor
+```
+
+The doctor checks the key and times two small requests. `npm start` then plays with Claude; the log says what each decision read and wrote, and what it has cost so far. To go back: `npm run set -- llm.provider ollama` and `npm run set -- llm.model qwen3:4b-instruct`. Never paste the key into a chat, a config file or a screenshot.
+
 ## If something goes wrong
 
 | Problem | Fix |

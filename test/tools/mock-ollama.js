@@ -18,17 +18,26 @@ const port = Number(process.env.PORT || 11499)
 const script = process.argv[2] ? JSON.parse(fs.readFileSync(process.argv[2], 'utf8')) : []
 const log = fs.createWriteStream(path.join(process.cwd(), 'mock-ollama.log'), { flags: 'a' })
 let turn = 0
+const seenSystems = new Set()
 
 const none = { kind: 'other', description: '', item: '', count: 0, target: '', effort: 'trivial', risk: 'none' }
 const noPromise = { made: false, kind: 'other', description: '', item: '', count: 0, withinMinutes: 0 }
 
 http.createServer((req, res) => {
   if (req.url === '/api/tags') return res.end(JSON.stringify({ models: [{ name: process.env.MODEL || 'qwen2.5:7b' }] }))
+  // The same stand-in with the Claude API's face (llm.provider 'anthropic', llm.url = this server's address).
+  const claude = req.url.startsWith('/v1/messages')
+  res.setHeader('Content-Type', 'application/json')
+  if (req.url.startsWith('/v1/models/')) return res.end(JSON.stringify({ id: req.url.split('/').pop(), type: 'model', display_name: 'Mock Claude' }))
   if (req.url === '/api/ps') return res.end(JSON.stringify({ models: [{ name: process.env.MODEL || 'qwen2.5:7b', size: 5.2e9, size_vram: 5.2e9 }] }))
   let body = ''
   req.on('data', (c) => (body += c))
   req.on('end', () => {
     const data = JSON.parse(body || '{}')
+    if (claude) {
+      data.format = data.output_config?.format?.schema
+      data.messages = [{ role: 'system', content: (data.system || []).map((b) => b.text).join('\n') }, ...data.messages]
+    }
     const props = Object.keys(data.format?.properties || {})
     const user = data.messages?.[1]?.content || ''
     log.write(`--- ${new Date().toISOString()} [${props.join(',') || 'json'}]\nSYSTEM:\n${data.messages?.[0]?.content}\nUSER:\n${user}\n`)
@@ -58,6 +67,11 @@ http.createServer((req, res) => {
       out = { message: decision ? `[${decision[1].split(/[.(]/)[0].slice(0, 40)}]` : '', emotion: 'calm', emotionIntensity: 3 }
     }
     const reply = { message: { role: 'assistant', content: JSON.stringify(out) }, prompt_eval_count: Math.round(body.length / 3.5), prompt_eval_duration: 4e9, eval_count: 80, eval_duration: 2e9, load_duration: 1e8 }
-    setTimeout(() => res.end(JSON.stringify(reply)), Number(process.env.DELAY_MS || 300))
+    // As the API would bill it: the system prompt read from the cache after the first time it is seen.
+    const sysTokens = Math.round(String(data.messages?.[0]?.content || '').length / 3.5)
+    const cached = claude && seenSystems.has(data.messages?.[0]?.content)
+    if (claude) seenSystems.add(data.messages?.[0]?.content)
+    const asClaude = { id: 'msg_mock', type: 'message', role: 'assistant', model: data.model, stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(out) }], usage: { input_tokens: Math.round(body.length / 3.5) - sysTokens, cache_creation_input_tokens: cached ? 0 : sysTokens, cache_read_input_tokens: cached ? sysTokens : 0, output_tokens: 80 } }
+    setTimeout(() => res.end(JSON.stringify(claude ? asClaude : reply)), Number(process.env.DELAY_MS || 300))
   })
 }).listen(port, () => console.log(`mock Ollama on http://localhost:${port} (${script.length} scripted actions)`))

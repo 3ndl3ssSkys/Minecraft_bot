@@ -111,11 +111,13 @@ const rate = async (level, k, dy = 0, n = 30, x0 = -4.5) => {
     console.log('  from 4.5 blocks back: hop from tick', hop, single === null ? '(no plain jump works from here)' : `(plain jump only at tick ${single})`)
     const hard = await rate('hardcore', 5, 0, 30, -5)
     const master = await rate('master', 5, 0, 30, -7)
-    const six = await rate('impossible', 6, -1, 30, -6)
+    // Measured over six runs of 30: 80-97%, about 89% on average. 90 tries and a bar well under that, so chance
+    // doesn't fail the test (30 tries against 85% failed one run in three).
+    const six = await rate('impossible', 6, -1, 90, -6)
     const low = await rate('complicated', 5, 0, 30, -5)
     console.log(`  flat 4-block gap: hardcore ${Math.round(hard * 100)}%, master ${Math.round(master * 100)}%, complicated (no hop) ${Math.round(low * 100)}%; 5-block gap one lower: impossible ${Math.round(six * 100)}%`)
     assert.ok(hard >= 0.9 && master >= 0.9, 'the hop makes the 4-block gap reliable')
-    assert.ok(six >= 0.85, 'a 5-block gap with a drop, on hop speed')
+    assert.ok(six >= 0.75, `a 5-block gap with a drop, on hop speed (got ${six})`)
     assert.ok(low < 0.6, 'without the hop it is the one-tick jump from the edge')
   }
 
