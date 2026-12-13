@@ -143,6 +143,13 @@
       const add = lib.Object3D.prototype.add
       lib.Object3D.prototype.add = function (...objs) {
         if (this.isScene && !state.scene) state.scene = this
+        // A creature the viewer has no model for is a box of its size: grey, not the library's bright magenta.
+        if (this.isScene) {
+          for (const o of objs) {
+            const m = o && o.isMesh && o.material
+            if (m && m.type === 'MeshBasicMaterial' && m.color && m.color.getHex() === 0xff00ff) { m.color.setHex(0x7d8590); m.transparent = true; m.opacity = 0.8 }
+          }
+        }
         return add.apply(this, objs)
       }
       Object.defineProperty(lib, '__botPatched', { value: true })

@@ -75,17 +75,39 @@ const FOOD = /^(beef|porkchop|mutton|chicken|rabbit|cod|salmon)$/
 const WEAPON_DMG = { wooden: 4, golden: 4, stone: 5, iron: 6, diamond: 7, netherite: 8 }
 const AXE_DMG = { wooden: 7, golden: 7, stone: 9, iron: 9, diamond: 9, netherite: 10 }
 
+// A pickaxe or a shovel in the hand is a weapon too: what a player without a sword swings.
+const PICK_DMG = { wooden: 2, golden: 2, stone: 3, copper: 3, iron: 4, diamond: 5, netherite: 6 }
+const SHOVEL_DMG = { wooden: 2.5, golden: 2.5, stone: 3.5, copper: 3.5, iron: 4.5, diamond: 5.5, netherite: 6.5 }
+const FISTS = 2 // 1 damage a punch; a mob can only be hurt twice a second
+
+/** Damage per second of an item when every swing lands on a full cooldown (fists when it's no weapon at all). */
+function weaponDps (name) {
+  const w = String(name || '')
+  const tier = w.split('_')[0]
+  if (/_sword$/.test(w)) return (WEAPON_DMG[tier] || 4) * 1.6
+  if (/_axe$/.test(w) && !/pickaxe$/.test(w)) return (AXE_DMG[tier] || 7) * (tier === 'wooden' || tier === 'stone' ? 0.8 : tier === 'golden' ? 1 : 0.9)
+  if (w === 'mace') return 6 * 0.6 * 2.5 // smashes when it can
+  if (w === 'trident') return 9 * 1.1
+  if (/_spear$/.test(w)) return require('./spear').jabDps(w) // reach, not damage
+  if (/_pickaxe$/.test(w)) return (PICK_DMG[tier] || 2) * 1.2
+  if (/_shovel$/.test(w)) return SHOVEL_DMG[tier] || 2.5
+  return FISTS
+}
+
+/** The best thing to swing among these item names (a sword, an axe, else a pickaxe or shovel), or null for fists. */
+function bestWeapon (names) {
+  let best = null
+  for (const n of names || []) {
+    if (!n || /_spear$/.test(n)) continue // a spear is its user's own choice (spear.js)
+    const d = weaponDps(n)
+    if (d > FISTS && (!best || d > best.dps)) best = { name: n, dps: d }
+  }
+  return best ? best.name : null
+}
+
 /** Damage per second it can deal with its best weapon, as a player of this skill actually lands it. */
 function ownDps (me) {
-  const w = String(me.weapon || '')
-  const tier = w.split('_')[0]
-  let dps = 3 // fists, spammed
-  if (/_sword$/.test(w)) dps = (WEAPON_DMG[tier] || 4) * 1.6
-  else if (/_axe$/.test(w)) dps = (AXE_DMG[tier] || 7) * (tier === 'wooden' || tier === 'stone' ? 0.8 : tier === 'golden' ? 1 : 0.9)
-  else if (w === 'mace') dps = 6 * 0.6 * 2.5 // smashes when it can
-  else if (w === 'trident') dps = 9 * 1.1
-  else if (/_spear$/.test(w)) dps = require('./spear').jabDps(w) // reach, not damage
-  return dps * (0.45 + 0.65 * (me.skill ?? 0.5)) // misses, crits, timing
+  return weaponDps(me.weapon) * (0.45 + 0.65 * (me.skill ?? 0.5)) // misses, crits, timing
 }
 
 /** Damage taken per second from one creature after armour (and a raised shield, for players who use one). */
@@ -94,9 +116,14 @@ function incoming (info, me) {
   let dps = info.dmg * info.rate * (1 - armor / 25)
   if (me.shield && info.kind !== 'explode') dps *= 1 - 0.45 * (me.skill ?? 0.5)
   if (info.kind === 'ranged') dps *= 0.6 // not every shot lands, and cover helps
-  if (info.kind === 'melee' && info.hp < 60) dps *= 0.5 // each hit knocks it back, so it can't swing all the time
+  // Each hit knocks it back, so it can't swing all the time: a practised player spaces it and is barely touched,
+  // a new one stands in its reach.
+  if (info.kind === 'melee' && info.hp < 60) dps *= Math.max(0.1, 0.85 - 0.75 * (me.skill ?? 0.5))
   return dps
 }
+
+/** Slow walkers that only hit up close: walking away works, so they never call for a panic. */
+const outwalked = (info) => info.kind === 'melee' && info.speed <= 0.9 && info.dmg <= 6
 
 /**
  * @param {Array<{ id, name, distance, approaching?, baby?, angry?, protected?, hurtMe?, nearFriend?, health? }>} mobs
@@ -120,7 +147,8 @@ function assess (mobs, me, ctx = {}) {
     const piglinCalm = m.name === 'piglin' && ctx.wearingGold
     const hostileNow = angry && !piglinCalm && info.aggro !== 'passive' && !m.protected // a zombie in an iron farm can't get out
     const hp = m.health ?? info.hp
-    const ttk = hp / dps
+    // An archer shoots the whole way in: the walk up to it counts.
+    const ttk = hp / dps + (info.kind === 'ranged' && info.speed > 0 ? Math.min(d, 16) / 5.5 : 0)
     let taken = incoming(info, me) * ttk
     if (info.kind === 'explode') taken = 22 * (1 - Math.min(20, me.armor || 0) / 25) * (ranged ? 0.1 : d < 3 ? 0.65 : 0.35) * (1.2 - (me.skill ?? 0.5))
     if (info.kind === 'swarm') taken *= 2.5
@@ -147,10 +175,11 @@ function assess (mobs, me, ctx = {}) {
       verdict = ranged || ((me.skill ?? 0.5) >= 0.6 && danger < nerve && d > 3) ? 'fight' : d < 5 ? 'flee' : 'avoid'
       why.unshift(info.note)
     } else if (!hostileNow) verdict = worth > 0.2 && danger < nerve ? 'fight' : 'ignore'
-    else if (danger >= nerve * 1.6 || (danger >= nerve && worth < 0.6)) verdict = d < 7 ? 'flee' : 'avoid'
+    // One slow walker it could simply walk away from: keep off it, no panic (unless it would really kill).
+    else if (danger >= nerve * 1.6 || (danger >= nerve && worth < 0.6)) verdict = d < 7 && !(outwalked(info) && danger < 1 && health > 8) ? 'flee' : 'avoid'
     else if (worth > 0.2) verdict = 'fight'
     else verdict = d < 6 ? 'fight' : 'avoid'
-    list.push({ id: m.id, name: m.name, distance: Math.round(d), danger: round(danger), worth: round(worth), verdict, hostile: hostileNow, why: why.slice(0, 3).join('; '), note: info.note })
+    list.push({ id: m.id, name: m.name, distance: Math.round(d), danger: round(danger), worth: round(worth), verdict, hostile: hostileNow, kind: info.kind, speed: info.speed, why: why.slice(0, 3).join('; '), note: info.note })
   }
 
   // Together: fighting several means all of them hit while you kill them one after another.
@@ -185,4 +214,4 @@ function describe (a, max = 5) {
 
 const round = (v) => Math.round(v * 100) / 100
 
-module.exports = { assess, describe, ownDps, MOBS }
+module.exports = { assess, describe, ownDps, weaponDps, bestWeapon, MOBS }

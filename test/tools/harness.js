@@ -3,8 +3,11 @@
  * Live scenario checks against a test server (drives the real Agent by hand).
  *
  *   node test/tools/harness.js <scenario> <config.json>
- *   scenarios: typing | sight | hearing | nametags | fall | startle | place | craft
+ *   scenarios: typing | sight | hearing | nametags | fall | startle | place | craft | flee | hide | scaffold | stations | camera
  *   (fall: LEVEL=mediocre|complicated|... picks the intelligence level)
+ *   (flee: start test-player.js in mode `chase`; FLEE=old runs what retreat did before escape.js; POOL=ahead puts
+ *    a lake in the way, POOL=in starts it in the middle of one)
+ *   (hide: METHOD=burrow|box|wall|tree, default all four)
  *
  * Setup: start test/tools/test-server.js, then this harness, then
  * test/tools/test-player.js a few seconds later (flying-squid only shows
@@ -227,6 +230,259 @@ const scenarios = {
     console.log(`fell from y=${top.toFixed(1)}, settled at y=${bot.entity.position.y.toFixed(1)} on ${under?.name} (block at the landing spot: ${placed?.name}), health ${before} → ${bot.health}`)
     console.log('practice:', JSON.stringify(agent.reflexes.practice))
     console.log('memory:', agent.memory.events.slice(-2).map((e) => e.text).join(' | '))
+  },
+
+  // Running from something that follows (escape.js): does it keep a line and get somewhere?
+  async flee (bot) {
+    const t = await waitForTester(bot)
+    const { goals } = require('mineflayer-pathfinder')
+    const old = process.env.FLEE === 'old'
+    const pool = process.env.POOL || ''
+    const me = bot.entity.position.floored()
+    const awayX = 1 // the chaser starts to the west, so straight away is east
+    if (pool) {
+      // A lake one block deep: straight away from the Tester (ahead), or all around the bot (in).
+      const x0 = pool === 'in' ? me.x - 6 : me.x + awayX * 5
+      const x1 = pool === 'in' ? me.x + 6 : me.x + awayX * 22
+      for (let x = Math.min(x0, x1); x <= Math.max(x0, x1); x++) {
+        for (let z = me.z - (pool === 'in' ? 6 : 14); z <= me.z + (pool === 'in' ? 6 : 14); z++) bot.chat(`/setblock ${x} ${me.y - 1} ${z} water`)
+        await wait(60)
+      }
+      await wait(1500)
+      console.log(`lake ${pool}: block under the bot is ${bot.blockAt(bot.entity.position.offset(0, -0.3, 0))?.name}, in water: ${Boolean(bot.entity.isInWater)}`)
+    }
+    // flying-squid shows a player only to those who joined before it, so the Tester can't see the bot: the harness
+    // walks it after the bot itself (4 blocks a second, a little under a zombie's pace on the bot's heels).
+    const zp = { x: me.x - awayX * 9 + 0.5, z: me.z + 3.5 }
+    const chase = setInterval(() => {
+      const p = bot.entity.position
+      const d = Math.hypot(p.x - zp.x, p.z - zp.z)
+      if (d > 1.5) { zp.x += (p.x - zp.x) / d; zp.z += (p.z - zp.z) / d }
+      bot.chat(`/tp Tester ${zp.x.toFixed(2)} ${me.y} ${zp.z.toFixed(2)}`)
+    }, 250)
+    await wait(800)
+    const samples = []
+    const timer = setInterval(() => { const p = bot.entity.position; samples.push({ x: p.x, z: p.z, yaw: bot.entity.yaw, wet: Boolean(bot.entity.isInWater) }) }, 100)
+    const start = bot.entity.position.clone()
+    const t0 = Date.now()
+    if (process.env.FTRACE && bot._human?.trace) {
+      bot._human.trace.on = true; let prev = bot.entity.yaw; let n = 0
+      const D = 180 / Math.PI
+      bot.on('physicsTick', () => {
+        const t = bot._human.trace; const e = bot.entity; n++
+        const d = Math.atan2(Math.sin(e.yaw - prev), Math.cos(e.yaw - prev)) * D; prev = e.yaw
+        if (Math.abs(d) > 6) console.log(`   t${n}: turn ${d.toFixed(0)} yaw ${Math.round(e.yaw * D)} ahead ${Math.round((t.ahead ?? 0) * D)}${t.far ? 'f' : ''} move ${Math.round((t.move ?? 0) * D)} ${t.job || ''} #${t.n} keys ${t.keys} g${e.onGround ? 1 : 0} path${bot.pathfinder.isMoving() ? 1 : 0} | ${t.p}`)
+      })
+    }
+    for (let i = 0; i < 4; i++) {
+      if (old) {
+        await new Promise((resolve) => {
+          let done = false
+          const fin = () => { if (!done) { done = true; bot.pathfinder.setGoal(null); resolve() } }
+          bot.once('goal_reached', fin)
+          setTimeout(fin, 15000)
+          bot.pathfinder.setGoal(new goals.GoalInvert(new goals.GoalFollow(t, 16)))
+        })
+        console.log(`  old retreat ${i + 1}: now ${bot.entity.position.distanceTo(t.position).toFixed(1)} from the Tester`)
+      } else {
+        const r = await agent.executor.execute('retreat', { entityId: t.id, distance: 16 })
+        console.log(`  retreat ${i + 1}: ${r.ok ? '' : `[${r.code}] `}${r.message} (${(r.durationMs / 1000).toFixed(1)}s) ${JSON.stringify(bot._escape?.last || {})}`)
+      }
+      await wait(1500) // the Tester closes in again, as the reflex would see it
+    }
+    clearInterval(timer)
+    clearInterval(chase)
+    let pathLen = 0; let turned = 0; let camera = 0; let wet = 0; let prevDir = null
+    for (let i = 5; i < samples.length; i += 5) {
+      const a = samples[i - 5]; const b = samples[i]
+      const d = Math.hypot(b.x - a.x, b.z - a.z)
+      pathLen += d
+      if (d > 0.8) {
+        const dir = Math.atan2(b.z - a.z, b.x - a.x)
+        if (prevDir !== null) turned += Math.abs(Math.atan2(Math.sin(dir - prevDir), Math.cos(dir - prevDir)))
+        prevDir = dir
+      }
+    }
+    for (let i = 1; i < samples.length; i++) {
+      camera += Math.abs(Math.atan2(Math.sin(samples[i].yaw - samples[i - 1].yaw), Math.cos(samples[i].yaw - samples[i - 1].yaw)))
+      if (samples[i].wet) wet++
+    }
+    const net = Math.hypot(bot.entity.position.x - start.x, bot.entity.position.z - start.z)
+    console.log(`${old ? 'OLD' : 'NEW'} flee${pool ? ` (lake ${pool})` : ''}: ${((Date.now() - t0) / 1000).toFixed(0)}s, walked ${pathLen.toFixed(0)} blocks, ended ${net.toFixed(0)} from the start (${Math.round(100 * net / Math.max(1, pathLen))}% of the way walked), ` +
+      `direction of travel turned ${Math.round(turned * 180 / Math.PI)}° in total, camera turned ${Math.round(camera * 180 / Math.PI)}°, in water ${Math.round(100 * wet / Math.max(1, samples.length))}% of the time`)
+  },
+
+  // What the camera does, tick by tick, in ordinary play: a long walk, a walk with turns, digging, standing.
+  async camera (bot) {
+    const base = bot.entity.position.floored()
+    const D = 180 / Math.PI
+    const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a))
+    if (bot._human?.trace) bot._human.trace.on = Boolean(process.env.TRACE || process.env.TRACE2)
+    const record = async (label, run) => {
+      const rows = []
+      const onTick = () => rows.push({ yaw: bot.entity.yaw, pitch: bot.entity.pitch, x: bot.entity.position.x, z: bot.entity.position.z, t: { ...(bot._human?.trace || {}) } })
+      bot.on('physicsTick', onTick)
+      const t0 = Date.now()
+      const r = await run()
+      bot.off('physicsTick', onTick)
+      const dy = []; const dp = []
+      for (let i = 1; i < rows.length; i++) { dy.push(wrap(rows[i].yaw - rows[i - 1].yaw) * D); dp.push((rows[i].pitch - rows[i - 1].pitch) * D) }
+      const sum = (a) => a.reduce((x, y) => x + Math.abs(y), 0)
+      // A reversal: the yaw was turning one way by over 1.5° a tick and within 3 ticks turns the other way as fast.
+      let reversals = 0; let last = 0; let lastAt = -9
+      dy.forEach((v, i) => { if (Math.abs(v) < 1.5) return; const sg = Math.sign(v); if (last && sg !== last && i - lastAt <= 3) reversals++; last = sg; lastAt = i })
+      const still = dy.filter((v, i) => Math.abs(v) < 0.05 && Math.abs(dp[i]) < 0.05).length
+      const fast = dy.filter((v) => Math.abs(v) > 25).length
+      // Bursts: runs of ticks with movement, separated by 3+ still ticks.
+      let bursts = 0; let quiet = 9
+      dy.forEach((v, i) => { const moving = Math.abs(v) > 0.3 || Math.abs(dp[i]) > 0.3; if (moving) { if (quiet >= 3) bursts++; quiet = 0 } else quiet++ })
+      const secs = (Date.now() - t0) / 1000
+      const walked = rows.slice(1).reduce((a, r, i) => a + Math.hypot(r.x - rows[i].x, r.z - rows[i].z), 0)
+      const pitches = rows.map((r) => r.pitch * D).sort((a, b) => a - b)
+      console.log(`${label}: ${r?.ok === false ? `[${r.code}] ` : ''}${secs.toFixed(1)}s, walked ${walked.toFixed(0)} | yaw turned ${sum(dy).toFixed(0)}° (${(sum(dy) / secs).toFixed(0)}°/s), pitch moved ${sum(dp).toFixed(0)}° | still ${Math.round(100 * still / Math.max(1, dy.length))}% of ticks | ${bursts} separate movements (${(bursts / secs).toFixed(1)}/s) | quick reversals ${reversals} | ticks over 25°: ${fast} | pitch 10th/50th/90th: ${pitches[Math.floor(pitches.length * 0.1)]?.toFixed(0)}/${pitches[Math.floor(pitches.length * 0.5)]?.toFixed(0)}/${pitches[Math.floor(pitches.length * 0.9)]?.toFixed(0)}°`)
+      if (process.env.TRACE2 === label.split(' ')[0]) console.log(rows.map((r, i) => `${i}: yaw ${Math.round(wrap(r.yaw) * D)} ahead ${Math.round(wrap(r.t.ahead ?? 0) * D)}${r.t.far ? 'f' : ''} move ${Math.round(wrap(r.t.move ?? 0) * D)} ${r.t.job || ''} #${r.t.n} keys ${r.t.keys} | next: ${r.t.p}`).join('\n'))
+      if (process.env.TRACE === label.split(' ')[0]) console.log(rows.map((r) => `${Math.round(wrap(r.yaw) * D)}>${Math.round(wrap(r.t.ahead ?? 0) * D)}${r.t.far ? 'f' : ''}/${Math.round(wrap(r.t.move ?? 0) * D)}${r.t.job ? `[${r.t.job}]` : ''}#${r.t.n}`).join(' '))
+      if (process.env.DUMP === label.split(' ')[0]) console.log(dy.map((v, i) => `${v.toFixed(1)}/${dp[i].toFixed(1)}`).join(' '))
+    }
+    await record('straight walk, 40 blocks', () => agent.executor.execute('moveToBlock', { x: base.x + 40, y: base.y, z: base.z }))
+    await record('corner walk (20 east, 20 south)', async () => { await agent.executor.execute('moveToBlock', { x: base.x + 20, y: base.y, z: base.z }); return agent.executor.execute('moveToBlock', { x: base.x + 20, y: base.y, z: base.z + 20 }) })
+    await record('digging 6 blocks', () => agent.executor.execute('mineBlock', { blockType: 'grass_block', count: 6 }))
+    await record('standing 20 s', () => agent.executor.execute('wait', { seconds: 20 }))
+  },
+
+  // Stations: it knows where it put its table, notes a furnace it walks past, and goes back to them from out of
+  // sight instead of making another. (flying-squid opens no table or furnace windows: the walk back is what's checked.)
+  async stations (bot) {
+    quiet.info = (m) => { if (/Going back|someone's things/.test(m)) console.log('  ', m) }
+    quiet.debug = (m) => { if (/^station/.test(m)) console.log('  ', m) }
+    const base = bot.entity.position.floored()
+    const dim = String(bot.game.dimension)
+    for (const item of ['crafting_table 1', 'oak_planks 3', 'stick 2']) { bot.chat(`/give ${bot.username} ${item}`); await wait(400) }
+    const r1 = await agent.executor.execute('craftItem', { itemName: 'wooden_pickaxe' })
+    const mine = agent.places.knownStations(['crafting_table'], bot.entity.position, dim)[0]
+    console.log(`craft at a table it carries → ${r1.ok ? 'ok' : `[${r1.code}]`} | its table: ${mine ? `${mine.x}, ${mine.y}, ${mine.z} (mine: ${mine.mine})` : 'not remembered'}`)
+    // Someone else's furnace, seen in passing.
+    bot.chat(`/setblock ${base.x + 6} ${base.y} ${base.z + 6} furnace`)
+    await wait(600)
+    await bot.lookAt(new (require('vec3').Vec3)(base.x + 6.5, base.y + 0.5, base.z + 6.5), true)
+    await wait(3000)
+    const seen = agent.places.knownStations(['furnace'], bot.entity.position, dim)[0]
+    console.log(`a furnace it walked past: ${seen ? `${seen.x}, ${seen.y}, ${seen.z} (mine: ${seen.mine})` : 'not noticed'}`)
+    console.log(`  prompt lines: ${agent.places.forPrompt(bot.entity.position, dim, (p) => `${Math.round(Math.hypot(p.x - bot.entity.position.x, p.z - bot.entity.position.z))} blocks away`).filter((l) => /table|furnace/.test(l)).join(' | ')}`)
+    // Out of sight range of both (46 blocks), nothing in its pockets to make another with.
+    await agent.executor.execute('moveToBlock', { x: base.x + 46, y: base.y, z: base.z })
+    const far = (e) => Math.round(Math.hypot(e.x - bot.entity.position.x, e.z - bot.entity.position.z))
+    const d0 = far(mine)
+    const t0 = Date.now()
+    const r2 = await agent.executor.execute('craftItem', { itemName: 'wooden_pickaxe' })
+    console.log(`craft again from ${d0} blocks away → ${r2.ok ? 'ok' : `[${r2.code}]`} after ${((Date.now() - t0) / 1000).toFixed(0)}s | now ${far(mine)} blocks from its table | tables in the world it made: ${bot.findBlocks({ matching: bot.registry.blocksByName.crafting_table.id, maxDistance: 64, count: 9 }).length}`)
+    await agent.executor.execute('moveToBlock', { x: base.x + 46, y: base.y, z: base.z })
+    bot.chat(`/give ${bot.username} beef 2`)
+    await wait(500)
+    const d1 = far(seen)
+    const r3 = await agent.executor.execute('smeltItem', { itemName: 'beef', count: 2, waitSeconds: 1 })
+    console.log(`smelt from ${d1} blocks away → ${r3.ok ? 'ok' : `[${r3.code}] ${String(r3.message).slice(0, 80)}`} | now ${far(seen)} blocks from the furnace`)
+    const cs = agent.brain.commonSense({ action: { name: 'craftItem', args: { itemName: 'crafting_table' } }, source: 'llm' })
+    console.log(`asked to craft another table here → ${cs ? `${cs.code}: ${cs.message.slice(0, 110)}` : 'allowed'}`)
+  },
+
+  // Getting up a 4-high block of dirt: with spare blocks it builds its way up, with blocks it is saving it digs,
+  // and when something is after it the saved blocks go down too (scaffold.js).
+  async scaffold (bot) {
+    quiet.debug = (m) => { if (/^blocks on the way/.test(m)) console.log('  ', m) }
+    const set = async (list) => { let n = 0; for (const [x, y, z, name] of list) { bot.chat(`/setblock ${x} ${y} ${z} ${name}`); if (++n % 40 === 0) await wait(120) } await wait(900) }
+    const base = bot.entity.position.floored()
+    if (process.env.LAG) {
+      const w = bot._client.write.bind(bot._client); const t00 = Date.now()
+      bot._client.write = (name, data) => { if (name === 'block_place') console.log(`   PKT ${Date.now() - t00} block_place ${JSON.stringify(data.location)} dir ${data.direction} at ${bot.entity.position.x.toFixed(2)}, ${bot.entity.position.y.toFixed(2)}, ${bot.entity.position.z.toFixed(2)} ground ${bot.entity.onGround}`); return w(name, data) }
+      bot._client.on('block_change', (d) => console.log(`   IN  ${Date.now() - t00} block_change ${JSON.stringify(d.location)} ${d.type}`))
+    }
+    const cases = [['no blocks', 0, false, false], ['spare blocks', 24, false, false], ['blocks it is saving', 24, true, false], ['saving them, but hunted', 24, true, true]]
+    let n = 0
+    for (const [label, give, saved, emergency] of cases) {
+      if (process.env.CASE && !label.includes(process.env.CASE)) continue
+      const cx = base.x + 16 * (++n); const cz = base.z
+      const blocks = []
+      for (let x = cx - 3; x <= cx + 3; x++) for (let z = cz - 3; z <= cz + 3; z++) for (let y = base.y; y < base.y + 4; y++) blocks.push([x, y, z, 'dirt'])
+      await set(blocks)
+      bot.chat(`/tp ${bot.username} ${cx - 6.5} ${base.y} ${cz + 0.5}`)
+      await wait(1500)
+      if (give && !bot.inventory.items().some((i) => i.name === 'dirt')) { bot.chat(`/give ${bot.username} dirt ${give}`); await wait(1000) }
+      const have = () => bot.inventory.items().filter((i) => i.name === 'dirt').reduce((a, i) => a + i.count, 0)
+      const before = have()
+      let dug = 0
+      const onDug = () => dug++
+      bot.on('diggingCompleted', onDug)
+      agent.brain.obtain = saved ? { item: 'dirt', count: 64 } : null
+      agent.executor.scaffold = (o) => agent.scaffoldPolicy({ ...o, emergency: emergency || o?.emergency })
+      const t0 = Date.now()
+      const r = await agent.executor.execute('moveToBlock', { x: cx, y: base.y + 4, z: cz })
+      bot.off('diggingCompleted', onDug)
+      const p = bot.entity.position
+      console.log(`${label}: ${r.ok ? 'up' : `[${r.code}] ${r.message}`} in ${((Date.now() - t0) / 1000).toFixed(1)}s | placed ${Math.max(0, before - have())}, dug ${dug} | at ${p.x.toFixed(1)}, ${p.y.toFixed(1)}, ${p.z.toFixed(1)} | ${agent._scaffoldWhy}`)
+    }
+    agent.brain.obtain = null
+  },
+
+  // Shutting itself in (hide.js), each way, on a block of dirt high enough to dig into.
+  async hide (bot) {
+    agent.config.intelligence.level = process.env.LEVEL || 'advanced'
+    quiet.debug = (m) => { if (/^(hide|DBG)/.test(m)) console.log('  ', m) }
+    if (process.env.LAG) {
+      const w = bot._client.write.bind(bot._client); const t00 = Date.now()
+      bot._client.write = (name, data) => { if (name === 'block_place') console.log(`   PKT ${Date.now() - t00} block_place ${JSON.stringify(data.location)} dir ${data.direction} y ${bot.entity.position.y.toFixed(2)}`); if (/^position/.test(name) && process.env.LAG === '2') console.log(`   PKT ${Date.now() - t00} ${name} y ${data.y?.toFixed(2)} g ${data.onGround}`); return w(name, data) }
+      bot._client.on('block_change', (d) => console.log(`   IN  ${Date.now() - t00} block_change ${JSON.stringify(d.location)} ${d.type}`))
+    }
+    if (process.env.LAG) { let last = Date.now(); setInterval(() => { const now = Date.now(); if (now - last > 90) console.log(`   LAG ${now - last} ms`); last = now }, 10).unref() }
+    const which = process.env.METHOD ? [process.env.METHOD] : ['burrow', 'box', 'wall', 'tree']
+    const set = async (list) => { let n = 0; for (const [x, y, z, name] of list) { bot.chat(`/setblock ${x} ${y} ${z} ${name}`); if (++n % 40 === 0) await wait(120) } await wait(900) }
+    const base = bot.entity.position.floored()
+    const gy = base.y // feet level on the flat world
+    let n = 0
+    for (const method of which) {
+      // A fresh dirt block 9 x 9, six high, 14 blocks further along each time; the bot stands on top in the middle.
+      const cx = base.x + 14 * (++n); const cz = base.z
+      const blocks = []
+      for (let x = cx - 4; x <= cx + 4; x++) for (let z = cz - 4; z <= cz + 4; z++) for (let y = gy; y < gy + 6; y++) blocks.push([x, y, z, 'dirt'])
+      const top = gy + 6
+      if (method === 'wall') for (let x = cx + 1; x <= cx + 4; x++) for (let z = cz - 4; z <= cz + 4; z++) for (let y = top; y < top + 4; y++) blocks.push([x, y, z, 'dirt'])
+      if (method === 'tree') {
+        for (let y = top; y < top + 5; y++) blocks.push([cx + 3, y, cz, 'oak_log'])
+        for (let x = cx + 1; x <= cx + 5; x++) for (let z = cz - 2; z <= cz + 2; z++) for (let y = top + 3; y <= top + 5; y++) if (!(x === cx + 3 && z === cz && y < top + 5)) blocks.push([x, y, z, 'oak_leaves'])
+      }
+      await set(blocks)
+      bot.chat(`/tp ${bot.username} ${cx + 0.5} ${top} ${cz + 0.5}`)
+      await wait(1500)
+      bot.chat(`/give ${bot.username} dirt 24`)
+      await wait(1200)
+      const before = bot.entity.position.clone()
+      const have = () => bot.inventory.items().filter((i) => i.name === 'dirt').reduce((a, i) => a + i.count, 0)
+      const dirt0 = have()
+      const s = require('../../hide.js').survey(bot)
+      console.log(`${method}: survey ${JSON.stringify({ burrow: s.burrow, box: s.box, wall: s.wall, tree: s.tree && { height: s.tree.height, distance: Math.round(s.tree.distance) } })}`)
+      let dbg = null
+      if (process.env.HTRACE && bot._human?.trace) {
+        bot._human.trace.on = true; let i = 0
+        const D = 180 / Math.PI
+        dbg = () => { const t = bot._human.trace; const e = bot.entity; if (i++ < 70) console.log(`   ${i}: pos ${e.position.x.toFixed(2)},${e.position.z.toFixed(2)} yaw ${Math.round(e.yaw * D)} ahead ${Math.round((t.ahead ?? 0) * D)} move ${Math.round((t.move ?? 0) * D)} ${t.job || ''} #${t.n} keys ${t.keys} | ${t.p}`) }
+        bot.on('physicsTick', dbg)
+        const q = bot.entity.position.floored()
+        for (const dy of [1, 0, -1]) console.log(`   y${dy >= 0 ? '+' : ''}${dy}: ` + [-3, -2, -1, 0, 1, 2, 3].map((dz) => [-2, -1, 0, 1, 2, 3, 4, 5].map((dx) => { const b = bot.blockAt(q.offset(dx, dy, dz)); return !b ? '?' : b.boundingBox === 'block' ? b.name[0] : '.' }).join('')).join(' '))
+      }
+      const r = await agent.executor.execute('hide', { method })
+      if (dbg) bot.removeListener('physicsTick', dbg)
+      const p = bot.entity.position
+      const around = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [1, 1, 0], [-1, 1, 0], [0, 1, 1], [0, 1, -1], [0, 2, 0], [0, -1, 0]].map(([x, y, z]) => bot.blockAt(p.floored().offset(x, y, z))?.boundingBox === 'block' ? '#' : '.').join('')
+      console.log(`  hide → ${r.ok ? 'ok' : `[${r.code}]`} ${r.message} | at ${p.x.toFixed(1)}, ${p.y.toFixed(1)}, ${p.z.toFixed(1)} (was ${before.y.toFixed(0)} high) | shell (4 sides feet, 4 sides head, above, below): ${around} | dirt ${dirt0} → ${have()} | still hidden: ${require('../../hide.js').stillHidden(bot)}`)
+      if (!r.ok) continue
+      console.log(`  tools while hidden: ${agent.executor.availableTools().join(', ')}`)
+      const stay = await agent.executor.execute('stayHidden', { maxSeconds: 5 })
+      console.log(`  stayHidden → ${stay.message}`)
+      const out = await agent.executor.execute('comeOut', {})
+      await wait(800)
+      const q = bot.entity.position
+      console.log(`  comeOut → ${out.ok ? 'ok' : `[${out.code}]`} ${out.message} | at ${q.x.toFixed(1)}, ${q.y.toFixed(1)}, ${q.z.toFixed(1)}, open sky above: ${bot.blockAt(q.floored().offset(0, 2, 0))?.boundingBox !== 'block'} | dirt now ${have()}`)
+    }
   },
 
   // A punch from behind: does it flinch and turn toward the Tester? A real attack: weapon out?

@@ -363,9 +363,11 @@ function durabilityLeft (item) {
  *     change as a failure),
  *   - translation of pathfinder results into ActionError codes.
  */
-async function gotoGoal (ctx, goal, { timeoutMs = 30000, stuckMs = 8000, label = 'destination', dynamic = false } = {}) {
+async function gotoGoal (ctx, goal, { timeoutMs = 30000, stuckMs = 8000, label = 'destination', dynamic = false, emergency = undefined } = {}) {
   const { bot, signal } = ctx
   throwIfAborted(signal)
+  // Which of its blocks may go down on the way (spare ones freely, saved ones only when something is after it).
+  try { ctx.scaffold?.({ emergency }) } catch { /* keep the last policy */ }
   // Sitting on something: far from a fixed place and steering, it rides there; otherwise it gets off to walk.
   if (bot.vehicle) {
     await require('./riding').beforeWalking(ctx, goal)
@@ -539,7 +541,47 @@ function findNearestBlock (bot, names, maxDistance = 32) {
   return ids.length ? bot.findBlock({ matching: ids, maxDistance }) : null
 }
 
-/** Walk until a block is within interaction reach. */
+/**
+ * A station to use: one within 32 blocks, else one it knows about (its own, or one that stands there for anyone),
+ * walked back to when that beats making another.
+ * @param {string[]} names block names that will do
+ * @param {{ spare?: boolean, skip?: string[] }} o spare = it carries one or the makings (then only a short walk
+ *   back is worth it); skip = "x,y,z" keys of ones that won't do
+ * @returns the block, or null
+ */
+async function stationFor (ctx, names, { spare = false, skip = [] } = {}) {
+  const { bot } = ctx
+  const dim = ctx.dimension()
+  const keyOf = (p) => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`
+  const ids = names.map((n) => bot.registry.blocksByName[n]?.id).filter((id) => id !== undefined)
+  if (!ids.length) return null
+  const here = bot.entity.position
+  const near = bot.findBlocks({ matching: ids, maxDistance: 32, count: 8 }).filter((p) => !skip.includes(keyOf(p))).sort((a, b) => a.distanceTo(here) - b.distanceTo(here))
+  if (near[0]) {
+    const b = bot.blockAt(near[0])
+    ctx.places?.onStation?.(b.name, b.position, dim)
+    return b
+  }
+  const known = ctx.places?.knownStations?.(names, here, dim, { maxDist: spare ? 40 : 128, skip }) || []
+  for (const s of known.slice(0, 3)) {
+    throwIfAborted(ctx.signal)
+    const pos = new Vec3(s.x, s.y, s.z)
+    const d = here.distanceTo(pos)
+    ctx.log?.info?.(`Going back to ${s.mine ? 'its' : 'the'} ${s.name.replace(/_/g, ' ')} ${Math.round(d)} blocks away instead of making another.`)
+    try {
+      await gotoGoal(ctx, new goals.GoalNear(s.x, s.y, s.z, 3), { timeoutMs: travelTimeout(ctx, d), label: `the ${s.name.replace(/_/g, ' ')} you know` })
+    } catch (err) {
+      if (err.code === 'ABORTED' || ctx.signal?.aborted) throw err
+      ctx.log?.debug?.(`station: could not get back to the ${s.name} (${err.code || ''} ${err.message})`)
+      continue
+    }
+    const b = bot.blockAt(pos)
+    if (b && names.includes(b.name)) return b
+    if (b) ctx.places?.forget?.(pos, dim) // loaded, and it isn't there any more
+  }
+  return null
+}
+
 /**
  * Walk to where the block can really be clicked (in reach, with a clear line to one of its faces, like a crosshair:
  * not through leaves or a wall). Returns that face ({ normal, point }); throws NOT_IN_VIEW if no such spot was found.
@@ -645,9 +687,10 @@ function insideOwnBuild (bot, pos) {
 }
 
 /** Actions that need block breaking or inventory windows — not available through ViaBedrock yet. */
-const ADVENTURE_BLOCKED = new Set(['buildNetherPortal', 'plantCrops', 'harvestCrops', 'mineBlock', 'placeBlock', 'planBuilding', 'build', 'cancelBuilding', 'stripMine', 'shelter', 'pillarUp', 'bridge', 'climbOut', 'placeTorch', 'obtainItem', 'parkour'])
+const { HIDDEN_OK } = require('./hide')
+const ADVENTURE_BLOCKED = new Set(['hide', 'buildNetherPortal', 'plantCrops', 'harvestCrops', 'mineBlock', 'placeBlock', 'planBuilding', 'build', 'cancelBuilding', 'stripMine', 'shelter', 'pillarUp', 'bridge', 'climbOut', 'placeTorch', 'obtainItem', 'parkour'])
 const SPECTATOR_OK = new Set(['moveToPlayer', 'followPlayer', 'chatMessage', 'wait', 'emote', 'knowledge', 'readSigns'])
-const BEDROCK_UNSUPPORTED = new Set(['buildNetherPortal', 'brewPotion', 'useAnvil', 'tradeWithVillager', 'enchantItem', 'plantCrops', 'harvestCrops', 'stripMine', 'climbOut', 'shelter', 'dropItems', 'obtainItem', 'mineBlock', 'craftItem', 'smeltItem', 'storeItems', 'takeItems', 'inspectContainer', 'planBuilding', 'build', 'cancelBuilding'])
+const BEDROCK_UNSUPPORTED = new Set(['hide', 'buildNetherPortal', 'brewPotion', 'useAnvil', 'tradeWithVillager', 'enchantItem', 'plantCrops', 'harvestCrops', 'stripMine', 'climbOut', 'shelter', 'dropItems', 'obtainItem', 'mineBlock', 'craftItem', 'smeltItem', 'storeItems', 'takeItems', 'inspectContainer', 'planBuilding', 'build', 'cancelBuilding'])
 
 // Wall-mounted things: place them against the side of a block, not on the floor.
 const WALL_MOUNTED = /^(torch|soul_torch|ladder|\w+_wall_sign|lever|\w+_button|tripwire_hook)$/
@@ -1355,9 +1398,12 @@ const ACTIONS = {
         recipe = bot.recipesFor(itemDef.id, null, 1, null)[0]
       }
       if (!recipe) {
-        let tableBlock = bot.findBlock({ matching: bot.registry.blocksByName.crafting_table.id, maxDistance: 32 })
-        let tableRecipes = bot.recipesFor(itemDef.id, null, 1, tableBlock || true)
+        let tableRecipes = bot.recipesFor(itemDef.id, null, 1, true)
         if (tableRecipes.length === 0) throw new ActionError('MISSING_MATERIALS', describeMissing(bot, itemDef, name))
+        // A table in sight, or one it knows of (its own or anyone's): with a table or wood in its pockets only a
+        // short walk back is worth it, with neither it goes a long way for one.
+        const makings = bot.inventory.items().some((i) => i.name === 'crafting_table' || /_log$|_stem$/.test(i.name) || (/_planks$/.test(i.name) && i.count >= 8))
+        let tableBlock = await stationFor(ctx, ['crafting_table'], { spare: makings })
         if (!tableBlock) {
           // No table around: place the one we carry, or make one from the wood we have.
           if (!findInventoryItem(bot, 'crafting_table')) {
@@ -1470,13 +1516,36 @@ const ACTIONS = {
       const itemName = argString(args, 'itemName')
       const count = Math.floor(argNumber(args, 'count', { min: 1, max: 64, def: 8 }))
       const waitSeconds = argNumber(args, 'waitSeconds', { min: 0, max: 120, def: 30 })
-      let block = findNearestBlock(bot, ['furnace', 'smoker', 'blast_furnace'])
-      if (!block && findInventoryItem(bot, 'furnace')) block = bot.blockAt(await placeNearby(ctx, 'furnace')) // carried one: set it down
-      if (!block) throw new ActionError('NO_FURNACE', 'No furnace within 32 blocks. Craft one from 8 cobblestone and place it.')
-      await goNextTo(ctx, block, block.name)
-
-      const furnace = await bot.openFurnace(block)
-      await ctx.uiPause?.('container')
+      // A furnace in sight or one it knows of (its own, or someone's that stands empty); else the one it carries.
+      const dim = ctx.dimension()
+      const kinds = ['furnace', 'smoker', 'blast_furnace']
+      const busy = []
+      let block = null
+      let furnace = null
+      let mine = true
+      for (let tries = 0; tries < 3 && !furnace; tries++) {
+        block = await stationFor(ctx, kinds, { spare: Boolean(findInventoryItem(bot, 'furnace')), skip: busy })
+        if (!block && findInventoryItem(bot, 'furnace')) block = bot.blockAt(await placeNearby(ctx, 'furnace')) // carried one: set it down
+        if (!block) break
+        await goNextTo(ctx, block, block.name)
+        const f = await bot.openFurnace(block)
+        await ctx.uiPause?.('container')
+        mine = ctx.places?.isMine?.(block.position, dim) ?? true
+        // Someone else's with things in it: that's their batch. Leave it and look for another.
+        if (!mine && (f.inputItem() || f.outputItem())) {
+          f.close()
+          busy.push(`${block.position.x},${block.position.y},${block.position.z}`)
+          ctx.log?.info?.(`That ${block.name.replace(/_/g, ' ')} has someone's things cooking: leaving it alone.`)
+          block = null
+          continue
+        }
+        furnace = f
+      }
+      if (!furnace) {
+        throw busy.length
+          ? new ActionError('FURNACE_IN_USE', "The only furnace around has someone else's things in it. Make your own (obtainItem furnace: 8 cobblestone) and smeltItem again: it puts it down.")
+          : new ActionError('NO_FURNACE', 'No furnace nearby and none you know of. Craft one from 8 cobblestone (obtainItem furnace) and smeltItem again: it puts it down.')
+      }
       let collected = 0
       try {
         if (furnace.outputItem()) { collected += furnace.outputItem().count; await furnace.takeOutput() }
@@ -1501,6 +1570,8 @@ const ACTIONS = {
           const out = furnace.outputItem()
           if (out) { collected += out.count; await furnace.takeOutput() }
         }
+        // Its own things left working in a furnace that isn't its own: what comes out later is still its own.
+        if (!mine) ctx.places?.usingStation?.(block.position, dim, Boolean(furnace.inputItem() || furnace.outputItem()))
       } finally {
         furnace.close()
       }
@@ -2259,6 +2330,10 @@ class ActionExecutor {
       const mode = this.bot?.game?.gameMode
       if (mode === 'adventure' && ADVENTURE_BLOCKED.has(name)) return false
       if (mode === 'spectator' && !SPECTATOR_OK.has(name)) return false
+      // Shut in somewhere (hide.js): only what can be done without leaving; and the way out only then.
+      const hidden = Boolean(this.bot?._hidden)
+      if (hidden ? !HIDDEN_OK.has(name) : (name === 'stayHidden' || name === 'comeOut')) return false
+      if (name === 'hide' && (this.intel?.level?.('survival') ?? 3) < 1 && !(this.places?.tricks || []).length) return false // nobody showed it yet
       if (enabledActions?.length && !enabledActions.includes(name)) return false
       if (disabledActions?.includes(name)) return false
       // Lobby tools only where they make sense: menus when one is open or on a network, commands on networks.
@@ -2333,6 +2408,9 @@ class ActionExecutor {
       highlight: this.highlight,
       tools: () => this.availableTools(),
       dimension: () => String(this.bot.game?.dimension),
+      scaffold: this.scaffold, // (opts) => sets which blocks a route may place (scaffold.js)
+      threat: this.threat, // () => threat.js verdicts for what's around (escape.js weighs what it runs from)
+      canSee: this.canSee, // (entity) => does it see it right now
       // Every block it puts down goes on its mental map (stations get picked back up when it leaves; builds stay).
       placed: (pos, blockName, kind) => this.places?.onPlaced(pos, blockName, kind || (name === 'build' ? 'build' : 'placed'), String(this.bot.game?.dimension)),
       // Time in a menu (crafting grid, furnace, chest, armor slots), by skill: a beginner hunts for the right slot,
@@ -2392,10 +2470,13 @@ class ActionExecutor {
 require('./skills').install(ACTIONS, {
   argNumber, argString, ActionError, sleep, gotoGoal, goals, placeAt, digWithAbort, equipToolFor, findInventoryItem, throwIfAborted, collectNearbyDrops
 }, SHORT)
+// Running away along one line (replaces the plain retreat) and shutting itself in: see escape.js and hide.js.
+require('./escape').install(ACTIONS, { argNumber, ActionError, sleep, gotoGoal, goals, throwIfAborted }, SHORT)
+require('./hide').install(ACTIONS, { argNumber, argString, ActionError, sleep, gotoGoal, goals, digWithAbort, equipToolFor, throwIfAborted }, SHORT)
 // Crop fields and animal breeding: see farming.js.
 require('./farming').install(ACTIONS, { argNumber, argString, ActionError, sleep, gotoGoal, goals, digWithAbort, findInventoryItem, throwIfAborted, collectNearbyDrops }, SHORT)
 // Brewing and the anvil (stations.js), pets and rides (animals.js), leading a player somewhere (guide.js).
-require('./stations').install(ACTIONS, { argString, ActionError, sleep, gotoGoal, goals, throwIfAborted }, SHORT)
+require('./stations').install(ACTIONS, { argString, ActionError, sleep, gotoGoal, goals, throwIfAborted, stationFor }, SHORT)
 require('./animals').install(ACTIONS, { argString, ActionError, sleep, gotoGoal, goals, findInventoryItem, throwIfAborted }, SHORT)
 require('./guide').install(ACTIONS, { argString, ActionError, sleep, gotoGoal, goals, throwIfAborted }, SHORT)
 // Steering boats and horses (rideTo, a dismount that works on 1.21.3+): see riding.js. After animals.js, whose mountUp stays.
@@ -2405,7 +2486,7 @@ require('./ender').install(ACTIONS, { ActionError, sleep, gotoGoal, goals, findI
 // The Nether: building a portal and going through (nether.js).
 require('./nether').install(ACTIONS, { ActionError, sleep, gotoGoal, goals, placeAt, findInventoryItem, throwIfAborted }, SHORT)
 // Villager trading and enchanting: see trading.js.
-require('./trading').install(ACTIONS, { argNumber, argString, ActionError, sleep, gotoGoal, goals, findInventoryItem, throwIfAborted }, SHORT)
+require('./trading').install(ACTIONS, { argNumber, argString, ActionError, sleep, gotoGoal, goals, findInventoryItem, throwIfAborted, stationFor }, SHORT)
 require('./research').install(ACTIONS, { argString, ActionError }, SHORT)
 require('./explain').install(ACTIONS, { argString, ActionError, sleep }, SHORT)
 require('./network').install(ACTIONS, { argNumber, argString, ActionError, sleep, gotoGoal, goals }, SHORT)

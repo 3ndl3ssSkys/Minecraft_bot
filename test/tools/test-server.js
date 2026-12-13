@@ -13,10 +13,20 @@
 const mcServer = require('flying-squid')
 const version = process.argv[2] || '1.16.5'
 const port = Number(process.argv[3] || 25599)
-mcServer.createMCServer({
+const serv = mcServer.createMCServer({
   motd: 'bot test', port, 'max-players': 10, 'online-mode': false, logging: false,
   gameMode: 0, difficulty: 1, generation: { name: 'superflat', options: { worldHeight: 80 } },
   kickTimeout: 60000, plugins: {}, modpe: false, 'view-distance': 4, 'player-list-text': { header: '', footer: '' },
   'everybody-op': true, 'max-entities': 100, version
+})
+// flying-squid keeps a /give count as text ("16"), so a later pickup or /give
+// appends to it ("161"), and a count over 127 can't be written: the server then
+// drops the rest of that placement without a word. Keep counts as numbers.
+serv.on('newPlayer', (player) => {
+  const update = player.inventory.updateSlot.bind(player.inventory)
+  player.inventory.updateSlot = (slot, item) => {
+    if (item && typeof item.count !== 'number') item.count = Math.min(64, Number(item.count) || 1)
+    return update(slot, item)
+  }
 })
 console.log(`test server ${version} on port ${port}`)

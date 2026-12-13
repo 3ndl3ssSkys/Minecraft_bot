@@ -136,6 +136,27 @@ async function headWhileWalking () {
   await new Promise((r) => setTimeout(r, 500))
   for (let i = 0; i < 40; i++) tick()
   assert.ok(Math.abs(b.entity.yaw) < 12 * DEG && keys.forward, 'then the eyes are back on the way ahead')
+  // The route planner stops the feet (no straight walk to its next point). A side key left down from the last step
+  // goes up at once; when the stop lasts, it walks at the point anyway.
+  {
+    b.entity.onGround = true
+    for (let i = 0; i < 6; i++) tick()
+    keys.left = true // as after a step taken with W+A
+    const held = () => { keys.forward = false; b.look(0, 0); b.emit('physicsTick') } // the planner: no forward this tick
+    held()
+    assert.ok(!keys.left && !keys.right && !keys.forward, 'held by the planner: the side key is let go, nothing pushes yet')
+    for (let i = 0; i < 3; i++) held()
+    assert.ok(!keys.forward, 'a short stop is left alone')
+    for (let i = 0; i < 4; i++) held()
+    assert.ok(keys.forward && !keys.sprint, 'a stop that lasts: it walks at the next point')
+    assert.ok(b._human.stats.pushed > 0)
+    const n = b._human.stats.pushed
+    b.pathfinder.isMining = () => true
+    for (let i = 0; i < 6; i++) held()
+    assert.equal(b._human.stats.pushed, n, 'never while the planner is digging its way')
+    delete b.pathfinder.isMining
+    for (let i = 0; i < 10; i++) tick()
+  }
   // Small idle movements only go where the whole body has floor.
   const flat = { entity: { yaw: 0, onGround: true, position: new Vec3(0.5, 64, 0.5) }, blockAt: b.blockAt, swingArm () {}, setQuickBarSlot () {}, quickBarSlot: 0 }
   const pillar = { ...flat, blockAt: (pos) => ({ name: pos.y < 64 && Math.floor(pos.x) === 0 && Math.floor(pos.z) === 0 ? 'stone' : 'air', boundingBox: pos.y < 64 && Math.floor(pos.x) === 0 && Math.floor(pos.z) === 0 ? 'block' : 'empty', position: pos }) }

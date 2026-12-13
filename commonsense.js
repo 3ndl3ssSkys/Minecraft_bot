@@ -78,6 +78,14 @@ function review (decision, v) {
           : `You already have ${have} ${nice(item)}${have > 1 ? 's' : ''}; one is enough. Do something with it, or move on to the next step.`
       }
     }
+    // One stands nearby already (its own, or one anyone may use): go and use that one.
+    const known = STATIONS.test(item) && !have ? v.knownStation?.(item) : null
+    if (known && known.distance <= 40) {
+      return {
+        code: 'KNOW_ONE',
+        message: `There is ${known.mine ? 'your own' : 'a'} ${nice(item)} ${Math.round(known.distance)} blocks away${known.mine ? '' : ' that anyone can use'}. Don't make another: craftItem and smeltItem walk to it by themselves. Make the thing you wanted it for.`
+      }
+    }
     const tool = item.match(TOOL)
     if (tool) {
       const best = bestOf(items, tool[2])

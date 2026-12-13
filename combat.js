@@ -121,7 +121,9 @@ function readKit (bot, main = null) {
     if (!bucket[key] || /^strong_/.test(type)) bucket[key] = i
   }
   // Its own weapon first, when it has made one its own; the spear last for everyone else.
-  kit.melee = (main && kit[main]) || kit.sword || kit.axe || kit.trident || kit.mace || kit.spear || null
+  // No real weapon: the pickaxe or shovel it carries beats bare hands.
+  kit.tool = !kit.sword && !kit.axe ? (usable.filter((i) => /_(pickaxe|shovel)$/.test(i.name)).sort((a, b) => require('./threat').weaponDps(b.name) - require('./threat').weaponDps(a.name))[0] || null) : null
+  kit.melee = (main && kit[main]) || kit.sword || kit.axe || kit.trident || kit.mace || kit.spear || kit.tool || null
   return kit
 }
 

@@ -326,7 +326,17 @@ const offLine = (p, a, b) => Math.abs((p.x - a.x) * (b.z - a.z) - (p.z - a.z) * 
     d.door.name = 'iron_door'
     await d.bot.activateBlock(d.door)
     assert.equal(d.bot._doors.opened.length, 0, 'iron doors are not opened by hand')
-    console.log('natural tests passed')
+    // --- a route point passed wide is behind it: no going back ---------------------
+{
+  const { wideOf } = require(path.join(root, 'motion.js'))
+  const line = [{ x: 0.5, y: 64, z: 0.5 }, { x: 0.5, y: 64, z: 1.5 }, { x: 0.5, y: 64, z: 2.5 }]
+  assert.equal(wideOf(line, { x: 1.2, y: 64, z: 0.0 }), false, 'not level with it yet')
+  assert.equal(wideOf(line, { x: 1.2, y: 64, z: 0.6 }), true, 'level with it, 0.7 to the side: behind it now')
+  assert.equal(wideOf(line, { x: 2.4, y: 64, z: 0.8 }), false, 'two blocks off the line is another matter')
+  assert.equal(wideOf([{ ...line[0], toBreak: [{}] }, line[1]], { x: 1.2, y: 64, z: 0.6 }), false, 'a block to dig there is still to do')
+  assert.equal(wideOf([line[0], { ...line[1], y: 65 }], { x: 1.2, y: 64, z: 0.6 }), false, 'not across a step')
+}
+console.log('natural tests passed')
   })().catch((err) => { console.error(err); process.exit(1) })
 }
 

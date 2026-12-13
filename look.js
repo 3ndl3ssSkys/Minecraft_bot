@@ -194,6 +194,8 @@ function installHumanInput (bot, o = {}) {
   let combo = null
   let comboTicks = 0
   let movingTicks = 0
+  let heldTicks = 0 // ticks in a row the route planner kept the feet still on a route
+  const stats = { pushed: 0 }
   const walkPitch = { drift: 0 }
   const history = [] // where the target was, for tracking with a human lag
   const wander = { y: 0, p: 0 } // the crosshair never sits perfectly still on a moving target
@@ -245,6 +247,23 @@ function installHumanInput (bot, o = {}) {
   bot.on('path_update', (r) => { path = r?.path || null })
   for (const ev of ['goal_reached', 'path_reset', 'path_stop']) bot.on(ev, () => { path = null; walk = null })
 
+  // How a hand brings the view round while walking: it speeds up and then slows into the target, never past it
+  // (a critically damped spring, stepped exactly). Closing a fixed share of the gap each tick instead starts at
+  // full speed and trails off, which is the look of a smoothed camera, not of a mouse.
+  const turn = { yaw: { v: 0 }, pitch: { v: 0 }, goal: null, waited: 0 }
+  let lastDig = null // when it last had a block under the pick, and how far down it was looking
+  const trace = { on: false } // what the walking camera was aiming at each tick, when the live camera test switches it on
+  const follow = (st, err, w, max) => {
+    w *= rand(0.94, 1.06)
+    const y0 = -err // where the view is, seen from the target
+    const c = st.v + w * y0
+    const decay = Math.exp(-w)
+    const y1 = (y0 + c) * decay
+    st.v = (st.v - w * c) * decay
+    let step = y1 - y0
+    if (Math.abs(step) > max) { step = Math.sign(step) * max; st.v = step }
+    return step
+  }
   const send = (yaw, pitch) => raw.call(bot, yaw, Math.max(-Math.PI / 2, Math.min(Math.PI / 2, pitch)), false).catch(() => {})
   const finish = () => { if (job) { const j = job; job = null; j.resolve() } }
 
@@ -260,7 +279,9 @@ function installHumanInput (bot, o = {}) {
       return raw.call(bot, yaw, pitch, force)
     }
     finish()
-    if (force && safe(precise)) { pursuit = null; return raw.call(bot, yaw, pitch, force) }
+    // A timed click (a block under its own feet mid-jump) sets bot._exactUntil: Mineflayer's own look before the
+    // click is not forced, and eased it arrives after the window has closed.
+    if (safe(precise) && (force || bot._exactUntil > Date.now())) { pursuit = null; return raw.call(bot, yaw, pitch, true) }
     if (safe(combat)) { // tracking: never blocks the fight loop
       history.push({ yaw, pitch, at: Date.now() })
       if (history.length > 30) history.shift()
@@ -281,6 +302,8 @@ function installHumanInput (bot, o = {}) {
   bot.on('physicsTick', () => {
     const e = bot.entity
     if (!e || !enabled()) return
+    const now0 = Date.now()
+    if (bot.targetDigBlock) lastDig = { at: now0, pitch: e.pitch }
     // 1. Walking a path: camera eases toward where it's going, keys make up the difference.
     const pathing = walk && Date.now() - walk.at < 250 && bot.pathfinder?.isMoving?.()
     if (fidget && (pathing || job || pursuit)) endFidget()
@@ -308,18 +331,35 @@ function installHumanInput (bot, o = {}) {
       }
       if (exactSteering(bot, path)) { send(walk.moveYaw, 0); combo = null; hold = null; return }
       const s = skill()
-      const moving = bot.getControlState('forward') || bot.getControlState('back')
+      let moving = bot.getControlState('forward') || bot.getControlState('back')
+      // The route planner has stopped the feet: it sees no straight walk to its next point (the body is a little off
+      // the line and a corner is in it). A side key left down from the last step would carry it further off, so
+      // those go up at once; and when the stop lasts, it walks at the point anyway, at a walk. The body slides
+      // round the corner that was in the line, where the planner alone would stand until the walk is given up.
+      let push = false
+      if (!moving) {
+        heldTicks++
+        for (const c of ['left', 'right']) if (bot.getControlState(c)) bot.setControlState(c, false)
+        combo = null
+        const n0 = path && path[0]
+        const working = safe(() => bot.pathfinder.isMining()) || safe(() => bot.pathfinder.isBuilding())
+        if (heldTicks > 4 && n0 && e.onGround && !working && Math.abs(n0.y - e.position.y) < 0.6) { push = true; moving = true; stats.pushed++ }
+      } else heldTicks = 0
       // The feet head for a point a few steps on, not for the centre of the next block: chasing each block in turn
       // makes it weave (worst while sprint-jumping, when the keys barely steer). Only where the way there is open.
       // Bouncing along at a sprint it looks much farther down the line: a hop is over four blocks, and aiming closer
       // than that swings it from side to side.
       const hopping = bot.getControlState('sprint') && (e.onGround === false || bot.getControlState('jump'))
       const ahead = lookAhead(e.position, path, walk.moveYaw, hopping ? 10 : 5)
-      const feetYaw = ahead.far && openTo(ahead.node) ? ahead.yaw : walk.moveYaw
+      const feetYaw = !push && ahead.far && openTo(ahead.node) ? ahead.yaw : walk.moveYaw
+      if (trace.on) { trace.move = walk.moveYaw; trace.ahead = ahead.yaw; trace.far = Boolean(ahead.far); trace.job = job ? (job.turnFirst ? 'first' : 'look') : (hold ? 'hold' : ''); trace.n = path ? path.length : -1; trace.p = path ? path.slice(0, 3).map((n) => `${(n.x - e.position.x).toFixed(1)},${(n.z - e.position.z).toFixed(1)}`).join(' ') : ''; trace.keys = ['forward', 'back', 'left', 'right', 'sprint', 'jump'].filter((c) => bot.getControlState(c)).map((c) => c[0]).join('') }
       // Setting off with the way on well off to the side or behind: turn first, then go. Walking off at once had the
       // keys make up the difference in 45° steps while the camera came round, and the first metres curved. That is
       // a newer player's way; a practised one is already moving on A, S or D while the mouse comes round, and only
       // waits when the way on is nearly behind.
+      // A look that was still under way when the walk began (at what it had just been doing) is dropped for it:
+      // left running, the feet set off on the keys alone, 45° at best from the line, and missed their first steps.
+      if (movingTicks <= 2 && job && !job.turnFirst && Math.abs(wrap(ahead.yaw - e.yaw)) > turnFirstOver(s) * DEG) finish()
       if (movingTicks <= 2 && !job && !hold && Math.abs(wrap(ahead.yaw - e.yaw)) > turnFirstOver(s) * DEG) {
         const pts = planFlick(e.yaw, e.pitch, ahead.yaw, -(22 - 14 * s) * DEG, s, 1, { react: false })
         if (pts.length > 1) job = { pts, i: 0, resolve: () => {}, turnFirst: true }
@@ -333,6 +373,9 @@ function installHumanInput (bot, o = {}) {
           combo = null
         } else if (moving) applyKeys(y, feetYaw)
         if (job.i >= job.pts.length) finish()
+        turn.yaw.v = 0
+        turn.pitch.v = 0
+        turn.goal = null
         return
       }
       const now = Date.now()
@@ -346,15 +389,17 @@ function installHumanInput (bot, o = {}) {
       }
       if (hold) {
         const t = aimOf(hold)
-        const dy = wrap(t.yaw - e.yaw)
-        const stepY = Math.sign(dy) * Math.min(Math.abs(dy) * (0.3 + 0.3 * s) * rand(0.85, 1.15), (16 + 34 * s) * DEG)
-        send(e.yaw + stepY, e.pitch + (t.pitch - e.pitch) * 0.3)
+        const stepY = follow(turn.yaw, wrap(t.yaw - e.yaw), 0.36 + 0.34 * s, (26 + 24 * s) * DEG) // a glance is a quicker move than steering
+        const stepP = follow(turn.pitch, t.pitch - e.pitch, 0.3 + 0.25 * s, 16 * DEG)
+        send(e.yaw + stepY, e.pitch + stepP)
         if (moving) applyKeys(e.yaw + stepY, feetYaw)
         return
       }
       walkPitch.drift += (gauss() * 0.4 - walkPitch.drift * 0.05) * DEG // the view wanders a little
       const base = -(22 - 14 * s) * DEG // where the eyes rest while walking: beginners watch their feet, good players the way ahead
-      const targetPitch = Math.max(-0.9, Math.min(0.3, base + walkPitch.drift + ahead.slope))
+      // Between two blocks of the same job (a few steps to the next one) the eyes stay down at the work.
+      const atWork = lastDig && now0 - lastDig.at < 3000 && path && path.length <= 6
+      const targetPitch = Math.max(-0.9, Math.min(0.3, atWork ? Math.min(base, lastDig.pitch * 0.75) + walkPitch.drift * 0.5 : base + walkPitch.drift + ahead.slope))
       // The heading. A hand doesn't follow the line tick by tick: it sets a direction, a little off, holds it, and
       // corrects when the way ahead has slid a few degrees to one side (sooner and finer the better the player).
       // Only where there is room either side; by a wall, a drop or a doorway it lines up as carefully as before.
@@ -366,15 +411,20 @@ function installHumanInput (bot, o = {}) {
         }
         headYaw = aim.yaw
       } else aim.yaw = null
-      const dy = wrap(headYaw - e.yaw)
-      const k = (0.22 + 0.3 * s) * rand(0.85, 1.15) // how much of the gap the mouse closes per tick
-      const max = (10 + 30 * s) * DEG
-      const stepY = Math.sign(dy) * Math.min(Math.abs(dy) * k, max)
-      send(e.yaw + stepY, e.pitch + (targetPitch - e.pitch) * 0.2)
+      // A way on that jumps to one side for a single tick (the look-ahead point changing as a node is passed) is
+      // not a reason to turn: only a direction that is still there on the next tick is followed.
+      if (turn.goal !== null && Math.abs(wrap(headYaw - turn.goal)) > 20 * DEG && turn.waited < 1) { turn.waited++; headYaw = turn.goal } else { turn.goal = headYaw; turn.waited = 0 }
+      const stepY = follow(turn.yaw, wrap(headYaw - e.yaw), 0.26 + 0.3 * s, (20 + 20 * s) * DEG)
+      const stepP = follow(turn.pitch, targetPitch - e.pitch, 0.2 + 0.2 * s, 14 * DEG)
+      send(e.yaw + stepY, e.pitch + stepP)
       if (moving) applyKeys(e.yaw + stepY, feetYaw)
       return
     }
     movingTicks = 0
+    heldTicks = 0
+    turn.yaw.v = 0
+    turn.pitch.v = 0
+    turn.goal = null
     combo = null
     hold = null
     aim.yaw = null
@@ -514,7 +564,7 @@ function installHumanInput (bot, o = {}) {
     const t = aimOf(mine)
     return bot.look(t.yaw, t.pitch || 1e-4, false).then(() => { if (hold === mine) mine.until = Date.now() + holdMs; return true }, () => false)
   }
-  bot._human = { raw, busy: () => Boolean(job), cancel: finish, planFlick, pickKeys, settle, glance }
+  bot._human = { raw, busy: () => Boolean(job), cancel: finish, planFlick, pickKeys, settle, glance, trace, stats }
   bot._smoothLook = bot._human
   return bot._human
 }

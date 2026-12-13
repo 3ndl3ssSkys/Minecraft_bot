@@ -315,7 +315,25 @@ function installClicks (bot, { enabled = () => true } = {}) {
   const stats = { placed: 0, used: 0 }
   if (typeof bot._genericPlace === 'function') {
     const place = bot._genericPlace.bind(bot)
-    bot._genericPlace = function (ref, face, options = {}) {
+    // Is its own body in the cell the block would go into? The server refuses such a block without a word, and
+    // Mineflayer then waits five seconds for an answer.
+    const inCell = (c) => {
+      const p = bot.entity?.position
+      if (!p) return false
+      return p.x + 0.3 > c.x && p.x - 0.3 < c.x + 1 && p.z + 0.3 > c.z && p.z - 0.3 < c.z + 1 && p.y + 1.8 > c.y && p.y < c.y + 1
+    }
+    const clearOf = async (c) => {
+      const end = Date.now() + 700
+      while (inCell(c) && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 15))
+    }
+    bot._genericPlace = async function (ref, face, options = {}) {
+      // A block placed from a jump (a pillar, a tower on a route) has a window of a few ticks: click once the feet
+      // are out of the cell, and without an eased look, or it goes out after they are back in it.
+      if (bot.entity && ref?.position && face && (!bot.entity.onGround || inCell(ref.position.plus(face)))) {
+        stats.timed = (stats.timed || 0) + 1
+        await clearOf(ref.position.plus(face))
+        bot._exactUntil = Date.now() + 400
+      }
       if (!enabled() || !face || options.delta || options.half) return place(ref, face, options)
       stats.placed++
       const c = clickPoint(face)

@@ -124,8 +124,8 @@ function install (ACTIONS, h, SHORT = {}) {
       const level = bot.experience?.level ?? 0
       if (level < 1) throw new ActionError('NO_LEVELS', 'You have no experience levels: mine ores, smelt, breed or fight to get some first.')
       const id = bot.registry.blocksByName.enchanting_table?.id
-      const table = id !== undefined ? bot.findBlock({ matching: id, maxDistance: 32 }) : null
-      if (!table) throw new ActionError('NO_TABLE', 'No enchanting table within 32 blocks. obtainItem enchanting_table (4 obsidian, 2 diamonds, a book) and place it.')
+      const table = h.stationFor ? await h.stationFor(ctx, ['enchanting_table']) : (id !== undefined ? bot.findBlock({ matching: id, maxDistance: 32 }) : null)
+      if (!table) throw new ActionError('NO_TABLE', 'No enchanting table nearby and none you know of. obtainItem enchanting_table (4 obsidian, 2 diamonds, a book) and place it.')
       await gotoGoal(ctx, new goals.GoalNear(table.position.x, table.position.y, table.position.z, 2), { timeoutMs: 30000, label: 'the enchanting table' })
       await bot.lookAt(table.position.offset(0.5, 0.5, 0.5), true)
       const t = await bot.openEnchantmentTable(table)

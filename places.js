@@ -18,6 +18,11 @@
  */
 
 const STATION = /^(crafting_table|furnace|smoker|blast_furnace|stonecutter|loom|smithing_table|cartography_table|grindstone|\w+_bed|chest|barrel)$/
+// Blocks you walk up to and use. Where they are is worth knowing whoever put them there: its own, a friend's, a
+// village's. (Chests are containers.js's business: whose they are decides what it may do with them.)
+const USABLE = /^(crafting_table|furnace|smoker|blast_furnace|stonecutter|loom|smithing_table|cartography_table|grindstone|anvil|chipped_anvil|damaged_anvil|enchanting_table|brewing_stand)$/
+// These hold someone's things while they work: free to use when empty, and what's in them stays.
+const HOLDS = /^(furnace|smoker|blast_furnace|brewing_stand)$/
 const HOME_RADIUS = 32
 const NEAR_FOR_RECLAIM = 24 // only things it is still close to: further away, it has already left them
 const LEAVING = 32 // an action that ends this far from the block takes it away
@@ -109,6 +114,8 @@ class Places {
     this.framesEmpty = Number.isFinite(data.framesEmpty) ? data.framesEmpty : null // empty frames counted in the portal room
     this.dragonKilled = Boolean(data.dragonKilled)
     this.pets = data.pets || [] // { uuid, kind, at }: animals it tamed itself (the ones it may ride)
+    this.stations = data.stations || [] // { x, y, z, dim, name, mine, at, using? }: tables, furnaces, anvils... it placed or came across
+    this.tricks = data.tricks || [] // ways of hiding it was told about or found out (hide.js), beyond what its level knows
     this.rememberChance = rememberChance
   }
 
@@ -118,14 +125,64 @@ class Places {
     if (!station) return // dirt, cobble, torches: nobody goes back for those (and builds would crowd out the rest)
     const k = key(pos)
     this.placed = this.placed.filter((p) => !(key(p) === k && p.dim === dim))
+    // Where it put it, it knows. What a careless player forgets is to take it along when leaving (`remember`).
     this.placed.push({ x: Math.floor(pos.x), y: Math.floor(pos.y), z: Math.floor(pos.z), dim, name, kind: station && kind !== 'build' ? 'station' : kind, at: Date.now(), remember: Math.random() < this.rememberChance() })
     if (this.placed.length > 80) this.placed.splice(0, this.placed.length - 80)
+    if (USABLE.test(name)) this.onStation(name, pos, dim, { mine: true })
   }
 
   /** It took a block back (or it's gone). */
   forget (pos, dim) {
     const k = key(pos)
     this.placed = this.placed.filter((p) => !(key(p) === k && p.dim === dim))
+    this.stations = this.stations.filter((p) => !(key(p) === k && p.dim === dim))
+  }
+
+  /** A table, furnace, anvil... stands here: one it put down (mine) or one it came across. */
+  onStation (name, pos, dim, { mine = false, now = Date.now() } = {}) {
+    if (!USABLE.test(name) || !pos) return null
+    const k = key(pos)
+    const known = this.stations.find((p) => key(p) === k && p.dim === dim)
+    if (known) { known.at = now; known.name = name; if (mine) known.mine = true; return known }
+    const entry = { x: Math.floor(pos.x), y: Math.floor(pos.y), z: Math.floor(pos.z), dim, name, mine: Boolean(mine), at: now }
+    this.stations.push(entry)
+    // Its own ones stay; of the others, the ones seen longest ago go first.
+    if (this.stations.length > 60) {
+      const drop = this.stations.filter((p) => !p.mine).sort((a, b) => a.at - b.at)[0] || this.stations[0]
+      this.stations.splice(this.stations.indexOf(drop), 1)
+    }
+    return entry
+  }
+
+  /** Is the station here one it put down itself (or one it has its own things in)? */
+  isMine (pos, dim) {
+    const k = key(pos)
+    return this.stations.some((p) => key(p) === k && p.dim === dim && (p.mine || p.using)) || this.placed.some((p) => key(p) === k && p.dim === dim)
+  }
+
+  /** It left its own things working in someone else's furnace: what comes out of it is its own. */
+  usingStation (pos, dim, on = true) {
+    const k = key(pos)
+    const e = this.stations.find((p) => key(p) === k && p.dim === dim)
+    if (e) { if (on) e.using = true; else delete e.using }
+  }
+
+  /**
+   * Known stations of these kinds, nearest first (its own ahead of someone else's at about the same distance).
+   * @param {string[]|RegExp} names
+   */
+  knownStations (names, here, dim, { maxDist = 96, skip = [] } = {}) {
+    const match = names instanceof RegExp ? (n) => names.test(n) : (n) => names.includes(n)
+    return this.stations
+      .filter((p) => p.dim === dim && match(p.name) && dist(p, here) <= maxDist && !skip.includes(key(p)))
+      .sort((a, b) => (dist(a, here) - (a.mine ? 8 : 0)) - (dist(b, here) - (b.mine ? 8 : 0)))
+  }
+
+  /** How a station it knows reads in the prompt: whose it is and what that means for using it. */
+  stationLine (p) {
+    const nice = p.name.replace(/_/g, ' ')
+    if (p.mine) return `your ${nice}`
+    return HOLDS.test(p.name) ? `a ${nice} (not yours: free to use when it's empty, leave what's in it)` : `a ${nice} (not yours, anyone can use it)`
   }
 
   /** It slept in a bed: that's where it respawns, so that's home unless it set up somewhere else. */
@@ -167,8 +224,8 @@ class Places {
       if (dist(p, here) > NEAR_FOR_RECLAIM) continue
       if (this.isHome(p, dim) || bases.some((b) => dist(b, p) <= HOME_RADIUS)) continue
       if (p.triedAt && now - p.triedAt < 5 * 60000) continue // tried and failed a moment ago
-      const now = blockName?.(p)
-      if (now !== undefined && now !== null && now !== p.name && !(/_bed$/.test(p.name) && /_bed$/.test(now))) { this.forget(p, dim); continue }
+      const there = blockName?.(p)
+      if (there !== undefined && there !== null && there !== p.name && !(/_bed$/.test(p.name) && /_bed$/.test(there))) { this.forget(p, dim); continue }
       if (/furnace|smoker/.test(p.name) && cooking(p)) continue
       if (/^(chest|barrel)$/.test(p.name)) continue // holds things: emptying it is its own decision
       out.push(p)
@@ -317,8 +374,15 @@ class Places {
     if (this.bed && this.bed.dim === dim && (!this.home || key(this.bed) !== key(this.home))) out.push(`your bed: ${at(this.bed)}`)
     const d = this.freshDeath(dim)
     if (d) out.push(`you died ${Math.round((Date.now() - d.at) / 60000)} min ago ${at(d)}: your things are still there for a few minutes`)
-    const stations = this.placed.filter((p) => p.dim === dim && p.kind === 'station' && p.remember && dist(p, here) <= 96).slice(-4)
-    for (const s of stations) out.push(`your ${s.name.replace(/_/g, ' ')}: ${at(s)}`)
+    // The nearest of each kind of station it knows, its own or not: go there instead of making another.
+    const kinds = new Set()
+    for (const s of this.knownStations(USABLE, here, dim, { maxDist: 128 })) {
+      const kind = /anvil/.test(s.name) ? 'anvil' : s.name
+      if (kinds.has(kind) || kinds.size >= 6) continue
+      kinds.add(kind)
+      out.push(`${this.stationLine(s)}: ${at(s)}`)
+    }
+    for (const s of this.placed.filter((p) => p.dim === dim && p.kind === 'station' && !USABLE.test(p.name) && dist(p, here) <= 96).slice(-3)) out.push(`your ${s.name.replace(/_/g, ' ')}: ${at(s)}`)
     for (const f of this.farms.filter((x) => x.dim === dim && dist(x, here) <= 160).slice(-2)) {
       const since = Math.round((Date.now() - Math.max(f.plantedAt || 0, f.harvestedAt || 0)) / 60000)
       out.push(`your ${f.crop || 'crop'} field: ${at(f)} (${f.harvestedAt ? 'harvested' : 'planted'} ${since} min ago)`)
@@ -347,8 +411,8 @@ class Places {
   }
 
   toJSON () {
-    return { placed: this.placed, home: this.home, bed: this.bed, deaths: this.deaths, sleptDay: this.sleptDay, seen: this.seen, farms: this.farms, portals: this.portals, visited: this.visited, stronghold: this.stronghold, framesEmpty: this.framesEmpty, eyeThrows: this.eyeThrows, endPortalOpen: this.endPortalOpen, dragonKilled: this.dragonKilled, pets: this.pets }
+    return { tricks: this.tricks, stations: this.stations, placed: this.placed, home: this.home, bed: this.bed, deaths: this.deaths, sleptDay: this.sleptDay, seen: this.seen, farms: this.farms, portals: this.portals, visited: this.visited, stronghold: this.stronghold, framesEmpty: this.framesEmpty, eyeThrows: this.eyeThrows, endPortalOpen: this.endPortalOpen, dragonKilled: this.dragonKilled, pets: this.pets }
   }
 }
 
-module.exports = { Places, STATION, sightKind, kindFor, bearing }
+module.exports = { Places, STATION, USABLE, HOLDS, sightKind, kindFor, bearing }

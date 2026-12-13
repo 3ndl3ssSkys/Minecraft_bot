@@ -62,4 +62,58 @@ const at = (x, y, z) => ({ x, y, z })
   const lines = pl2.forPrompt(at(0, 64, 0), D, (p) => `${p.x - 0} east`)
   assert.match(lines.join(' | '), /your crafting table: 3 east/)
 }
+// --- stations: its own and other people's ------------------------------------
+{
+  const D = 'overworld'
+  const at = (x, y, z) => ({ x, y, z })
+  // A careless player (never tidies up) still knows where it put its table.
+  const pl = new Places({}, () => 0)
+  pl.onPlaced(at(10, 64, 0), 'crafting_table', 'placed', D)
+  assert.equal(pl.knownStations(['crafting_table'], at(0, 64, 0), D)[0].mine, true, 'its own table is known, whatever its skill')
+  assert.equal(pl.reclaimable(at(8, 64, 0), D).length, 0, 'what it forgets is to take it along')
+  // Stations it comes across: a village's table, someone's furnace.
+  pl.onStation('crafting_table', at(-30, 64, 0), D)
+  pl.onStation('furnace', at(-32, 64, 2), D)
+  pl.onStation('oak_planks', at(1, 64, 1), D)
+  assert.equal(pl.stations.length, 3, 'only blocks you use are stations')
+  assert.equal(pl.isMine(at(10, 64, 0), D), true)
+  assert.equal(pl.isMine(at(-32, 64, 2), D), false)
+  // Nearest first, its own a little ahead of someone else's.
+  assert.deepEqual(pl.knownStations(['crafting_table'], at(-8, 64, 0), D).map((e) => e.x), [10, -30])
+  assert.deepEqual(pl.knownStations(['crafting_table'], at(-20, 64, 0), D).map((e) => e.x), [-30, 10])
+  assert.equal(pl.knownStations(['crafting_table'], at(200, 64, 0), D, { maxDist: 96 }).length, 0)
+  assert.equal(pl.knownStations(['crafting_table'], at(0, 64, 0), 'the_nether').length, 0)
+  assert.deepEqual(pl.knownStations(['crafting_table'], at(-8, 64, 0), D, { skip: ['10,64,0'] }).map((e) => e.x), [-30])
+  // What the prompt says about each.
+  const lines = pl.forPrompt(at(0, 64, 0), D, (p) => `at ${p.x}`).join(' | ')
+  assert.match(lines, /your crafting table: at 10/)
+  assert.match(lines, /a furnace \(not yours: free to use when it's empty, leave what's in it\): at -32/)
+  assert.ok(!/crafting table \(not yours/.test(lines), 'one line per kind: the nearest')
+  // Its own batch in someone's furnace is its own to collect.
+  pl.usingStation(at(-32, 64, 2), D, true)
+  assert.equal(pl.isMine(at(-32, 64, 2), D), true)
+  pl.usingStation(at(-32, 64, 2), D, false)
+  assert.equal(pl.isMine(at(-32, 64, 2), D), false)
+  // Gone when it went back: forgotten. And it survives a save.
+  pl.forget(at(-30, 64, 0), D)
+  assert.deepEqual(pl.knownStations(['crafting_table'], at(-20, 64, 0), D).map((e) => e.x), [10])
+  const again = new Places(JSON.parse(JSON.stringify(pl.toJSON())), () => 1)
+  assert.equal(again.knownStations(['crafting_table', 'furnace'], at(0, 64, 0), D).length, 2)
+  // A tried-and-failed pick-up a moment ago doesn't crash the next look (it did: a shadowed name).
+  const tidy = new Places({}, () => 1)
+  tidy.onPlaced(at(3, 64, 0), 'crafting_table', 'placed', D)
+  tidy.placed[0].triedAt = Date.now()
+  assert.equal(tidy.reclaimable(at(0, 64, 0), D, { blockName: () => 'crafting_table' }).length, 0)
+}
+
+// --- common sense: don't make a table when one stands nearby -----------------
+{
+  const commonsense = require(path.join(__dirname, '..', 'commonsense.js'))
+  const view = (known) => ({ inventory: { oak_planks: 8 }, items: [], recent: [], wants: () => false, knownStation: () => known })
+  const no = commonsense.review({ action: { name: 'craftItem', args: { itemName: 'crafting_table' } } }, view({ distance: 18, mine: true }))
+  assert.equal(no?.code, 'KNOW_ONE')
+  assert.match(no.message, /your own crafting table 18 blocks away/)
+  assert.equal(commonsense.review({ action: { name: 'craftItem', args: { itemName: 'crafting_table' } } }, view({ distance: 90, mine: false })), null, 'far away: make one')
+  assert.equal(commonsense.review({ action: { name: 'craftItem', args: { itemName: 'crafting_table' } } }, view(null)), null)
+}
 console.log('All places checks passed')

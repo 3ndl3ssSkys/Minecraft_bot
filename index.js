@@ -39,14 +39,14 @@ const { nextAcquireStep, foodTarget } = require('./acquire')
 const F3_FACT = 'f3 coordinates debug screen' // knownFacts key (knowledge.js)
 // Actions that leave the eyes free while it stands (a glance around, a look at whoever speaks), and those that never do.
 // Actions that are already about the danger (or that it can't break off): no second look needed.
-const BUSY_WITH_DANGER = new Set(['attackTarget', 'retreat', 'eatFood', 'respawn', 'pillarUp', 'shelter', 'climbOut', 'fightDragon', 'enterPortal', 'enterEndPortal', 'sleep'])
+const BUSY_WITH_DANGER = new Set(['hide', 'stayHidden', 'comeOut', 'attackTarget', 'retreat', 'eatFood', 'respawn', 'pillarUp', 'shelter', 'climbOut', 'fightDragon', 'enterPortal', 'enterEndPortal', 'sleep'])
 const HEAD_FREE = new Set(['wait', 'followPlayer', 'moveToPlayer', 'moveToBlock', 'explore', 'smeltItem', 'guidePlayer', 'collectDrops'])
-const EYES_BUSY = new Set(['attackTarget', 'retreat', 'parkour', 'fish', 'build', 'placeBlock', 'buildCircuit', 'fightDragon', 'rideTo', 'pillarUp', 'bridge'])
+const EYES_BUSY = new Set(['hide', 'comeOut', 'attackTarget', 'retreat', 'parkour', 'fish', 'build', 'placeBlock', 'buildCircuit', 'fightDragon', 'rideTo', 'pillarUp', 'bridge'])
 const SPEAR_FACT = 'spear tricks reach swap lunge swap mounted charge' // knownFacts key: someone explained what a spear is good for
 const { judgeDrop } = require('./pickup')
 const { Vec3 } = require('vec3')
 const commonsense = require('./commonsense')
-const { Places, kindFor: placesKind } = require('./places')
+const { Places, kindFor: placesKind, USABLE } = require('./places')
 const habits = require('./habits')
 const { Etiquette } = require('./etiquette')
 const mechanics = require('./mechanics')
@@ -3411,7 +3411,7 @@ const REMEMBERED_BY_SOCIAL = new Set(['attackedByPlayer', 'gift', 'promiseKept',
 const MEANWHILE_OK = new Set(['mineBlock', 'collectDrops', 'explore', 'moveToBlock', 'craftItem', 'eatFood', 'placeTorch', 'harvestCrops', 'stripMine', 'equipItem', 'inspectContainer', 'readSigns', 'organizeHotbar'])
 
 const ACTION_DOMAINS = {
-  attackTarget: 'combat', retreat: 'combat', mineBlock: 'survival', craftItem: 'survival', smeltItem: 'survival', eatFood: 'survival',
+  attackTarget: 'combat', retreat: 'combat', hide: 'survival', mineBlock: 'survival', craftItem: 'survival', smeltItem: 'survival', eatFood: 'survival',
   fish: 'survival', sleepInBed: 'survival', parkour: 'parkour', explore: 'survival', moveToBlock: 'survival', planBuilding: 'building',
   build: 'building', placeBlock: 'building', knowledge: 'knowledge', readSigns: 'senses', inspectContainer: 'senses', useItem: 'survival',
   plantCrops: 'survival', harvestCrops: 'survival', breedAnimals: 'survival', tradeWithVillager: 'knowledge', enchantItem: 'knowledge',
@@ -3462,6 +3462,8 @@ const threat = require('./threat')
 const routines = require('./routines')
 const strategy = require('./strategy')
 const { Claude, PRICES } = require('./claude')
+const hide = require('./hide')
+const scaffold = require('./scaffold')
 const observe = require('./observe')
 const mindcraft = require('./mindcraft')
 const farming = require('./farming')
@@ -3697,8 +3699,11 @@ ${said ? `${name} just said: ${said}
         if (this.paused || !agent.bot?.entity || agent.dead || agent.bot.isSleeping) { await this.idle(1000); continue }
         if (agent.reflexes?.busy) { await this.idle(100); continue } // the body is busy saving itself
 
-        let decision = this.forced.shift() || this.reflex() || this.gameStep() || this.resumeStep() || this.habitStep() || agent.tasks.nextForcedAction() || this.obtainStep() || this.seekStep() || this.nextPlanned() || this.autopilotStep()
-        if (!decision) decision = await this.usePrethought()
+        // Just shut itself in (hide.js): safe for once, so it thinks things over before any routine carries on.
+        const pondering = Boolean(agent.bot._hidden && !agent.bot._hidden.thought)
+        if (pondering) this.prethought = null
+        let decision = this.forced.shift() || this.reflex() || (pondering ? null : (this.gameStep() || this.resumeStep() || this.habitStep() || agent.tasks.nextForcedAction() || this.obtainStep() || this.seekStep() || this.nextPlanned() || this.autopilotStep()))
+        if (!decision && !pondering) decision = await this.usePrethought()
         if (!decision) {
           // How long may this take? Danger: no model at all, or a split-second pick from the options on the small
           // model. Calm: a full decision, with a deadline after which the best option goes ahead (loop.thinking).
@@ -3744,6 +3749,7 @@ ${said ? `${name} just said: ${said}
         }
         decision = this.takeThingsFirst(decision) // leaving for good: pick up the table and furnace it set down here
         decision = this.prepareFirst(decision) // setting off: food, torches, a fresh pickaxe first (prep.js)
+        decision = this.hiddenFirst(decision) // shut in: stay while they're out there, come out properly before anything else
         const { name, args } = decision.action
         log.info(`▶ ${name}(${JSON.stringify(args)})${decision.source !== 'llm' ? ` [${decision.source}]` : ''}`)
         const stopWatching = name === 'attackTarget' ? this.watchFight(args, decision) : null
@@ -3910,6 +3916,52 @@ ${said ? `${name} just said: ${said}
     return { source: 'habit', thought: `Not leaving my ${nice} behind.`, emotion: 'calm', emotionIntensity: 3, action: { name: 'pickUpBlock', args: { x: p.x, y: p.y, z: p.z } } }
   }
 
+  /** The way it would hide right here, right now ({ method, seconds }), or null (hide.js). Read at most once a second. */
+  hideWay () {
+    const agent = this.agent
+    const { bot } = agent
+    if (!bot?.entity || bot._hidden) return null
+    if (this._hideWay && Date.now() - this._hideWay.at < 1000) return this._hideWay.value
+    let value = null
+    if (agent.executor.availableTools().includes('hide')) {
+      const me = bot.entity.position
+      const threats = (safe(() => agent.threat().list) || []).filter((x) => x.hostile).map((x) => ({ name: x.name, d: x.distance, kind: x.kind, speed: x.speed }))
+      const pick = safe(() => hide.choose(hide.survey(bot), {
+        level: agent.intelligence.level('survival'), learned: agent.places.tricks, blocks: hide.blockCount(bot), placeMs: 520 - 300 * agent.intelligence.skill('survival'), threats
+      }))
+      // No use starting what can't be finished before they arrive, unless there's nothing else left anyway.
+      if (pick?.method && !(pick.tight && threats.some((t) => t.d < 3) && me)) value = pick
+    }
+    this._hideWay = { at: Date.now(), value }
+    return value
+  }
+
+  /**
+   * Shut in (hide.js) and about to do something that means leaving: while monsters are still out there (or it's night
+   * and it has nothing to fight with) it stays in instead; once it's quiet it comes out first and then carries on.
+   */
+  hiddenFirst (decision) {
+    const agent = this.agent
+    const { bot } = agent
+    const h = bot?._hidden
+    if (!h) return decision
+    const name = decision.action.name
+    if (hide.HIDDEN_OK.has(name) || name === 'hide') return decision
+    if (!hide.stillHidden(bot)) { bot._hidden = null; return decision }
+    const me = bot.entity.position
+    const near = Object.values(bot.entities).filter((e) => e.kind === 'Hostile mobs' && e.position && e.position.distanceTo(me) < 12).length
+    const t = bot.time?.timeOfDay ?? 6000
+    const night = t >= 13000 && t < 23000 && /overworld/.test(String(bot.game?.dimension || 'overworld'))
+    const armed = Boolean(threat.bestWeapon(bot.inventory.items().map((i) => i.name)))
+    const told = decision.source === 'command' || decision.source === 'task'
+    const tooLong = Date.now() - h.since > (night ? 9 : 3) * 60000
+    if (!told && !tooLong && (near > 0 || (night && !armed))) {
+      return { source: 'habit', thought: near > 0 ? 'Still things out there. Staying put.' : 'Night, and nothing to fight with. Staying in till morning.', emotion: 'nervous', emotionIntensity: 4, action: { name: 'stayHidden', args: { maxSeconds: near > 0 ? 30 : 60 } } }
+    }
+    this.resume = { decision, at: Date.now() }
+    return { source: 'habit', thought: near > 0 ? 'Out I come.' : 'Quiet out there. Coming out.', emotion: 'calm', emotionIntensity: 3, action: { name: 'comeOut', args: {} } }
+  }
+
   /**
    * About to set off on a trip (a mining run, a long walk): get what a player of this level would bring first, then
    * go (the trip waits as obtain.after and resumes when the kit is in). Beginners don't; nobody preps twice in 10
@@ -3986,7 +4038,12 @@ ${said ? `${name} just said: ${said}
       health: bot.health,
       time: bot.time?.timeOfDay,
       thundering: (bot.thunderState ?? 0) > 0,
-      nearBlocks: s?.nearbyBlocks
+      nearBlocks: s?.nearbyBlocks,
+      knownStation: (item) => {
+        const here = bot.entity.position
+        const e = agent.places.knownStations(/furnace|smoker/.test(item) ? ['furnace', 'smoker', 'blast_furnace'] : [item], here, String(bot.game?.dimension), { maxDist: 48 })[0]
+        return e ? { distance: Math.hypot(e.x - here.x, e.y - here.y, e.z - here.z), mine: e.mine } : null
+      }
     })
   }
 
@@ -4183,7 +4240,7 @@ ${said ? `${name} just said: ${said}
     if (o.smelt && Date.now() - o.smelt.at < 180000 && (inv[o.smelt.input] || 0) < o.count - have) {
       return decide({ name: 'smeltItem', args: { itemName: o.smelt.input, count: o.count - have, waitSeconds: 30 }, why: `collecting ${o.item} from the furnace` })
     }
-    const step = nextAcquireStep({ item: o.item, count: o.count, inv, near: s.nearbyBlocks, registry: bot.registry, knows: (n) => recipes.knows(n), mobs: this.mobsAround(s) })
+    const step = nextAcquireStep({ item: o.item, count: o.count, inv, near: this.agent.nearKnown?.(s) ?? s.nearbyBlocks, registry: bot.registry, knows: (n) => recipes.knows(n), mobs: this.mobsAround(s) })
     if (!step) return stop(`You don't know how to get ${o.item} by yourself.`)
     if (step.unknown) return { ...this.helpStep(step.unknown), source: 'obtain' }
     return decide(step)
@@ -4348,7 +4405,7 @@ ${said ? `${name} just said: ${said}
       if (t.acqExplores > 3) return null
       return { name: 'explore', args: { distance: 32 }, why: `looking elsewhere for ${t.item}` }
     }
-    const step = nextAcquireStep({ item: t.item, count: t.commitCount || t.count || 1, inv: s.inventory.items, near: s.nearbyBlocks, registry: bot.registry, knows: (n) => recipes.knows(n) })
+    const step = nextAcquireStep({ item: t.item, count: t.commitCount || t.count || 1, inv: s.inventory.items, near: this.agent.nearKnown?.(s) ?? s.nearbyBlocks, registry: bot.registry, knows: (n) => recipes.knows(n) })
     if (!step) return null
     if (step.unknown) return { ...this.helpStep(step.unknown).action, why: `I need to learn ${step.unknown.replace(/_/g, ' ')} first` }
     return step
@@ -4392,6 +4449,9 @@ ${said ? `${name} just said: ${said}
     const danger = agent.dangerInfo()
     if (!agent.perception?.latest) safe(() => agent.perception.snapshot()) // the very first decision: look around first
     const options = agent.strategyOptions()
+    // Shut in and safe (hide.js): the one moment with time to think it through properly.
+    const hid = agent.bot._hidden
+    if (hid && !hid.thought) { hid.thought = true; return { mode: 'full', ms: t.fullMs || 0, options, why: 'shut in and safe: time to think' } }
     const urgent = options.filter((o) => o.urgent)
     if (danger.level === 'high' && urgent.length) return { mode: 'instant', options: urgent, why: danger.reason }
     // Something urgent (hunger, dusk, a fight worth taking, a full inventory): a quick pick, not a long think.
@@ -4579,7 +4639,7 @@ ${said ? `${name} just said: ${said}
       let { name, args = {} } = opt.action
       let label = opt.why
       if (name === 'obtainItem' && args.itemName) {
-        const step = safe(() => nextAcquireStep({ item: String(args.itemName), count: Number(args.count) || 1, inv: s.inventory.items, near: s.nearbyBlocks, registry: bot.registry, knows: (n) => recipes.knows(n), mobs: this.mobsAround(s) }))
+        const step = safe(() => nextAcquireStep({ item: String(args.itemName), count: Number(args.count) || 1, inv: s.inventory.items, near: this.agent.nearKnown?.(s) ?? s.nearbyBlocks, registry: bot.registry, knows: (n) => recipes.knows(n), mobs: this.mobsAround(s) }))
         if (!step || step.unknown) continue
         name = step.name; args = step.args; label = step.why
       }
@@ -4775,6 +4835,27 @@ ${said ? `${name} just said: ${said}
     const make = (reflexKey, thought, emotion, action) => dryRun ? true : { source: 'reflex', reflexKey, thought, emotion, action }
     const social = this.agent.social
 
+    // Shut in somewhere (hide.js): nothing reaches it, so there is nothing to react to, until something does.
+    if (bot._hidden) {
+      const broken = !hide.stillHidden(bot) || (this.agent.lastHurtAt || 0) > bot._hidden.since + 1500
+      if (!broken) return null
+      bot._hidden = null
+    }
+    // It ran a moment ago and they are still on it: running again changes nothing. Shut itself in where it knows how
+    // and can; otherwise turn and deal with the one that keeps coming, when that isn't hopeless.
+    const ran = bot._escape?.last
+    // Chased: it ran and didn't get clear, or it got clear of this very one less than a minute ago and it's back.
+    const chasedBy = (id) => Boolean(ran && (!ran.clear ? Date.now() - ran.at < 12000 : Date.now() - ran.at < 45000 && (ran.from === id || ran.nearest?.id === id)))
+    const stand = (who, hopeless) => {
+      const way = (hopeless || bot.health <= 10 || judged(who)?.danger >= 0.9) ? this.hideWay() : null
+      if (way) return make('stand', `Running isn't shaking ${who ? `that ${who.name}` : 'them'}. Shutting myself in.`, 'scared', { name: 'hide', args: { method: way.method } })
+      if (who && !hopeless && b.selfDefense) {
+        if (!dryRun) this.standAgainst = { id: who.id, until: Date.now() + 60000 } // it sees this one through
+        return make('stand', `That ${who.name} just keeps coming. Fine: dealing with it.`, 'determined', { name: 'attackTarget', args: { entityId: who.id, maxSeconds: 15 } })
+      }
+      return this.hideWay() ? make('stand', "Can't run, can't win this. Shutting myself in.", 'scared', { name: 'hide', args: {} }) : null
+    }
+
     // Surrounded by melee monsters and hurt: go up where they can't follow (if we know the trick and have blocks).
     const melee = hostiles.filter((e) => /zombie|husk|drowned|piglin_brute|vindicator|zoglin|hoglin/.test(e.name) && e.position.distanceTo(me) < 6)
     const blocks = bot.inventory.items().filter((i) => /^(cobblestone|dirt|cobbled_deepslate|netherrack|stone)$/.test(i.name)).reduce((a, i) => a + i.count, 0)
@@ -4823,9 +4904,11 @@ ${said ? `${name} just said: ${said}
     const worst = th.list.filter((x) => x.hostile && x.distance < 12 && bot.entities[x.id]).sort((a, c) => c.danger - a.danger)[0]
     if (worst && th.verdict === 'flee' && ready('flee', 5000)) {
       const many = th.list.filter((x) => x.hostile && x.distance < 12).length
+      if (chasedBy(worst.id) && ready('stand', 6000)) { const s = stand(bot.entities[worst.id], many > 1 || worst.danger >= 1.2); if (s) return s }
       return make('flee', many > 1 ? `Too many of them for what I've got — getting out of here.` : `That ${worst.name} is more than I can handle right now — getting away.`, 'scared', { name: 'retreat', args: { entityId: worst.id, distance: 16 } })
     }
     if (nearest && (bot.health <= b.fleeHealthBelow || (nearest.name === 'creeper' && dist < 5 && judged(nearest)?.verdict !== 'fight')) && ready('flee', 5000)) {
+      if (chasedBy(nearest.id) && nearest.name !== 'creeper' && ready('stand', 6000)) { const s = stand(nearest, true); if (s) return s }
       return make('flee', `Too dangerous — getting away from the ${nearest.name}.`, 'scared', { name: 'retreat', args: { entityId: nearest.id, distance: 16 } })
     }
     // Neutral mobs are only fought back against, never engaged just for being close.
@@ -4833,6 +4916,11 @@ ${said ? `${name} just said: ${said}
     const view = judged(nearest)
     // One worth fighting gets dealt with before it lands the first hit; others only when they're right there.
     const reach = view?.verdict === 'fight' ? 4.5 : 2.5
+    // One it decided to see through (it kept coming after it walked away): no going back to walking away.
+    const committed = Boolean(nearest && this.standAgainst && this.standAgainst.id === nearest.id && Date.now() < this.standAgainst.until && view?.verdict !== 'flee' && view?.verdict !== 'leave')
+    if (committed && b.selfDefense && dist < 8 && ready('defend', 5000)) {
+      return make('defend', `Finishing that ${nearest.name}.`, 'determined', { name: 'attackTarget', args: { entityId: nearest.id, maxSeconds: 15 } })
+    }
     const tooClose = dist < reach && view?.verdict !== 'leave' && view?.verdict !== 'avoid' && !NEUTRAL_MOBS.has(nearest?.name) && !safe(() => this.agent.etiquette.protectedMob(nearest)) // a zombie in an iron farm stays put
     if (b.selfDefense && nearest && (nearest.name !== 'creeper' || view?.verdict === 'fight') && (provoked || tooClose) && ready('defend', 5000)) {
       const why = view?.verdict === 'fight' && !provoked ? `A ${nearest.name} coming at me — I can take it.` : `A ${nearest.name} is attacking me, fighting back!`
@@ -4840,6 +4928,8 @@ ${said ? `${name} just said: ${said}
     }
     // Not worth a fight (or too much for this gear) and getting close: keep away.
     if (nearest && view?.verdict === 'avoid' && dist < 6 && !recentlyHurt && ready('avoid', 8000)) {
+      // Walked off once already and it followed: it will all night. Deal with it (or hide, when it's too much).
+      if (chasedBy(nearest.id) && ready('stand', 6000)) { const s = stand(nearest, false); if (s) return s }
       return make('avoid', `Not taking on that ${nearest.name} like this. Keeping my distance.`, 'nervous', { name: 'retreat', args: { entityId: nearest.id, distance: 10 } })
     }
     // Something odd we heard or saw with nobody around: go have a careful look.
@@ -4899,6 +4989,7 @@ ${said ? `${name} just said: ${said}
     const streak = memory.failureStreak()
     if (streak >= 2) nudges.push(`Your last ${streak} actions failed. Change your approach (different action, target or location).`)
     if (!memory.goal) nudges.push('You have no current goal: pick a sensible one based on your ambitions and situation.')
+    if (agent.bot._hidden) nudges.push(hide.describe(agent.bot._hidden))
     const carried = Object.entries(state.inventory.items).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([n, c]) => `${c} ${n}`)
     nudges.push(`Before gathering or crafting anything, check what you already carry: ${carried.join(', ') || 'nothing'}.`)
     // The best concrete options right now, worked out in code (strategy.js): a small model picks better than it invents.
@@ -5070,6 +5161,13 @@ class Agent {
   learnFacts (text, from, chance = 0.4) {
     if (!this.config.intelligence.learn) return
     this.reflexes?.learnFromText(text, from)
+    // "just dig down and put a block over your head": a way of hiding it didn't know (hide.js).
+    const trick = hide.learnFromText(text)
+    if (trick && !hide.knows(trick, this.intelligence.level('survival'), this.places.tricks)) {
+      this.places.tricks.push(trick)
+      this.memory.addEvent('learned', `${from ? `${from} told you` : 'You learned'} a way to get safe when you can't run: ${hide.METHODS[trick].text}.`)
+      this.learning.markDirty()
+    }
     // "press f3 to see your coords": the words-based fact matching can't see "f3", so check it directly.
     if (!this.knownFacts.has(F3_FACT) && /\bf3\b/i.test(text) && /coord|position|where|debug|xyz/i.test(text)) {
       this.knownFacts.add(F3_FACT)
@@ -5105,6 +5203,7 @@ class Agent {
     if (!bot?.entity || this.dead) return { level: 'none', reason: '' }
     const me = bot.entity.position
     const current = this.executor?.current?.name
+    if (bot._hidden && hide.stillHidden(bot) && Date.now() - (this.lastHurtAt || 0) > 3000) return { level: 'none', reason: '' } // shut in: nothing reaches it
     if (current === 'attackTarget' || current === 'retreat') return { level: 'high', reason: current === 'retreat' ? 'running away from something' : 'in the middle of a fight' }
     if (bot.health <= 6) return { level: 'high', reason: `almost dead (${Math.round(bot.health)}/20 health)` }
     if (Date.now() - (this.lastHurtAt || 0) < 3000) return { level: 'high', reason: 'just got hit' }
@@ -5187,6 +5286,8 @@ class Agent {
       this.log.info(`New to it: ${f.name}.`)
     }
     for (const [name, b] of Object.entries(state.nearbyBlocks || {})) if (b?.nearest && b.visible !== false) this.places.onSeen(name, b.nearest, dim)
+    // Tables, furnaces, anvils... it comes across (its own or not): where they stand is worth knowing.
+    for (const [name, b] of Object.entries(state.nearbyBlocks || {})) if (b?.nearest && b.visible !== false && USABLE.test(name)) this.places.onStation(name, b.nearest, dim)
     for (const e of state.nearbyEntities || []) if (e.position && !e.perceived && e.kind !== 'player' && e.kind !== 'item' && !e.leaveAlone) this.places.onSeen(e.name, e.position, dim, { entity: true })
   }
 
@@ -5293,6 +5394,9 @@ class Agent {
       homeKnown: Boolean(this.places?.home),
       chestKnown: Boolean(s.status?.knownContainers?.length),
       threat: safe(() => this.threat()),
+      hidden: bot._hidden ? { method: bot._hidden.method, near: Object.values(bot.entities).filter((e) => e.kind === 'Hostile mobs' && e.position && e.position.distanceTo(bot.entity.position) < 12).length, armed: Boolean(threat.bestWeapon(bot.inventory.items().map((i) => i.name))) } : null,
+      chased: Boolean(bot._escape?.last && Date.now() - bot._escape.last.at < (bot._escape.last.clear ? 45000 : 12000)),
+      hideWay: safe(() => { const w = this.brain?.hideWay(); return w ? hide.METHODS[w.method].text : null }) || null,
       tools: new Set(this.executor.availableTools()),
       goalItem: goalItem && (s.inventory.items[goalItem.item] || 0) < goalItem.count ? goalItem : null,
       farm: safe(() => this.places.nearestFarm(bot.entity.position, String(bot.game?.dimension))) || null,
@@ -5340,6 +5444,48 @@ class Agent {
    * Sizing up the creatures it perceives (not ones hidden behind walls): danger and worth per creature and a verdict
    * (threat.js). Cached for half a second.
    */
+  /**
+   * What's around for getting things made: the blocks in sight, plus a furnace it knows of further off (its own or
+   * one anyone may use), so it walks back to that one instead of building another (acquire.js only asks "is there one").
+   */
+  nearKnown (s) {
+    const near = { ...(s?.nearbyBlocks || {}) }
+    const here = this.bot?.entity?.position
+    if (!here) return near
+    if (!near.furnace && !near.smoker && !near.blast_furnace) {
+      const e = this.places.knownStations(['furnace', 'smoker', 'blast_furnace'], here, String(this.bot.game?.dimension), { maxDist: 128 })[0]
+      if (e) near[e.name] = { count: 1, nearest: { x: e.x, y: e.y, z: e.z }, distance: Math.round(Math.hypot(e.x - here.x, e.y - here.y, e.z - here.z)), remembered: true }
+    }
+    return near
+  }
+
+  /**
+   * Which carried blocks a route may put down, set on the pathfinder before each walk (scaffold.js): spare ones
+   * freely, ones a build or a request is waiting for only when it has to get away.
+   */
+  scaffoldPolicy (opts = {}) {
+    const bot = this.bot
+    const movements = bot?.pathfinder?.movements
+    if (!bot?.entity || !movements) return null
+    const inv = building.inventoryCounts(bot)
+    const reserved = {}
+    const keep = (item, n) => { if (item && n > 0) reserved[item] = Math.max(reserved[item] || 0, n) }
+    if (this.builder?.current) for (const [m, n] of Object.entries(safe(() => building.remaining(this.builder.current, bot).counts) || {})) keep(m, n)
+    const t = this.tasks?.active?.()
+    if (t?.item) keep(t.item, t.commitCount || t.count || 64)
+    if (this.brain?.obtain?.item) keep(this.brain.obtain.item, this.brain.obtain.count || 1)
+    const hunted = () => {
+      const th = safe(() => this.threat())
+      return Boolean(th && (th.verdict === 'flee' || (bot.health <= 8 && th.list?.some((m) => m.d < 10 && m.verdict !== 'ignore' && m.verdict !== 'leave'))))
+    }
+    const now = this.executor?.current?.name
+    const emergency = opts.emergency ?? Boolean(this.reflexes?.busy || now === 'retreat' || now === 'climbOut' || this.brain?.lastSource === 'reflex' || hunted())
+    const p = scaffold.policy({ inv, reserved, emergency, baseCost: this.config.behavior.pathfinding.placeCost ?? 6 })
+    scaffold.apply(movements, bot.registry, p)
+    if (p.why !== this._scaffoldWhy) { this._scaffoldWhy = p.why; this.log.debug(`blocks on the way: ${p.why} (placing costs ${p.placeCost})`) }
+    return p
+  }
+
   threat () {
     const bot = this.bot
     if (!bot?.entity) return { list: [], danger: 0, verdict: 'safe' }
@@ -5350,7 +5496,8 @@ class Agent {
     const armor = slots.reduce((a, n, i) => a + (ARMOR_POINTS[n.split('_')[0]]?.[i] || 0), 0)
     const foods = bot.registry.foodsByName || {}
     const foodCount = bot.inventory.items().filter((i) => foods[i.name] && !/rotten|spider_eye|poisonous|pufferfish/.test(i.name)).reduce((a, i) => a + i.count, 0)
-    const weapon = kit.mace ? 'mace' : [kit.sword, kit.axe].filter(Boolean).sort((a, b) => (TIER_RANK[b.name.split('_')[0]] || 0) - (TIER_RANK[a.name.split('_')[0]] || 0))[0]?.name
+    // Whatever hits hardest: a sword or an axe, and without one the pickaxe or shovel it carries.
+    const weapon = kit.mace ? 'mace' : threat.bestWeapon(bot.inventory.items().map((i) => i.name))
     const prof = this.intelligence.combatProfile()
     const friends = Object.values(bot.players).filter((p) => p.entity && p.username !== bot.username && ['owner', 'admin', 'trusted'].includes(this.social.role(p.username)))
     const hit = this.lastMobHit && Date.now() - this.lastMobHit.at < 15000 ? this.lastMobHit.id : null
@@ -5700,6 +5847,10 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
       highlight: (pos) => this.viewer?.server && this.viewer.highlight({ blocks: [{ pos, name: '' }], entities: [] }),
       notify: (type, data) => this.onActionEvent(type, data)
     })
+    this.executor.threat = () => this.threat()
+    this.executor.scaffold = (o) => this.scaffoldPolicy(o)
+    // A clear line to it, whichever way it faces: something on its heels doesn't stop existing behind its back.
+    this.executor.canSee = (e) => (safe(() => this.senses.visibleShare(bot, e)) ?? 1) > 0
     this.reactor = new EventReactor(this)
     this.responder = new ChatResponder(this)
     this.brain = new Brain(this)
@@ -5912,7 +6063,7 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
     installVanillaClient(bot, {
       enabled: () => config.behavior.vanillaClient !== false,
       aimedHits: () => config.behavior.aimedHits !== false,
-      precise: () => Boolean(this.reflexes?.busy)
+      precise: () => Boolean(this.reflexes?.busy || bot._exactUntil > Date.now())
     })
     // Mounted and not steering: the look, paddle and vehicle packets a game client keeps sending (riding.js).
     require('./riding').installIdleRiding(bot, { enabled: () => config.behavior.vanillaClient !== false })
@@ -5921,7 +6072,7 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
       loose: () => config.behavior.imprecise !== false,
       keyboard: () => config.behavior.humanKeys !== false,
       skill: () => (Number.isFinite(aim?.aimSkill) ? aim.aimSkill : safe(() => this.intelligence.skill('parkour')) ?? 0.5),
-      precise: () => Boolean(this.reflexes?.busy || this.executor?.current?.name === 'parkour'),
+      precise: () => Boolean(this.reflexes?.busy || this.executor?.current?.name === 'parkour' || bot._exactUntil > Date.now()),
       combat: () => this.executor?.current?.name === 'attackTarget',
       // Standing around (thinking, waiting): glance at people and things nearby now and then, as players do. With
       // nothing at all to do the body fidgets too ('full'); waiting on something, only the head moves ('head').
@@ -5934,7 +6085,9 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
         if (!c || c === 'wait') return 'full'
         return HEAD_FREE.has(c) ? 'head' : false
       },
-      lively: () => config.behavior.lively !== false,
+      // Running from something, the eyes stay on the way out: a look over the shoulder turns the camera, and without
+      // W toward the way it runs there is no sprint (it lost a block a second to its chaser on every look back).
+      lively: () => config.behavior.lively !== false && this.executor?.current?.name !== 'retreat',
       glanceAt: () => {
         // Whoever it is walking with comes first.
         const cur = this.executor?.current
@@ -5958,7 +6111,7 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
     installHands(bot, {
       enabled: () => config.behavior.hotbar !== false,
       skill: () => safe(() => this.intelligence.skill(this.executor?.current?.name === 'attackTarget' ? 'combat' : 'survival')) ?? 0.5,
-      precise: () => Boolean(this.reflexes?.busy || this.executor?.current?.name === 'parkour'),
+      precise: () => Boolean(this.reflexes?.busy || this.executor?.current?.name === 'parkour' || bot._exactUntil > Date.now()),
       pressure: () => ['attackTarget', 'retreat'].includes(this.executor?.current?.name),
       habit: () => config.behavior.hotbarHabit
     })

@@ -59,10 +59,22 @@ function options (v) {
   const bedHeld = sum(inv, /_bed$/) > 0
   const worn = (slot, re) => re.test(v.equipped?.[slot] || '')
 
+  // ---- 0. Shut in somewhere (hide.js): eat, wait it out, or come out. Nothing else until then. -----------------
+  if (v.hidden) {
+    const night = overworld && t >= 13000 && t < 23000
+    if ((v.food ?? 20) <= 14 && foodCount > 0) add('eat', 'you are getting hungry, and you have the time', 'eatFood', {}, false)
+    if (v.hidden.near > 0) add('stay', `${v.hidden.near} monster${v.hidden.near > 1 ? 's' : ''} still close: stay in until they lose interest`, 'stayHidden', { maxSeconds: 45 })
+    else if (night && !v.hidden.armed) add('stay', "it's night and you have nothing to fight with: stay in till morning", 'stayHidden', { maxSeconds: 60 })
+    add('come_out', v.hidden.near > 0 ? 'come out and deal with them (only if you can take them)' : "it's quiet: come out and get on with things", 'comeOut', {})
+    return out.slice(0, 5)
+  }
+
   // ---- 1. Urgent ----------------------------------------------------------------------------------------------
   const th = v.threat
   if (th?.verdict === 'flee') {
     const worst = (th.list || []).filter((x) => x.hostile).sort((a, b) => b.danger - a.danger)[0]
+    // Ran already and it's still there: running again won't change that. Shut itself in instead.
+    if (worst && v.chased && v.hideWay) add('hide', `running didn't shake the ${worst.name}: shut yourself in (${v.hideWay})`, 'hide', {}, true)
     if (worst) add('flee', `${worst.name} is more than you can take right now`, 'retreat', { entityId: worst.id, distance: 16 }, true)
   } else {
     const foe = (th?.list || []).find((x) => x.hostile && x.verdict === 'fight' && x.distance < 12)

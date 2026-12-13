@@ -92,14 +92,44 @@ function install (ACTIONS, h, SHORT = {}) {
   }
 
   /** One jump-and-place step. True if it got one block higher. */
+  /**
+   * Stand in the middle of its own cell (a short sneaked step, like a player lining up). A body that hangs over the
+   * edge of its cell bumps its head on whatever is beside it two blocks up, and the jump is cut short.
+   */
+  const toCentre = async (bot, ms = 700) => {
+    const c = bot.entity.position.floored().offset(0.5, 0, 0.5)
+    const off = () => Math.max(Math.abs(c.x - bot.entity.position.x), Math.abs(c.z - bot.entity.position.z))
+    if (off() <= 0.12) return true
+    const end = Date.now() + ms
+    try {
+      while (off() > 0.12 && Date.now() < end) {
+        bot._exactUntil = Date.now() + 300
+        await bot.lookAt(new Vec3(c.x, bot.entity.position.y + 1.6, c.z), true)
+        bot.setControlState('sneak', true)
+        bot.setControlState('forward', true)
+        await sleep(40)
+      }
+    } finally {
+      bot.setControlState('forward', false)
+      bot.setControlState('sneak', false)
+    }
+    return off() <= 0.2
+  }
+
   const pillarStep = async (ctx, item) => {
     const { bot } = ctx
     const base = bot.entity.position.floored()
     if (solid(bot.blockAt(base.offset(0, 2, 0)))) return false // ceiling
+    if (bot.entity.onGround) await toCentre(bot, 500)
     await bot.equip(item, 'hand')
+    // A jump-and-place is one practised motion with a quarter-second window: the click can't wait for an eased turn.
+    bot._exactUntil = Date.now() + 1500
     await bot.look(bot.entity.yaw, -Math.PI / 2, true)
     bot.setControlState('jump', true)
     const t0 = Date.now()
+    // The jump only starts with the next physics tick: wait for it, or the block goes out while
+    // the feet are still in the cell and the server refuses it.
+    while (bot.entity.velocity.y <= 0 && Date.now() - t0 < 300) await sleep(10)
     // Place near the top of the jump, when the feet are well clear of the cell.
     while ((bot.entity.position.y < base.y + 1.15 && bot.entity.velocity.y > 0) && Date.now() - t0 < 900) await sleep(20)
     await Promise.race([bot.placeBlock(bot.blockAt(base.offset(0, -1, 0)), new Vec3(0, 1, 0)).catch(() => {}), sleep(700)]) // don't wait 5 s for a slow confirmation
@@ -110,6 +140,8 @@ function install (ACTIONS, h, SHORT = {}) {
   }
 
   ACTIONS.pillarUp = {
+    step: (ctx, item) => pillarStep(ctx, item),
+    centre: (bot, ms) => toCentre(bot, ms),
     description: 'Jump and place blocks under yourself to go straight up (escape a crowd of zombies, reach something high, get out of a hole). Needs cheap blocks (cobblestone, dirt...).',
     params: { height: 'number, optional (default 3)' },
     async run (ctx, args) {

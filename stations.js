@@ -57,12 +57,13 @@ function anvilPair (target, items, wanted = '') {
 }
 
 function install (ACTIONS, h, SHORT = {}) {
-  const { argString, ActionError, sleep, gotoGoal, goals, throwIfAborted } = h
+  const { argString, ActionError, sleep, gotoGoal, goals, throwIfAborted, stationFor } = h
   const invCounts = (bot) => { const c = {}; for (const i of bot.inventory.items()) c[i.name] = (c[i.name] || 0) + i.count; return c }
   const nearBlock = async (ctx, name, label) => {
     const { bot } = ctx
     const id = bot.registry.blocksByName[name]?.id
-    const b = id !== undefined ? bot.findBlock({ matching: id, maxDistance: 32 }) : null
+    // One in sight, or one it knows of further off (its own or anyone's).
+    const b = stationFor ? await stationFor(ctx, [name]) : (id !== undefined ? bot.findBlock({ matching: id, maxDistance: 32 }) : null)
     if (!b) return null
     await gotoGoal(ctx, new goals.GoalNear(b.position.x, b.position.y, b.position.z, 2), { timeoutMs: 30000, label })
     await bot.lookAt(b.position.offset(0.5, 0.5, 0.5), true)

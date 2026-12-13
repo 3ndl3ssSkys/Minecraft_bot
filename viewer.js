@@ -17,6 +17,7 @@ const http = require('http')
 const https = require('https')
 const { Vec3 } = require('vec3')
 const { resolvePointing, describePointing } = require('./pointing')
+const viewmodels = require('./viewmodels')
 
 const MAX_FEED = 300
 
@@ -206,6 +207,17 @@ class BotViewer {
     app.get('/view/', viewIndex)
     app.get('/view/index.html', viewIndex)
     app.get('/view/addon.js', (req, res) => res.sendFile(path.join(__dirname, 'web', 'view-addon.js')))
+    // The page's script with its mob models repaired (stretched zombies and sheep, invisible villagers, horses, cats…).
+    this.models = viewmodels.load()
+    if (this.models.script) {
+      const plain = Buffer.from(this.models.script)
+      const packed = require('zlib').gzipSync(plain)
+      app.get('/view/index.js', (req, res) => {
+        res.set({ 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-cache', Vary: 'Accept-Encoding' })
+        if (/\bgzip\b/.test(String(req.headers['accept-encoding'] || ''))) res.set('Content-Encoding', 'gzip').send(packed)
+        else res.send(plain)
+      })
+    }
     // What the view needs to look like the game, 10 times a second: time, weather, light, held item, swings, digging.
     app.get('/view/env', (req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive' })
@@ -649,7 +661,7 @@ class BotViewer {
     }
     const view = new pv.WorldView(world, this.cfg.viewDistance, bot.entity.position, socket)
     view.init(bot.entity.position)
-    const emitEntity = (e) => { if (e !== bot.entity) socket.emit('entity', { id: e.id, name: e.name, pos: e.position, width: e.width, height: e.height, username: e.username }) }
+    const emitEntity = (e) => { if (e !== bot.entity) socket.emit('entity', { id: e.id, name: this.models ? this.models.nameFor(e.name) : e.name, pos: e.position, width: e.width, height: e.height, username: e.username }) }
     const listeners = {
       entitySpawn: emitEntity,
       entityMoved: (e) => socket.emit('entity', { id: e.id, pos: e.position, pitch: e.pitch, yaw: e.yaw }),

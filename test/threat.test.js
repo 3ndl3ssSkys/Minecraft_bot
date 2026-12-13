@@ -3,7 +3,7 @@
 // Covers: sizing up creatures — danger against its own gear and health, whether a fight is worth it, and the verdict.
 const path = require('path')
 const assert = require('assert')
-const { assess, describe, ownDps } = require(path.join(__dirname, '..', 'threat.js'))
+const { assess, describe, ownDps, weaponDps, bestWeapon } = require(path.join(__dirname, '..', 'threat.js'))
 
 const z = (id, d, extra = {}) => ({ id, name: 'zombie', distance: d, ...extra })
 const one = (mobs, me, ctx) => assess(mobs, me, ctx).list[0]
@@ -13,9 +13,28 @@ const stone = { health: 20, armor: 0, weapon: 'stone_sword', skill: 0.5 }
 assert.ok(ownDps({ weapon: 'diamond_sword', skill: 0.9 }) > ownDps({ weapon: 'stone_sword', skill: 0.5 }))
 assert.ok(ownDps({ weapon: 'stone_sword', skill: 0.5 }) > ownDps({ weapon: null, skill: 0.5 }))
 
-// One zombie: a stone sword takes it, bare fists back off; full iron barely notices four of them.
+// One zombie: a stone sword takes it; full iron barely notices four of them.
 assert.equal(one([z(1, 4)], stone).verdict, 'fight')
-assert.equal(one([z(1, 4)], { ...stone, weapon: null }).verdict, 'flee')
+// Bare fists and no practice: keep off it, but a slow walker is no reason to panic.
+assert.equal(one([z(1, 4)], { ...stone, weapon: null }).verdict, 'avoid')
+assert.equal(assess([z(1, 4)], { ...stone, weapon: null }).verdict, 'watch')
+// A practised player punches a lone zombie down, and takes a pickaxe to it when that's what it has.
+const good = { health: 20, armor: 0, weapon: null, skill: 0.78 }
+assert.equal(one([z(1, 4)], good).verdict, 'fight', 'a lone zombie, bare hands, practised')
+assert.equal(one([z(1, 4)], { ...good, weapon: 'wooden_pickaxe' }).verdict, 'fight')
+assert.ok(one([z(1, 4)], { ...good, weapon: 'stone_pickaxe' }).danger < one([z(1, 4)], good).danger, 'a pickaxe is better than fists')
+assert.equal(one([z(1, 4)], { ...good, health: 7 }).verdict, 'flee', 'nearly dead: get out')
+// Scared, it keeps off the zombie instead; something fast and hard-hitting still means running.
+assert.equal(one([z(1, 4)], good, { fear: 0.6 }).verdict, 'avoid')
+assert.equal(one([{ id: 5, name: 'vindicator', distance: 5 }], good).verdict, 'flee')
+// What counts as a weapon.
+assert.equal(bestWeapon(['dirt', 'wooden_pickaxe', 'stone_shovel']), 'stone_shovel')
+assert.equal(bestWeapon(['wooden_pickaxe', 'wooden_sword', 'stone_axe']), 'stone_axe')
+assert.equal(bestWeapon(['dirt', 'stick']), null)
+assert.ok(weaponDps('wooden_pickaxe') > weaponDps(null) && weaponDps('wooden_sword') > weaponDps('wooden_pickaxe'))
+// An archer far off costs more to reach than one next to it.
+const sk = (d) => one([{ id: 3, name: 'skeleton', distance: d }], stone).danger
+assert.ok(sk(14) > sk(3))
 const four = [z(1, 4), z(2, 5), z(3, 6), z(4, 7)]
 assert.equal(assess(four, stone).verdict, 'flee', 'four zombies with a stone sword and no armour: too many')
 assert.equal(assess(four, { health: 20, armor: 15, weapon: 'iron_sword', shield: true, skill: 0.7 }).verdict, 'fight')

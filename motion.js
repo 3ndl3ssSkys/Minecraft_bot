@@ -92,6 +92,27 @@ function fastOnFoot (bot) {
   } catch { return false }
 }
 
+/** Is it level with the first node or past it, up to 1.5 blocks to the side, on plain level ground? */
+function wideOf (path, pos) {
+  const a = path[0]
+  const b = path[1]
+  const plain = (n) => !(n.toBreak && n.toBreak.length) && !(n.toPlace && n.toPlace.length) && !n.parkour
+  if (!plain(a) || !plain(b) || Math.floor(a.y) !== Math.floor(b.y) || Math.abs(pos.y - a.y) > 0.6) return false
+  const dx = b.x - a.x
+  const dz = b.z - a.z
+  const len = Math.hypot(dx, dz) || 1
+  const ahead = ((pos.x - a.x) * dx + (pos.z - a.z) * dz) / len
+  const side = Math.abs((pos.x - a.x) * dz - (pos.z - a.z) * dx) / len
+  return ahead > -0.05 && side < 1.5 // level with it or past it
+}
+
+/** A straight walk from where it stands to the node, with the body's width, over ground that holds it. */
+function walkable (bot, pos, node) {
+  try {
+    return require('./natural').clearLine(bot, { x: pos.x, z: pos.z }, { x: node.x, z: node.z }, Math.floor(node.y), bot.pathfinder?.movements || null, new Map(), { margin: 0.1 })
+  } catch { return false }
+}
+
 function installMotion (bot, { canSprintJump = () => false, chance = () => 1, hurry = () => false, crowded = () => false } = {}) {
   if (bot._motion) return bot._motion
   let path = null
@@ -112,6 +133,9 @@ function installMotion (bot, { canSprintJump = () => false, chance = () => 1, hu
     // On the ground too: walking toward a point a few steps on (look.js) can pass a node just outside the
     // pathfinder's 0.35 window. Behind it is behind it.
     { const n = passedNodes(path, e.position, 0.5); if (n) path.splice(0, n) }
+    // Passed wider than that (it cut a corner, or was looking elsewhere as it set off): the point is still behind
+    // it. When it can walk straight on to the one after, going back for it is the little spin nobody makes.
+    for (let i = 0; i < 3 && path.length > 1 && wideOf(path, e.position) && walkable(bot, e.position, path[1]); i++) path.splice(0, 1)
     // On the ground: jump again if the next stretch is straight and flat. (The pathfinder sets jump itself every
     // tick, so there is nothing to release: when this says no, its own choice stands.)
     const rushed = safely(hurry)
@@ -173,4 +197,4 @@ function adjustLook (bot, yaw, pitch) {
   return [yaw, pitch]
 }
 
-module.exports = { installMotion, straightFlat, passedNodes, adjustLook, ledgeAhead, fastOnFoot }
+module.exports = { installMotion, straightFlat, passedNodes, wideOf, adjustLook, ledgeAhead, fastOnFoot }
