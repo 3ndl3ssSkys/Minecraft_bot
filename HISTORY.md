@@ -1392,6 +1392,50 @@ Its split (a fast hands layer plus a slow brain with task memory) is the same de
 
 **Next for the user:** `git pull`, `npm install`, create a key, `setx ANTHROPIC_API_KEY <key>`, a new Command Prompt, the five `npm run set` lines in START-HERE.md, `npm run doctor`, `npm start`. Send the log.
 
+## 52. The first long real session: spinning, hiding, blocks, stations, the camera, zombies in the viewer
+
+**The user** (after running it for a while on the vanilla server): "The bot seems to like spinning in circles when panicked, I've run it for a while and it hasn't progressed past the starting point. Its camera movement doesn't feel like a player, it can't remember where it placed a crafting table or furnace or any interactive block, and it can't seem to use already placed items like those, or realize when something is meant to be used by people who need it. It won't often fight skeletons or zombies just because it doesn't have gear and it runs away and spins in water, it should have better movement and reactions. It should also be able to build to get out of situations faster instead of breaking blocks (if it doesn't need its blocks it uses them in any situation, but if it needs its blocks it will only use them if it's an emergency). It should learn to wall itself in to protect from danger and think for a bit: mining into a wall and placing blocks, building around itself, mining down 3 and placing a block above, or getting into a tree and mining 2 leaves down to stand on wood and hide. It should still be smarter, I think it's on advanced and still failing things. Zombies in the viewer are still bugged, skeletons look normal I think."
+
+No log came with it, so the causes were found by reading the code and reproducing each thing on the test server.
+
+**Why it spun, and what replaced it**
+- Three causes, all in code:
+  - `Agent.threat()` only counted a sword or an axe as a weapon, so with a pickaxe in its pockets every zombie read as "can't win" and the verdict was flee.
+  - The old `retreat` asked the route planner for "anywhere 16 blocks from where the monster stood" (`GoalInvert(GoalFollow)`): a new direction on every call, also into water or toward other monsters, and met as soon as the monster had walked a few steps.
+  - Reflex cooldowns were only set when a reflex action failed, so a successful short flee was followed by the next one five seconds later, some other way.
+- **`escape.js`**: the push away from all threats together, 16 headings scored (away, open ground, dry, nothing coming that way, a bonus for the heading it is already on), legs of up to 14 blocks along that heading, re-read only at the end of a leg or when something appears ahead. Eyes stay ahead while it runs (a look over the shoulder cost it the sprint: about a block a second to the chaser).
+- **`threat.js`**: a pickaxe or shovel is a weapon, fists are 2 damage a second; knockback spacing by skill; slow walkers that only hit up close (zombies) never call for a panic; an archer's shots on the walk in count.
+- **`Brain.reflex`** escalates when it is still being chased (`chasedBy`): stand and fight what it can take, or shut itself in.
+
+**Hiding (`hide.js`)**: the four ways the user listed. `burrow` (three down, a block over the head), `box` (blocks around and over itself), `wall` (two blocks into a hillside, closed behind it), `tree` (pillar up beside a trunk, through the leaves, onto the wood). Known by survival level (1, 1, 2, 3) or learned from chat. `survey` reads the spot, `choose` picks the quickest that fits what is after it (no tree against spiders). Once in, `bot._hidden`: reflexes stand down, it thinks once in full, only quiet actions are on offer (`HIDDEN_OK`, `stayHidden`, `comeOut`), and it stays in while monsters are near or it's night with nothing to fight with.
+
+**Blocks to get out of trouble (`scaffold.js`)**: the user's rule. `policy` → which carried blocks a route may put down and what placing costs the planner: none carried → digs as before (cost 6); spare blocks → only kinds with spare, cost 2–4; blocks a build, a request or an errand is waiting for → not used; an emergency (a reflex, a retreat, hunted, health ≤ 8 with something near) → any block, cost 1.
+
+**Stations (`places.js`)**: crafting tables, furnaces, smokers, blast furnaces, stonecutters, looms, smithing and cartography tables, grindstones, anvils, enchanting tables and brewing stands are remembered when it places one (its own) or sees one (someone's, free to use). `stationFor` in actions.js: one within 32 blocks, else it walks back to a known one (up to 40 blocks when it carries one or the makings, else 128) instead of making another; someone else's furnace with things in it is left alone (`FURNACE_IN_USE`). The prompt lists the nearest of each kind; common sense refuses a second table when a known one is within 40 (`KNOW_ONE`).
+
+**Camera (`look.js`, `motion.js`)**: the walking camera chased its target with a proportional ease (full speed at once, a long tail) and jumped when the look-ahead point flickered for a tick. Now a critically damped spring (speeds up, then settles, no overshoot), a direction that jumps is only followed when it is still there on the next tick, route points the body is already level with are dropped (`motion.wideOf`), and the eyes stay down at the work between two blocks of the same job.
+
+**Three faults found on the way** (each would have shown in live play):
+- **Blocks placed from a jump went out late.** Mineflayer looks at the block before it clicks, and look.js turned that look into a 450 ms flick: the click arrived when the body was back in the cell, the server refused it without a word, and Mineflayer waited five seconds. Now such looks are instant (`bot._exactUntil`) and the click waits until the body is clear of the cell (`natural.installClicks`). A 4-high wall with spare blocks: 15.7 s → 2.9 s.
+- **A side key stayed down when the route planner stopped the feet.** The planner releases forward when it sees no straight walk to its next point; the A or D key from the last step stayed pressed and carried the body off the route, where it stood until the walk was given up. Now the side keys go up with it, and a stop that lasts five ticks is walked through.
+- **A pillar jump clipped the block beside its head** when the body stood a quarter block off-centre. It centres itself first (a short sneaked step).
+
+**Viewer mobs (`viewmodels.js`)**: prismarine-viewer's model list is wrong in three ways. Zombies and husks are drawn for a 64x32 picture while the picture is 64x64 (only a smear at head height showed); sheep the other way round; villagers, zombie villagers, horses, donkeys, mules, llamas, cats, ocelots, foxes, rabbits, parrots and shulkers list their pictures per variant and drew nothing at all. The fixes are written into the page's script as it is served (the installed package is untouched); newer mobs borrow a relative's model (bogged → skeleton) or are a grey box instead of bright magenta.
+
+**Measured** (flying-squid 1.16.5, level advanced, the chaser walked by `/tp`):
+- Flee, old: 19 s, 58 blocks walked, direction of travel turned 323°, camera 1,859°. New, five runs: 18–20 s, 76–84 blocks, 100% in a straight line, chaser 16 blocks behind, camera 181–455°; with a lake ahead, 0% of the time in water.
+- Hiding: burrow 4.8 s, box 5.6 s, wall 6.7 s, tree 5.2–5.8 s; each comes out again and takes its blocks back.
+- Blocks: no blocks → up a 4-high wall in 11.6 s (dug 1); spare blocks → 3.0 s (placed 4); saved blocks → 10.6 s (placed 0); saved but hunted → 2.5 s (placed 3).
+- Stations: its table and a furnace it walked past were both known; from 44 blocks away it walked back to its table instead of making another.
+- Camera: a straight 40-block walk turns 86–220° in total, no single tick over 25°.
+- Viewer: checked in Chromium, a row of mobs before and after.
+
+**Not tested:** anything on a real vanilla server; a real fight with the new threat numbers (flying-squid deals no damage); crafting and smelting at a remembered station (flying-squid opens no such windows); hiding with real monsters outside.
+
+**On "still smarter":** nothing was changed in how the model thinks. What failed in the session was code (the flee, the weapon check, the placements, the keys), and that is what was fixed. The log would show the rest.
+
+**Next for the user:** `git pull`, `npm start`. Watch: a zombie at night with no sword (does it fight, or walk off in one direction), a skeleton, getting chased until it shuts itself in, a wall in its way with dirt in its pockets, crafting twice in the same area, zombies and villagers in the viewer. Then send the log file or the console output, and say which model and level it ran with.
+
 ## Where it stands now
 
 **Next for the user:**
@@ -1400,7 +1444,7 @@ Its split (a fast hands layer plus a slow brain with task memory) is the same de
 2. Restart Ollama so the `setx` settings apply.
 3. `npm run doctor`, to see the new real timings with the compact prompt.
 4. The local test server is the vanilla 26.1 one (START-HERE step 4: Java 25, Mojang's `server.jar`, EULA, `online-mode=false` on that fresh world only).
-5. `npm start`, then join and talk to it. For §49, watch it tread water, fight (does it hit, does it crit), mine a row of blocks, and say what looks off. For §48, lead it across a lake and ask it to mine something under water; watch it set off, dig and strafe. For §47, watch how it moves: walk with it, stand next to it, talk to it while it works, walk into it, and let it craft at a table (nothing should be left in the grid). Things from §45 worth trying first: put it in a boat and ask it to sail somewhere; give it a spear and spar; ask it to stay under water.
+5. `npm start`, then join and talk to it. For §52, watch it meet a zombie and a skeleton without a sword, get chased until it shuts itself in, get past a wall with dirt in its pockets, craft twice in one area, and look at zombies and villagers in the viewer; then send the log and say which model and level it ran with. For §49, watch it tread water, fight (does it hit, does it crit), mine a row of blocks, and say what looks off. For §48, lead it across a lake and ask it to mine something under water; watch it set off, dig and strafe. For §47, watch how it moves: walk with it, stand next to it, talk to it while it works, walk into it, and let it craft at a table (nothing should be left in the grid). Things from §45 worth trying first: put it in a boat and ask it to sail somewhere; give it a spear and spar; ask it to stay under water.
 6. Measure the models you have, with Andy-4-micro for comparison: `ollama pull sweaterdog/andy-4:micro-q8_0`, then `npm run compare-models -- qwen3:4b-instruct qwen3:1.7b sweaterdog/andy-4:micro-q8_0`.
 7. For good training data: `npm run record -- --server localhost:25565 --level advanced`, join `localhost:25566`, play, say `goal: ...` in chat (TRAINING.md). Then `npm run analyze-motion`.
 8. For fights (§50): record a few with a friend on the test server the same way, or with Replay Mod on other servers and `npm run record -- --replay "<file>.mcpr"`. Then `npm run analyze-pvp`, and `npm run set -- behavior.pvpProfile data/training/motion/pvp.json`.

@@ -287,6 +287,8 @@ You can also pin a version with `"server": { "version": "26.1" }`. If you're kic
 | `tasks.js` | Judging requests by task type (plus obedience levels), and running them: progress, patience, partial hand-overs, forgetting |
 | `combat.js` | The fight engine: weapons, projectiles, potions and consumables, per-mob tactics |
 | `reflexes.js` | The fast layer (every tick, no LLM): fall prediction and clutches, lava/fire/drowning/TNT escapes, flinching and drawing a weapon when hit |
+| `escape.js` / `hide.js` / `scaffold.js` | Running away in one direction; shutting itself in (dig down, box in, into a wall, up a tree); which carried blocks a route may put down |
+| `viewmodels.js` | Repairs for the browser view's mob models (stretched zombies and sheep, invisible villagers and horses) |
 | `knowledge.js` | Minecraft know-how: facts, item descriptions, "how do I get X" from recipes/loot data |
 | `building.js` | Building designer: terrain reading, site choice, pieces, unique designs, support-aware ordering |
 | `intelligence.js` | Skill levels, the skill curve, ability unlocks, learning |
@@ -390,7 +392,7 @@ The model is told why ("you already carry 3 crafting tables, and one is all anyo
 - **Its own chests only:** it fills a chest it placed, a shared one, or an unknown one at its home. Never someone's private chest, or a dungeon or village chest out in the world. With none around, it puts down the chest it's carrying.
 - **Raw ore in its pockets** gets smelted (a furnace and fuel come with it if needed).
 
-**Mental map** (`places.js`, saved): home, its bed, where it died, and the blocks it placed. When it's about to leave an area (exploring, a long walk), it first goes back for the crafting table, furnace or bed it set down there, unless that's home or a furnace is still cooking. Whether it remembers each block depends on skill: a Beginner often forgets its crafting table, a Master never does. `pickUpBlock` does the same on request.
+**Mental map** (`places.js`, saved): home, its bed, where it died, the blocks it placed, and every crafting table, furnace, anvil and the like it has placed or seen. It walks back to one it knows instead of making another, uses ones that others put down for everyone, and leaves a furnace alone while someone's things are in it. When it's about to leave an area (exploring, a long walk), it first goes back for the crafting table, furnace or bed it set down there, unless that's home or a furnace is still cooking. Whether it remembers each block depends on skill: a Beginner often forgets its crafting table, a Master never does. `pickUpBlock` does the same on request.
 
 It also remembers **where it saw useful things**: trees, each kind of ore, water, lava, sand, clay, gravel, obsidian, sugar cane, pumpkins, melons, cows, sheep, pigs, chickens and villages. Only what it really saw counts. Nearby sightings are merged into one place, and they fade after a few hours.
 - When it needs wood and none is in sight, it goes back to the forest it walked past before wandering off somewhere new. Within 120 blocks it walks there; further away, it heads that way.
@@ -604,7 +606,7 @@ In game (owner): `!mind like a medieval knight`, `!mind style explorer`, `!mind 
 
 For every creature it perceives, it works out two things and a verdict, the way a player glances at a mob and knows whether to swing or back off:
 
-- **Danger:** how much of its health it would expect to lose killing it, from the creature's damage, attack speed and health against its own weapon, armour, shield, health, totem and skill. Several at once add up: they all hit while it kills them one by one. A creeper is judged by its blast (a bow makes it safe), and a warden is never worth it.
+- **Danger:** how much of its health it would expect to lose killing it, from the creature's damage, attack speed and health against its own weapon (a pickaxe or a shovel counts when it has no sword; even fists do a little), armour, shield, health, totem and skill. Several at once add up: they all hit while it kills them one by one. A creeper is judged by its blast (a bow makes it safe), and a warden is never worth it.
 - **Worth:** what a fight gets it:
   - drops it wants (for its task or what it's getting), food when it's hungry or out of food;
   - ending a threat that will chase it anyway, protecting a friend nearby, getting back at what hit it.
@@ -795,6 +797,8 @@ Start it with `npm run viewer` (or `npm start -- --viewer`), or type `!viewer on
   - **Goals & tasks:** the overall goal, long-term goals, the current goal and its steps, goals waiting for later, and players' tasks. Add, edit, finish, drop or reorder them; call off a task; or ask it to do something (it decides, like a person).
 - **Point things out:** **Point** (P) and click something in the view, or **Circle** (C) and draw around things, then add a note if you like ("mine these", "stay away from that"). It works out exactly which blocks and creatures you meant from its own copy of the world, outlines them in the view, remembers them for a few minutes, and gets your note as if you had said it while pointing.
 
+**Creatures in the view:** the viewer library draws several of them wrong (zombies and husks as a smear at head height, sheep stretched, villagers, horses and cats not at all). The bot serves it a corrected list (`viewmodels.js`), so these show whole. A creature newer than the library has no model: it borrows a relative's (a bogged looks like a skeleton) or shows as a grey box of its size.
+
 **Always behind a key:** with no `viewer.password`, the bot makes one up the first time (kept in `data/viewer-key.txt`) and prints the full link with it, `http://127.0.0.1:3007/?key=…`. Use that link. A tunnel or port forward (playit, ngrok, a router) reaches the viewer from your own PC, so without the key anyone with the address could give the bot owner commands. Share the plain view at most, never the key.
 
 It only listens on your PC. To watch from another device, set `viewer.host` to `"0.0.0.0"` **and** a `viewer.password`, then open `http://<pc>:3007/?key=<password>`. `viewer.viewDistance` (chunks, default 4) controls how much the browser draws.
@@ -904,6 +908,20 @@ It always knows what it's working toward, on four levels:
 
 All of it is saved in `data/brain.json` and shows in every decision prompt. **How to set it:** [CONFIGURING.md → Goals](CONFIGURING.md#goals).
 
+### Getting away, and shutting itself in (`escape.js`, `hide.js`, `scaffold.js`)
+
+**Running away** is one decision, kept: it picks the way out that leads away from everything after it, over open, dry ground, and runs that line in stretches of up to 14 blocks until the threat is far behind or out of sight. It only picks again when something turns up ahead. A zombie is never a reason to panic (it can be out-walked), and a pickaxe or a shovel counts as something to fight with.
+
+**When running doesn't shake them** and it can't win, it shuts itself in, the way players do on a bad night. Which ways it knows goes by its survival level, or by being told in chat ("just dig down and put a block over your head"):
+- dig three blocks down and put a block over its head;
+- put blocks around and over itself where it stands;
+- dig two blocks into a hillside or cave wall and close it behind itself;
+- pillar up beside a tree, go down through the leaves and stand on the trunk inside the crown (not against spiders).
+
+Shut in, nothing reaches it, so it takes the time to think things over once, and then only does quiet things (eat, craft in its pockets, talk) until it's quiet outside or morning. Then it opens up and takes its blocks back.
+
+**Blocks to get past things.** With cheap blocks to spare it builds up and over instead of digging through, which is faster. Blocks that a build, a request or an errand is waiting for are left alone, unless it is in real trouble: then any block goes down.
+
 ## Reflexes (`reflexes`)
 
 The LLM is far too slow for danger: even a fast model takes most of a second, and on a 6 GB card a decision takes seconds. So falls, lava and getting hit never go through it. `reflexes.js` checks the body **20 times a second** and acts after a human reaction time (≈420 ms for a Beginner, ≈70 ms for Impossible). It stops the current action, and the LLM hears about it afterwards ("you fell 22 blocks and water-bucket clutched").
@@ -988,7 +1006,7 @@ Everything is saved to `data/brain.json` every 30s and on shutdown, so relations
 ## Knowledge (`knowledge.js`)
 
 The bot knows Minecraft the way an experienced player does:
-- **Know-how:** 189 hand-written notes on progression, tool tiers, ore heights (1.18+), food and farming, brewing ingredients, enchanting, villagers, the Nether and the End, combat items, mob behaviour, dangers and building. The most relevant few are added to each decision prompt based on its goal, task, inventory and surroundings.
+- **Know-how:** 192 hand-written notes on progression, tool tiers, ore heights (1.18+), food and farming, brewing ingredients, enchanting, villagers, the Nether and the End, combat items, mob behaviour, dangers and building. The most relevant few are added to each decision prompt based on its goal, task, inventory and surroundings.
 - **Game data:** precise answers from the server version's own data — recipes ("6 planks (any wood) + 1 iron_ingot → shield"), smelting, which blocks drop an item and the minimum tool, mob drops, stack size, durability, food value and blast resistance.
 - **What every thing is and does** (`itemsense.js`): something useful for every block and item in the version it plays (checked for 1.16.5, 1.20.4, 1.21.4 and 26.1):
   - what it is and does: containers, each villager's workstation, redstone parts, lights, climbable, falling and harmful blocks, crops, ores, tools, armor, dyes, templates, potion ingredients;

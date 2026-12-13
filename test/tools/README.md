@@ -13,8 +13,8 @@ These tools are for **live** checks against a local test server.
 | `mock-ollama.js` | A stand-in for Ollama. It replays decisions from a JSON script (entries may carry `goal`, `subgoal`, `goalStatus`), gives canned chat answers, a fixed plan for the planner, and fight check-ins that stop when the opponent said sorry. It returns realistic timing fields and logs every prompt to `mock-ollama.log`. `DELAY_MS` makes it slow. |
 | `mock-ollama.js` as the Claude API | The same stand-in also answers `POST /v1/messages` and `GET /v1/models/<id>`: set `"llm": { "provider": "anthropic", "url": "http://localhost:11499", "apiKey": "mock-key", "model": "claude-haiku-5-5" }`. It reports the system prompt as read from the cache after the first time. Nothing reaches the real API. |
 | `test-server.js` | A throwaway local server (flying-squid): superflat world, everyone is op. |
-| `test-player.js` | A second player, "Tester", with modes `idle`, `sneak`, `dig` and `chat`. |
-| `harness.js` | Drives the real Agent through the scenarios `typing`, `sight`, `hearing`, `nametags`, `fall` (`LEVEL=mediocre` etc.) and `startle`. |
+| `test-player.js` | A second player, "Tester", with modes `idle`, `sneak`, `dig`, `chat` and `chase`. |
+| `harness.js` | Drives the real Agent through the scenarios `typing`, `sight`, `hearing`, `nametags`, `fall` (`LEVEL=mediocre` etc.), `startle`, `place`, `craft`, `flee`, `hide` (`METHOD=burrow` etc.), `scaffold` (`CASE=`), `stations` and `camera`. Tick-by-tick traces: `HTRACE=1` (hide), `FTRACE=1` (flee), `TRACE=<label>` / `TRACE2=<label>` (camera). |
 
 ## Running a scenario
 
@@ -63,6 +63,11 @@ Here `my-script.json` is a list of actions like `[{ "name": "mineBlock", "args":
 | nametags | Identified in the open → "name tag through wall" while standing → "last seen" then gone when sneaking → not perceived when invisible. |
 | fall | Teleported 25 blocks up with slime blocks: Mediocre places a slime block on the landing spot and bounces (no damage); Beginner just falls. flying-squid deals no fall damage, so health always stays 20. |
 | startle | Punched from behind: Beginner turns roughly toward the Tester (~70° off) and looks around; Advanced and Impossible face the Tester within 0.2 s. A serious hit puts the sword in hand. |
+| flee | Chased by the Tester (walked by `/tp`, 4 blocks a second): 18–20 s, 76–84 blocks, all of it in one direction, the chaser 16 blocks behind. The old retreat: 58 blocks, direction of travel turned 323°. |
+| hide | On a dirt platform with 24 dirt: burrow 4.8 s, box 5.6 s, wall 6.7 s, tree 5.2–5.8 s; shut on all sides, `stayHidden`, then `comeOut` with its blocks back. |
+| scaffold | A 4-high wall in the way: no blocks 11.6 s (digs), spare blocks 3.0 s (places 4), saved blocks 10.6 s (places none), saved but hunted 2.5 s (places 3). |
+| stations | Its own table and a furnace it passed are remembered; from 44 blocks away it walks back to the table instead of making another. The craft itself fails here (no table windows). |
+| camera | A straight walk, a walk with a corner, digging six blocks, standing: degrees turned, separate movements, quick reversals, ticks over 25°. |
 
 ## flying-squid quirks (what it can't test)
 
@@ -79,4 +84,6 @@ flying-squid is a partial server, so some things need a real server.
   - `/give` of the same item twice concatenates counts as text ("64" + "64" = 6464).
   
   Use 1.16.5 for live tests unless you specifically need 1.21 items (mace, wind charges); `/give` and block placement do work on 1.21.4.
+- **Item counts are text:** `/give` keeps the count as a string, so a pickup or a second give appends to it ("16" + 1 = "161"), and over 127 the server throws while placing a block (the item goes, no block appears). `test-server.js` turns counts into numbers.
+- **`/summon <mob>` works** (the mob has no AI). **A `/tp` of ~60 blocks** lands outside the loaded chunks: walk there instead.
 - **Teleport timing:** `/tp` lands a moment late, so scripts that depend on positions should wait after teleporting.
