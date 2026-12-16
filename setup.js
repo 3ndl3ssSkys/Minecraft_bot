@@ -12,7 +12,7 @@ const path = require('path')
 const readline = require('readline')
 const { execFileSync, spawnSync } = require('child_process')
 const { DEFAULT_CONFIG } = require('./index.js')
-const { LEVELS, LABELS } = require('./intelligence')
+const { LEVELS, LABELS, levelName } = require('./intelligence')
 
 const FILE = path.join(__dirname, 'config.local.json')
 
@@ -63,8 +63,8 @@ async function main () {
     console.log(`  Made a custom personality from that, built on "${base}" (traits: ${personality.traits.join(', ')}).`)
   }
   console.log(`\nSkill levels: ${LEVELS.join(', ')}`)
-  const levelAnswer = (await ask('How good a player', old.intelligence?.level || 'mediocre')).toLowerCase()
-  let level = LEVELS.find((l) => l === levelAnswer) || LEVELS.find((l) => levelAnswer.startsWith(l.slice(0, 4)) || LABELS[l].toLowerCase() === levelAnswer)
+  const levelAnswer = (await ask('How good a player', levelName(old.intelligence?.level) || 'mediocre')).toLowerCase()
+  let level = levelName(levelAnswer) || LEVELS.find((l) => levelAnswer.startsWith(l.slice(0, 4)) || LABELS[l].toLowerCase() === levelAnswer)
   if (!level) { console.log(`  (unknown level "${levelAnswer}", using mediocre)`); level = 'mediocre' }
 
   // Which model.

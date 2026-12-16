@@ -14,7 +14,7 @@ These tools are for **live** checks against a local test server.
 | `mock-ollama.js` as the Claude API | The same stand-in also answers `POST /v1/messages` and `GET /v1/models/<id>`: set `"llm": { "provider": "anthropic", "url": "http://localhost:11499", "apiKey": "mock-key", "model": "claude-haiku-5-5" }`. It reports the system prompt as read from the cache after the first time. Nothing reaches the real API. |
 | `test-server.js` | A throwaway local server (flying-squid): superflat world, everyone is op. A third argument `stone` puts 30 blocks of stone under the grass (`node test/tools/test-server.js 25565 1.16.5 stone`; the ground is then at y 32). |
 | `test-player.js` | A second player, "Tester", with modes `idle`, `sneak`, `dig`, `chat` and `chase`. |
-| `harness.js` | Drives the real Agent through the scenarios `typing`, `sight`, `hearing`, `nametags`, `fall` (`LEVEL=mediocre` etc.), `startle`, `place`, `craft`, `flee`, `hide` (`METHOD=burrow` etc.), `scaffold` (`CASE=`), `stations`, `camera`, `dig` and `zoo` (`MOBS=zombie,cow`, `WAIT=90`). Tick-by-tick traces: `HTRACE=1` (hide), `FTRACE=1` (flee), `TRACE=<label>` / `TRACE2=<label>` (camera). |
+| `harness.js` | Drives the real Agent through the scenarios `typing`, `sight`, `hearing`, `nametags`, `fall` (`LEVEL=mediocre` etc.), `startle`, `place`, `craft`, `flee`, `hide` (`METHOD=burrow` etc.), `scaffold` (`CASE=`), `stations`, `camera`, `dig`, `mine` (`WAY=`, `LAYOUT=`, `ORE=`, `MINUTES=`, `COUNT=`, `BACK=1`, `TIMES=1`, `TRAPDOORS=1`) and `zoo` (`MOBS=zombie,cow`, `WAIT=90`). Tick-by-tick traces: `HTRACE=1` (hide), `FTRACE=1` (flee), `TRACE=<label>` / `TRACE2=<label>` (camera). |
 
 ## Running a scenario
 
@@ -69,6 +69,7 @@ Here `my-script.json` is a list of actions like `[{ "name": "mineBlock", "args":
 | stations | Its own table and a furnace it passed are remembered; from 44 blocks away it walks back to the table instead of making another. The craft itself fails here (no table windows). |
 | camera | A straight walk, a walk with a corner, digging six blocks, standing: degrees turned, separate movements, quick reversals, ticks over 25°. |
 | dig | On the `stone` test world: `mineBlock stone` fails (it is buried, nothing in sight), `stripMine stone` digs down and comes back with cobblestone (6 in 28.6 s). Crafting the pickaxe after it fails here (no table windows). |
+| mine | On the `stone` test world with an iron pickaxe, one `stripMine` call with the pattern asked for: staircase 9 levels in 24 s; spiral 9 levels (two steps, a turn); 2x1 shaft 11 levels then tunnel in 42 s, `BACK=1` up from y 21 to y 30 in 6.5 s; branch 65 blocks in 80 s; poke 44–57 blocks in 60 s; crawl (level `master`, `TRAPDOORS=1`) 35 blocks of 1x1 tunnel in 47 s. `TIMES=1` logs every dig (gap, on the ground or not, the game's dig time). |
 | zoo | Ten creatures summoned in a row in front of the bot, for looking at them in the viewer. flying-squid puts summoned creatures a few blocks up in the air and they don't move. |
 
 ## flying-squid quirks (what it can't test)
@@ -89,3 +90,4 @@ flying-squid is a partial server, so some things need a real server.
 - **Item counts are text:** `/give` keeps the count as a string, so a pickup or a second give appends to it ("16" + 1 = "161"), and over 127 the server throws while placing a block (the item goes, no block appears). `test-server.js` turns counts into numbers.
 - **`/summon <mob>` works** (the mob has no AI). **A `/tp` of ~60 blocks** lands outside the loaded chunks: walk there instead.
 - **Teleport timing:** `/tp` lands a moment late, so scripts that depend on positions should wait after teleporting.
+- **Trapdoors:** it places every trapdoor the same way whatever half of the block was clicked, and doesn't open them. The `mine` scenario's `TRAPDOORS=1` puts the block state a vanilla server would give in with `/setblock` (lower half, facing by the clicked face, open after a click).

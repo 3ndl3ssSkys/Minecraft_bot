@@ -10,6 +10,7 @@
  *
  *   npm run progress                         every knowledge level, every kind of country, 20 worlds each
  *   npm run progress -- --tier 4 --biome plains --seeds 50 --minutes 240 --chooser noisy --verbose
+ *   npm run progress -- --table "iron pickaxe"      (one line per knowledge level; --recipes known leaves recipe knowledge out)
  *
  * The world is areas the size of what it can see. Each has what its kind of country usually shows (trees, bare
  * stone, ore in a cliff, animals) and runs out as it is used; `explore` walks to the next one. Under the ground
@@ -23,6 +24,9 @@ const { Autopilot } = require('../basics')
 const { SMELTING } = require('../knowledge')
 const { NEEDS, DEPTHS, mineDepth } = require('../skills')
 const { materialRank, MATERIAL_RANK } = require('../util')
+const mining = require('../mining')
+const { SIMPLE: KNOWN_BASIC, MEDIOCRE: KNOWN_TOOLS } = require('../recipes')
+const prep = require('../prep')
 
 const BIOMES = {
   forest: { log: 1, stone: 0.25, coal_ore: 0.12, iron_ore: 0.04, cow: 0.3, sheep: 0.3, pig: 0.35, chicken: 0.3, short_grass: 0.9, sand: 0.15, gravel: 0.2, sweet_berry_bush: 0.04 },
@@ -257,24 +261,51 @@ class World {
     return ok()
   }
 
-  do_stripMine ({ ore = 'diamond', minutes = 3, count = 8 }, ok, fail) {
+  /**
+   * A dig, block by block (mining.js says how it gets down and works the level, and what each block costs). Each
+   * block dug has a chance of showing a vein: VEINS gives the chance over about a hundred blocks at the ore's best
+   * level, half of that elsewhere. With a count it stops when it has gained that many, like the real skill.
+   */
+  do_stripMine ({ ore = 'diamond', minutes = 3, count }, ok, fail) {
     if (!NEEDS[ore]) return fail('INVALID_ARGS', ore)
     if (this.pick() < (MATERIAL_RANK[NEEDS[ore]] ?? 0)) { this.spend(1); return fail('NO_SUITABLE_TOOL', `${ore} needs a ${NEEDS[ore]} pickaxe`) }
+    const wasUnder = this.under
     this.under = true
     this.lit = false
-    if (ore === 'stone') { this.give('cobblestone', count); this.spend(20 + count * 4); return ok() }
-    // Where it tunnels (skills.mineDepth): at the ore's best level the vein chance is whole, elsewhere half.
-    if (!this.mine || this.mine.ore !== ore) this.mine = { ore, startY: 68 }
+    const blockSec = mining.digSecondsFor(this.pick()) + 0.45 // the game's pause between blocks, and bringing the crosshair over
+    if (ore === 'stone') { const n = count ?? 8; this.give('cobblestone', n); this.spend(6 * (3 * blockSec + 0.75) + n * blockSec); return ok() }
+    if (!this.mine || this.mine.ore !== ore) this.mine = { ore, startY: 68, y: wasUnder && this.mine ? this.mine.y : 68, plan: null }
+    const m = this.mine
     const best = DEPTHS.modern[ore]
-    const y = mineDepth({ ore, best, startY: this.mine.startY, tier: this.tier })
-    const right = Math.abs(y - best) <= 12 || (ore === 'coal' || ore === 'copper')
+    const target = mineDepth({ ore, best, startY: m.startY, tier: this.tier })
+    if (!m.plan) m.plan = mining.choose({ tier: this.tier, ore, minutes, depth: Math.max(0, m.y - target), blocks: this.inv.cobblestone || 0, rnd: this.rnd(), trapdoor: this.has(/_trapdoor$/), canCrawl: true })
+    const way = mining.WAYS[m.plan.way]
+    const lay = mining.LAYOUTS[m.plan.layout]
     const [p, item, a, b] = VEINS[ore]
-    this.give('cobblestone', this.int(14, 26))
-    if (this.rnd() < (right ? p : p * 0.5) * Math.min(1.5, minutes / 3 + 0.35)) this.give(item, this.int(a, b))
-    // Whatever else shows in the tunnel walls.
-    if (ore !== 'coal' && this.rnd() < 0.35) this.give('coal', this.int(2, 6))
-    if (ore !== 'iron' && y < 60 && this.pick() >= 1 && this.rnd() < 0.25) this.give('raw_iron', this.int(1, 4))
-    this.spend(minutes * 60)
+    const rate = -Math.log(1 - Math.min(0.95, p)) / 100 // veins per block dug, at the best level
+    const had = this.inv[item] || 0
+    let left = minutes * 60
+    let dug = 0
+    this.counts.digs = (this.counts.digs || 0) + 1
+    while (left > 0 && !(count != null && (this.inv[item] || 0) - had >= count)) {
+      const down = m.y > target
+      const n = down ? way.dug : lay.dug
+      const cost = n * blockSec + (down ? (m.plan.way === 'shaft' || m.plan.way === 'straight' ? 0.45 : 0.75) : m.plan.layout === 'crawl' ? 0.8 : 0.5)
+      // New rock looked at for the digging: a tunnel shows 3 blocks for each one dug, poke holes and a crawl 4,
+      // a shaft a little less than stairs.
+      const shown = down ? (m.plan.way === 'shaft' ? 0.85 : m.plan.way === 'straight' ? 0.7 : 1) : (lay.seen / lay.dug) / 3
+      const right = Math.abs(m.y - best) <= 12 || ore === 'coal' || ore === 'copper'
+      if (down) m.y--
+      dug += n
+      left -= cost
+      if (this.rnd() < 1 - Math.exp(-rate * (right ? 1 : 0.5) * n * shown)) { const got = this.int(a, b); this.give(item, got); left -= got * (blockSec + 0.4) }
+      // Whatever else shows in the walls.
+      if (ore !== 'coal' && this.rnd() < 0.0043 * n) this.give('coal', this.int(2, 6))
+      if (ore !== 'iron' && m.y < 60 && this.pick() >= 1 && this.rnd() < 0.0029 * n) this.give('raw_iron', this.int(1, 4))
+    }
+    this.give('cobblestone', Math.min(dug, 48))
+    this.counts.dug = (this.counts.dug || 0) + dug
+    this.spend(minutes * 60 - left)
     return ok()
   }
 
@@ -299,7 +330,7 @@ class World {
 }
 
 /** One made-up life: what it reached and when (minutes), where its jobs ended, what it spent its time on. */
-function play ({ registry, tier = 4, biome = 'forest', seed = 1, minutes = 180, chooser = 'first', verbose = false }) {
+function play ({ registry, tier = 4, biome = 'forest', seed = 1, minutes = 180, chooser = 'first', verbose = false, recipes = 'level' }) {
   const w = new World({ registry, biome, seed, tier })
   const pickRnd = rng(seed * 7919 + 13)
   const auto = new Autopilot()
@@ -310,6 +341,25 @@ function play ({ registry, tier = 4, biome = 'forest', seed = 1, minutes = 180, 
   const note = (id, good) => { if (!id) return; if (good) fails.delete(id); else fails.set(id, [...(fails.get(id) || []).filter((t) => w.clock - t < 300), w.clock]) }
   const say = (...a) => { if (verbose) console.log(`  [${(w.clock / 60).toFixed(1)} min]`, ...a) }
   let job = null
+  // Which recipes it knows to begin with, by knowledge (recipes.js): none, the wood basics, tools and a furnace, all.
+  const learned = new Set()
+  const knows = (item) => recipes === 'known' || tier >= 3 || learned.has(item) || (tier >= 2 ? KNOWN_TOOLS.test(item) : tier >= 1 ? KNOWN_BASIC.test(item) : false)
+  // A recipe it doesn't know (recipes.js): it tries things in the grid until it has it (Brain.helpStep).
+  const workOut = (item) => {
+    const tries = tier >= 2 ? w.int(3, 9) : tier >= 1 ? w.int(6, 18) : w.int(10, 30) // educated guesses, or at random
+    w.spend(tries * 3)
+    learned.add(item)
+    w.counts.workedOut = (w.counts.workedOut || 0) + 1
+    say(`works out how to make ${item} (${tries} tries)`)
+  }
+  const prepAt = {}
+  const jobFor = (opt) => {
+    const name = opt.action.args.itemName
+    const j = newJob(name, opt.action.args.count || 1, { now: w.clock * 1000 })
+    j.item = name === 'food' ? foodTarget(w.mobs(), { near: w.near(), inv: w.inv }) : name === 'bed' ? bedTarget(w.inv) : name
+    j.option = opt.id
+    return j
+  }
   let swordTried = false
   let steps = 0
   let idle = 0
@@ -318,12 +368,16 @@ function play ({ registry, tier = 4, biome = 'forest', seed = 1, minutes = 180, 
     mark()
     const now = w.clock * 1000
     if (job) {
-      const move = obtainMove(job, { inv: w.inv, near: w.near(), registry, knows: () => true, mobs: w.mobs(), worn: Object.values(w.equipped), now })
+      const move = obtainMove(job, { inv: w.inv, near: w.near(), registry, knows, mobs: w.mobs(), worn: Object.values(w.equipped), now, tier })
+      if (move.unknown && recipes !== 'known') { workOut(move.unknown); continue }
       if (move.stop || move.unknown) {
         say(move.stop || `doesn't know ${move.unknown}`)
         if (!move.ok) stops.push(String(move.stop || `unknown ${move.unknown}`).replace(/\d+/g, 'N'))
         note(job.option, Boolean(move.ok))
+        // A trip that waited for this kit (Brain.prepareFirst) goes ahead now, kit or not.
+        const after = job.after
         job = null
+        if (after) { if (after.action.name === 'obtainItem') job = jobFor(after) ; else { const r = w.act(after.action.name, after.action.args); say(`then: ${after.id} → ${after.action.name} → ${r.ok ? 'ok' : r.code}`); note(after.id, r.ok) } }
         continue
       }
       job.steps++
@@ -335,6 +389,8 @@ function play ({ registry, tier = 4, biome = 'forest', seed = 1, minutes = 180, 
     }
     const a = auto.step({ inventory: w.inv, nearbyBlocks: w.near() }, now)
     if (a) {
+      // The ladder's crafts need their recipes like any other (and what goes into them: planks, sticks, a table).
+      if (a.name === 'craftItem' && recipes !== 'known') for (const item of ['oak_planks', 'stick', 'crafting_table', a.args.itemName]) if (!knows(item)) workOut(item)
       const r = w.act(a.name, a.args)
       say(`ladder: ${a.name} ${JSON.stringify(a.args)} → ${r.ok ? 'ok' : r.code}`)
       auto.onResult({ source: 'auto', action: a }, r, w.clock * 1000)
@@ -346,11 +402,21 @@ function play ({ registry, tier = 4, biome = 'forest', seed = 1, minutes = 180, 
     const opts = options(v).filter((o) => failed(o.id) < 3).map((o, i) => ({ o, i, f: failed(o.id) })).sort((x, y) => (x.f > 0) - (y.f > 0) || x.i - y.i).map((x) => x.o)
     if (!opts.length) { idle++; w.act('explore', { distance: 32 }); say('nothing on the menu: a look around'); continue }
     const opt = chooser === 'noisy' && pickRnd() < 0.3 ? opts[Math.floor(pickRnd() * opts.length)] : opts[0]
+    // What a player of this knowledge gets together before a trip (Brain.prepareFirst → prep.js): one thing, and not
+    // again for ten minutes per kind of trip.
+    const trip = prep.tripOf(opt.action, { inv: w.inv })
+    if (trip && w.clock - (prepAt[trip] ?? -1e9) >= 600) {
+      const need = prep.missingKit(trip, { inv: w.inv, tier, quick: prep.firstIron(opt.action, { tier, pickRank: w.pick() }), food: w.food, rare: prep.rareDig(opt.action) })[0]
+      if (need) {
+        prepAt[trip] = w.clock
+        job = jobFor({ id: null, action: { name: 'obtainItem', args: { itemName: need.item, count: need.count } } })
+        job.after = opt
+        say(`before going: ${need.why}`)
+        continue
+      }
+    }
     if (opt.action.name === 'obtainItem') {
-      const name = opt.action.args.itemName
-      job = newJob(name, opt.action.args.count || 1, { now })
-      job.item = name === 'food' ? foodTarget(w.mobs(), { near: w.near(), inv: w.inv }) : name === 'bed' ? bedTarget(w.inv) : name
-      job.option = opt.id
+      job = jobFor(opt)
       say(`menu: ${opt.id} → get ${job.count} ${job.item}`)
       continue
     }
@@ -365,9 +431,9 @@ function play ({ registry, tier = 4, biome = 'forest', seed = 1, minutes = 180, 
 const median = (xs) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[Math.floor((s.length - 1) / 2)] : null }
 
 /** Many lives of one kind: per milestone how many got there and the median minute, and the commonest dead ends. */
-function survey ({ registry, tier, biome, seeds = 20, minutes = 180, chooser = 'first' }) {
+function survey ({ registry, tier, biome, seeds = 20, minutes = 180, chooser = 'first', recipes = 'level' }) {
   const runs = []
-  for (let s = 1; s <= seeds; s++) runs.push(play({ registry, tier, biome, seed: s * 101 + tier * 7, minutes, chooser }))
+  for (let s = 1; s <= seeds; s++) runs.push(play({ registry, tier, biome, seed: s * 101 + tier * 7, minutes, chooser, recipes }))
   const rows = MILESTONES.map(([name]) => { const t = runs.map((r) => r.reached[name]).filter((x) => x !== undefined); return { name, share: t.length / runs.length, median: median(t) } })
   const stops = {}
   for (const r of runs) for (const s of r.stops) stops[s] = (stops[s] || 0) + 1
@@ -382,10 +448,23 @@ function main () {
   const seeds = Number(arg('seeds', 20))
   const minutes = Number(arg('minutes', 180))
   const chooser = arg('chooser', 'first')
-  if (process.argv.includes('--verbose')) { console.log(play({ registry, tier: tiers[0], biome: biomes[0], seed: Number(arg('seed', 1)), minutes, chooser, verbose: true })); return }
+  const recipes = arg('recipes', 'level') // 'known': everyone knows every recipe (the planning alone)
+  // --table "iron pickaxe": one line per knowledge level, the median minute in each kind of country.
+  const table = arg('table')
+  if (table) {
+    const all = arg('tier') !== undefined ? tiers : [0, 1, 2, 3, 4, 5, 6, 7]
+    console.log(`${table}: median minute it is reached (${seeds} worlds each, chooser ${chooser}, recipes ${recipes}); "-" = under half got there in ${minutes} min`)
+    console.log(`  knowledge  ${biomes.map((b) => b.padStart(7)).join(' ')}`)
+    for (const tier of all) {
+      const cells = biomes.map((biome) => { const r = survey({ registry, tier, biome, seeds, minutes, chooser, recipes }).rows.find((x) => x.name === table); return (r && r.share >= 0.5 ? String(r.median) : '-').padStart(7) })
+      console.log(`  ${String(tier).padStart(9)}  ${cells.join(' ')}`)
+    }
+    return
+  }
+  if (process.argv.includes('--verbose')) { console.log(play({ registry, tier: tiers[0], biome: biomes[0], seed: Number(arg('seed', 1)), minutes, chooser, recipes, verbose: true })); return }
   for (const tier of tiers) {
     for (const biome of biomes) {
-      const s = survey({ registry, tier, biome, seeds, minutes, chooser })
+      const s = survey({ registry, tier, biome, seeds, minutes, chooser, recipes })
       console.log(`\nknowledge ${tier}, ${biome} (${seeds} worlds, ${minutes} min, chooser ${chooser}) — walks to new country: ${s.explores}, went hungry in ${s.starved}`)
       console.log('  ' + s.rows.filter((r) => r.share > 0).map((r) => `${r.name} ${Math.round(r.share * 100)}%${r.median !== null ? ` @${r.median}` : ''}`).join(' | '))
       for (const [text, n] of s.stops) console.log(`    ${n}× ${text}`)

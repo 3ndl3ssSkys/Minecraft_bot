@@ -2331,7 +2331,7 @@ class ActionExecutor {
       // Shut in somewhere (hide.js): only what can be done without leaving; and the way out only then.
       const hidden = Boolean(this.bot?._hidden)
       if (hidden ? !HIDDEN_OK.has(name) : (name === 'stayHidden' || name === 'comeOut')) return false
-      if (name === 'hide' && (this.intel?.level?.('survival') ?? 3) < 1 && !(this.places?.tricks || []).length) return false // nobody showed it yet
+      if (name === 'hide' && (this.intel?.level?.('survival') ?? 3) < 1 && !(this.places?.tricks || []).some((t) => !String(t).startsWith('mine:'))) return false // nobody showed it yet
       if (enabledActions?.length && !enabledActions.includes(name)) return false
       if (disabledActions?.includes(name)) return false
       // Lobby tools only where they make sense: menus when one is open or on a network, commands on networks.

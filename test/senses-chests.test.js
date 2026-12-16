@@ -23,13 +23,38 @@ assert.deepEqual(parsePluginChat('[Member] Steve: anyone got iron?'), { user: 'S
 assert.equal(parsePluginChat('Alex -> me: psst').whisper, true)
 
 console.log('\n== intelligence gates ==')
-for (const level of ['beginning', 'mediocre', 'advanced', 'hardcore', 'master', 'impossible']) {
+for (const level of ['beginning', 'mediocre', 'advanced', 'elite', 'master', 'impossible']) {
   const i = new Intelligence(() => ({ level, learn: false }), {})
   const p = i.combatProfile()
   const abil = ['crit', 'strafe', 'wtap', 'axeVsShield', 'combo', 'throwPotions', 'pearlEscape', 'cobweb', 'maceBasic', 'maceGood', 'seeThroughWalls'].filter((a) => p.can(a))
   console.log(level.padEnd(11), `reaction ${p.reactionMs}ms aim±${p.aimErrorDeg.toFixed(1)}° miss ${(p.missChance * 100).toFixed(0)}% | ${abil.join(' ')}`)
 }
 assert(!new Intelligence(() => ({ level: 'advanced', learn: true, maxLearnedLevels: 3 }), { xp: { combat: 9999 } }).can('maceBasic'))
+// The sixth level is "elite"; its old name, "hardcore", is the same level (a config written before the rename still loads).
+{
+  const { LEVELS, LABELS, MINDSETS, levelName } = require(R + 'intelligence.js')
+  assert.deepEqual(LEVELS, ['beginning', 'simple', 'mediocre', 'complicated', 'advanced', 'elite', 'master', 'impossible'])
+  assert.equal(LABELS.elite, 'Elite')
+  assert.ok(MINDSETS.elite && !MINDSETS.hardcore)
+  assert.equal(levelName('hardcore'), 'elite')
+  assert.equal(levelName(' Elite '), 'elite')
+  assert.equal(levelName('nonsense'), null)
+  const old = new Intelligence(() => ({ level: 'hardcore', learn: false }), {})
+  assert.deepEqual([old.name, old.baseIndex, old.label], ['elite', 5, 'Elite'])
+  assert.ok(old.can('maceBasic') && !old.can('maceGood'), 'under Master')
+  assert.ok(old.knowledgeTier() < new Intelligence(() => ({ level: 'master', learn: false }), {}).knowledgeTier())
+  const { loadConfig } = require(R + 'index.js')
+  const fs = require('fs'); const os = require('os')
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'lvl-')), 'c.json')
+  fs.writeFileSync(file, JSON.stringify({ intelligence: { level: 'hardcore' } }))
+  const said = []
+  const before = process.env.BOT_CONFIG
+  process.env.BOT_CONFIG = file
+  const cfg = loadConfig({ info: (m) => said.push(m), warn: (m) => said.push(m), debug () {}, error () {} })
+  if (before === undefined) delete process.env.BOT_CONFIG; else process.env.BOT_CONFIG = before
+  assert.equal(cfg.intelligence.level, 'elite')
+  assert.ok(said.some((m) => /called "elite" now/.test(m)), 'and it says so once')
+}
 
 console.log('\n== chest classification ==')
 // Fake world: a map of blocks, signs, players.

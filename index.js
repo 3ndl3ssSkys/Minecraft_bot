@@ -61,12 +61,14 @@ const { installNaturalStop, installSmoothPaths, installBodies, installDoors, ins
 const { installSwimming, attachMoves: attachWaterMoves } = require('./swim')
 const { installHands } = require('./hands')
 const { installVanillaClient } = require('./vanilla')
+const { installPose } = require('./pose')
+const mining = require('./mining')
 const { materialRank } = require('./util')
 const { TaskManager, KINDS: TASK_KINDS, EFFORTS, RISKS } = require('./tasks')
 const combat = require('./combat')
 const knowledge = require('./knowledge')
 const building = require('./building')
-const { Intelligence, LEVELS: IQ_LEVELS, LABELS: IQ_LABELS } = require('./intelligence')
+const { Intelligence, LEVELS: IQ_LEVELS, LABELS: IQ_LABELS, levelName } = require('./intelligence')
 const { Senses } = require('./senses')
 const { ContainerIntel, signText } = require('./containers')
 const { Reflexes, avoidHazards } = require('./reflexes')
@@ -173,7 +175,7 @@ const DEFAULT_CONFIG = {
   // Named server profiles: `node index.js --server friend1` merges servers.friend1 into "server".
   servers: {},
   personality: 'friendly', // preset name from ./personalities, or an inline object
-  // How good a player it is: beginning | simple | mediocre | complicated | advanced | hardcore | master | impossible
+  // How good a player it is: beginning | simple | mediocre | complicated | advanced | elite | master | impossible
   intelligence: {
     level: 'mediocre',
     learn: true, // improve with experience (beginners improve a lot, masters barely)
@@ -308,6 +310,7 @@ const DEFAULT_CONFIG = {
     straightPaths: true, // across open ground it walks straight lines at any angle instead of block-to-block zigzags
     pushedByOthers: true, // players and creatures push it like they push any player (it doesn't walk through people)
     closeDoors: true, // closes the doors it opened behind it: nearly always at home and in villages, sometimes elsewhere
+    crawling: true, // drops into a crawl where there is no room to stand, like a player since 1.14 (a trapdoor closed on it: the 1x1 mining tunnel)
     lively: true, // looks around while walking and shifts about when standing (a step, a crouch, a flick through the hotbar)
     // The game client's own habits (vanilla.js): the end-of-tick and key-state packets, an arm swing on every tick of
     // mining and the pause between blocks, slow walking while eating or blocking, no keys while the inventory is
@@ -773,6 +776,12 @@ function loadConfig (log) {
     config.obedience.whoCanInstruct = { everyone: 'everyone', owners: 'owners', nobody: 'nobody' }[user.behavior.obeyPlayers] || 'everyone'
   }
 
+  // A level's old name (the sixth level was "hardcore" until it became "elite") still loads.
+  if (!IQ_LEVELS.includes(config.intelligence.level) && levelName(config.intelligence.level)) {
+    const now = levelName(config.intelligence.level)
+    log.info(`intelligence.level "${config.intelligence.level}" is called "${now}" now (same level). To update your settings: npm run set -- intelligence.level ${now}`)
+    config.intelligence.level = now
+  }
   if (!IQ_LEVELS.includes(config.intelligence.level)) {
     log.warn(`Unknown intelligence.level "${config.intelligence.level}" (use ${IQ_LEVELS.join(', ')}); using mediocre.`)
     config.intelligence.level = 'mediocre'
@@ -2697,7 +2706,7 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
 
       case 'iq':
       case 'intelligence': {
-        const level = (rest[0] || '').toLowerCase()
+        const level = levelName(rest[0]) || (rest[0] || '').toLowerCase()
         const intel = agent.intelligence
         if (!level) return reply(`intelligence: ${intel.describe()}${config.intelligence.learn ? ' (learning)' : ''}. levels: ${IQ_LEVELS.join(', ')}`)
         if (level === 'learn') { const r = agent.applySetting('intelligence.learn', rest[1] ?? 'on', username); return reply(r.ok ? `learning ${r.value ? 'on' : 'off'}.` : r.error) }
@@ -2853,6 +2862,7 @@ const SETTABLE = {
   'behavior.straightPaths': BOOL,
   'behavior.pushedByOthers': BOOL,
   'behavior.closeDoors': BOOL,
+  'behavior.crawling': BOOL,
   'behavior.lively': BOOL,
   'behavior.hotbar': BOOL,
   'behavior.imprecise': BOOL,
@@ -2902,7 +2912,8 @@ function setPath (obj, key, value) {
 function parseSetting (key, raw) {
   const spec = SETTABLE[key]
   if (!spec) return { error: `"${key}" can't be changed in game.` }
-  const v = typeof raw === 'string' ? raw.trim() : raw
+  let v = typeof raw === 'string' ? raw.trim() : raw
+  if (key === 'intelligence.level') v = levelName(v) || v // a level's old name ("hardcore") is the same level
   switch (spec.type) {
     case 'number': {
       const n = typeof v === 'number' ? v : Number(String(v).replace('%', '')) / (String(v).endsWith('%') ? 100 : 1)
@@ -3452,11 +3463,17 @@ function instructionFromText (text) {
   const oreWord = t.match(/\b(iron|diamonds?|gold|coal|redstone|lapis|copper|emeralds?)\b/)?.[1]
   const ore = oreWord?.replace(/s$/, '')
   const down = /\b(mine|dig|go|head|tunnel|stair ?case|stairs?)\b[^.!?]*\b(down|deeper|underground|below)\b|\bstair ?case\b|\b(strip|branch) ?min(e|ing)\b|\bgo mining\b/.test(t)
+  // "dig a spiral staircase", "2x1 shaft", "branch mine": the pattern they named goes along (mining.fromText).
+  const how = mining.fromText(t)
+  const shaped = Boolean(how.way || (how.layout && how.layout !== 'tunnel')) && /\b(dig|mine|mining|make|do|go|start)\b/.test(t)
   const seek = /\b(look|search|find|hunt|get|mine|dig|grab|collect|gather)\b/.test(t)
   if (ore && (seek || down)) {
-    return { kind: 'other', description: `${down ? 'mine down and ' : ''}look for ${ore}`.slice(0, 80), item: ORE_ITEMS[ore], count: 3, effort: 'medium', risk: 'low', plan: { name: 'stripMine', args: { ore, minutes: 3 }, needs: `${ORE_PICKAXE[ore]}_pickaxe` } }
+    return { kind: 'other', description: `${down ? 'mine down and ' : ''}look for ${ore}`.slice(0, 80), item: ORE_ITEMS[ore], count: 3, effort: 'medium', risk: 'low', plan: { name: 'stripMine', args: { ore, minutes: 3, ...how }, needs: `${ORE_PICKAXE[ore]}_pickaxe` } }
   }
-  if (down) return { kind: 'other', description: 'mine down (staircase, like a player)', item: '', count: 0, effort: 'medium', risk: 'low', plan: { name: 'stripMine', args: { ore: 'iron', minutes: 3 }, needs: 'stone_pickaxe' } }
+  if (down || shaped) {
+    const label = [how.way && mining.WAYS[how.way].label, how.layout && mining.LAYOUTS[how.layout].label].filter(Boolean).join(', then ') || 'staircase, like a player'
+    return { kind: 'other', description: `mine down (${label})`.slice(0, 80), item: '', count: 0, effort: 'medium', risk: 'low', plan: { name: 'stripMine', args: { ore: 'iron', minutes: 3, ...how }, needs: 'stone_pickaxe' } }
+  }
   return null
 }
 
@@ -3985,7 +4002,9 @@ ${said ? `${name} just said: ${said}
     const picks = bot.inventory.items().filter((i) => /_pickaxe$/.test(i.name) && i.maxDurability)
     const best = picks.sort((a, b) => b.maxDurability - a.maxDurability)[0]
     const worn = best && (best.maxDurability - (best.durabilityUsed || 0)) / best.maxDurability < 0.12 && picks.length === 1 ? best.name : null
-    const need = prep.missingKit(trip, { inv, tier: agent.intelligence.knowledgeTier(), creative: /creative|spectator/.test(bot.game?.gameMode || ''), pickWorn: worn })[0]
+    const tier = agent.intelligence.knowledgeTier()
+    const pickRank = Math.max(-1, ...picks.map((i) => materialRank(i.name)))
+    const need = prep.missingKit(trip, { inv, tier, creative: /creative|spectator/.test(bot.game?.gameMode || ''), pickWorn: worn, quick: prep.firstIron(decision.action, { tier, pickRank }), food: bot.food, rare: prep.rareDig(decision.action), canCrawl: Boolean(bot._pose?.can()) })[0]
     if (!need) return decision
     this.prepAt[trip] = Date.now()
     this.startObtain(need.item, need.count)
@@ -4231,7 +4250,8 @@ ${said ? `${name} just said: ${said}
       mobs: this.mobsAround(s),
       can: (name) => tools.includes(name),
       worn: ['head', 'torso', 'legs', 'feet', 'off-hand'].map((d) => safe(() => bot.inventory.slots[bot.getEquipmentDestSlot(d)]?.name)).filter(Boolean),
-      goBack: (name) => this.goBack(placesKind(name) || placesKind(o.item), o)
+      goBack: (name) => this.goBack(placesKind(name) || placesKind(o.item), o),
+      tier: agent.intelligence.knowledgeTier()
     })
     if (move.stop) return stop(move.stop, Boolean(move.ok))
     if (move.unknown) return { ...this.helpStep(move.unknown), source: 'obtain' }
@@ -5154,6 +5174,14 @@ class Agent {
     if (trick && !hide.knows(trick, this.intelligence.level('survival'), this.places.tricks)) {
       this.places.tricks.push(trick)
       this.memory.addEvent('learned', `${from ? `${from} told you` : 'You learned'} a way to get safe when you can't run: ${hide.METHODS[trick].text}.`)
+      this.learning.markDirty()
+    }
+    // "stand between two blocks and mine one side at a time": a way of digging it didn't know (mining.js).
+    const dig = mining.learnFromText(text)
+    if (dig && !mining.knows(dig.slice(5), this.intelligence.level('knowledge'), this.places.tricks)) {
+      this.places.tricks.push(dig)
+      const p = mining.WAYS[dig.slice(5)] || mining.LAYOUTS[dig.slice(5)]
+      this.memory.addEvent('learned', `${from ? `${from} told you` : 'You learned'} a way of mining: ${p.label}.`)
       this.learning.markDirty()
     }
     // "press f3 to see your coords": the words-based fact matching can't see "f3", so check it directly.
@@ -6118,6 +6146,8 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
     installSmoothPaths(bot, { enabled: () => config.behavior.straightPaths !== false })
     installBodies(bot, { enabled: () => config.behavior.pushedByOthers !== false })
     installClicks(bot, { enabled: () => config.behavior.imprecise !== false })
+    // Crawling where there is no room to stand (pose.js): the game's own rule, which the library leaves out.
+    installPose(bot, { enabled: () => config.behavior.crawling !== false && bot.game?.gameMode !== 'spectator' })
     // Swimming (swim.js): head under and sprint across water, up for air, treading when it waits, diving for things
     // on the bottom. Installed after the keyboard layer: it reads the keys as that layer leaves them each tick.
     installSwimming(bot, {

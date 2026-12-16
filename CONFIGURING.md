@@ -207,7 +207,7 @@ You can also put the whole object inline: `"personality": { "name": "...", ... }
 ```
 
 - **`intelligence.level`:**
-  - the levels are `beginning`, `simple`, `mediocre`, `complicated`, `advanced`, `hardcore`, `master` and `impossible`;
+  - the levels are `beginning`, `simple`, `mediocre`, `complicated`, `advanced`, `elite`, `master` and `impossible` (`elite` was called `hardcore` before; the old name still works);
   - it sets what it knows, how well it fights, moves and builds, and which saves its reflexes know;
   - with `learn` on it improves with practice. A beginner can eventually pass a master, slowly.
   - in game: `!iq master`, `!iq learn off`.
@@ -425,7 +425,7 @@ Falls, lava, drowning and being hit are handled instantly in code, at its skill 
 All of these are on by default. Turn one off if it gets in the way, in `config.local.json` or in game with `!set`:
 
 ```json
-"behavior": { "naturalStops": true, "straightPaths": true, "lively": true, "imprecise": true, "swimming": "auto", "pushedByOthers": true, "closeDoors": true, "hotbar": true, "craftByHand": true, "menuTime": true, "watchWhileBusy": true },
+"behavior": { "naturalStops": true, "straightPaths": true, "lively": true, "imprecise": true, "swimming": "auto", "pushedByOthers": true, "closeDoors": true, "hotbar": true, "craftByHand": true, "crawling": true, "menuTime": true, "watchWhileBusy": true },
 "senses": { "fieldOfView": true }
 ```
 
@@ -441,6 +441,7 @@ All of these are on by default. Turn one off if it gets in the way, in `config.l
 | `behavior.vanillaClient` | sends what the real game sends each tick, pauses between blocks, slows down while eating, stands still in menus | the library's own behaviour |
 | `behavior.aimedHits` | a hit needs the crosshair on the target | every attack counts, wherever it looks |
 | `behavior.craftByHand` | clicks ingredients into the grid and waits for the result | Mineflayer's instant craft first |
+| `behavior.crawling` | drops into a crawl when there is no room to stand (a trapdoor closed on it, a one-block tunnel) | always 1.8 blocks tall: no 1x1 tunnels |
 | `behavior.menuTime` | menus take time, more for beginners | no waiting in menus |
 | `behavior.watchWhileBusy` | notices a monster coming while it works | reacts between actions or when hit |
 | `senses.fieldOfView` | sees only what is on its screen | sees all around |

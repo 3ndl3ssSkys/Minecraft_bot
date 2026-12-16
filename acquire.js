@@ -262,6 +262,30 @@ function haveOf (o, inv, registry, worn = []) {
  *   goBack?: (name: string) => object|null, worn?: string[] (item names it has on), now?: number }} c
  * @returns {{ stop: string, ok?: boolean }|{ unknown: string }|{ step: { name, args, why, then? } }}
  */
+/**
+ * Wood to take down a mine, while there are trees to take it from: enough for sticks, a crafting table and a little
+ * to burn (two logs' worth). Once per job. Trees in sight are chopped; from knowledge 4 it also walks back to trees
+ * it remembers. Null when it carries enough or there is none to be had.
+ */
+function woodBefore (o, c) {
+  if (o.wooded) return null
+  const inv = c.inv || {}
+  const sum = (re) => Object.entries(inv).filter(([n]) => re.test(n)).reduce((a, [, n]) => a + (Number(n) || 0), 0)
+  const worth = sum(/_(log|stem|wood|hyphae)$/) * 4 + sum(/_planks$/) + (inv.stick || 0) / 2 + (inv.crafting_table ? 4 : 0) + ((inv.coal || 0) + (inv.charcoal || 0) > 0 ? 2 : 0)
+  if (worth >= 8) return null
+  const tree = Object.keys(c.near || {}).find((n) => /_(log|stem)$/.test(n) && !/^stripped_/.test(n))
+  if (tree) {
+    o.wooded = true
+    return { name: 'mineBlock', args: { blockType: tree, count: Math.max(1, Math.ceil((8 - worth) / 4)) }, why: 'wood for sticks, a table and the furnace before going down: there are no trees underground' }
+  }
+  if ((c.tier ?? 0) >= 4 && !o.woodTrip) {
+    o.woodTrip = true
+    const back = c.goBack?.('oak_log')
+    if (back) return { ...back, why: 'back to the trees for wood before going down' }
+  }
+  return null
+}
+
 function obtainMove (o, c) {
   const { inv, registry } = c
   const now = c.now ?? Date.now()
@@ -280,8 +304,21 @@ function obtainMove (o, c) {
     o.fails = 0
     const back = c.goBack?.(pend.args.blockType)
     if (back) return { step: back }
+    // Someone new to the game doesn't know that ore is under their feet wherever they stand: they go looking for
+    // some to be seen (a cliff, a cave mouth) before it occurs to them to dig. Stone is another matter.
+    const looks = ore === 'stone' ? 0 : [3, 2][c.tier ?? 7] || 0
+    if ((o.oreLooks || 0) < looks) {
+      o.oreLooks = (o.oreLooks || 0) + 1
+      return { step: { name: 'explore', args: { distance: 40 }, why: `looking for ${ore} ore showing somewhere (a cliff, a cave)` } }
+    }
     if (++o.digs > 6) return { stop: `You dug for ${ore} for a long while and found none.` }
-    const args = ore === 'stone' ? { ore, count: Math.max(4, Math.min(16, Number(pend.args.count) || 8)), minutes: 2 } : { ore, minutes: 2 }
+    // Someone who has been down a mine before takes wood along: sticks, a table and something to burn are all up here.
+    const wood = ore !== 'stone' && (c.tier ?? 0) >= 3 ? woodBefore(o, c) : null
+    if (wood) { o.digs--; return { step: wood } }
+    // An ore dig ends when it has what the job needs (stripMine's count), not when its minutes run out.
+    const args = ore === 'stone'
+      ? { ore, count: Math.max(4, Math.min(16, Number(pend.args.count) || 8)), minutes: 2 }
+      : { ore, minutes: (c.tier ?? 0) >= 4 ? 3 : 2, count: Math.max(1, Math.min(32, Number(pend.args.count) || 3)) }
     return { step: { name: 'stripMine', args, why: ore === 'stone' ? 'no stone in sight: digging down to it' : `no ${ore} ore in sight: digging down for some` } }
   }
   if (o.fails >= 2) {
@@ -323,4 +360,4 @@ function obtainResult (o, action, result, now = Date.now()) {
   }
 }
 
-module.exports = { nextAcquireStep, foodTarget, bedTarget, readyFood, digFor, newJob, haveOf, obtainMove, obtainResult, MOB_DROPS, MEATS }
+module.exports = { nextAcquireStep, foodTarget, bedTarget, readyFood, digFor, newJob, haveOf, obtainMove, obtainResult, woodBefore, MOB_DROPS, MEATS }

@@ -326,7 +326,7 @@ Falls, lava, drowning and being hit are handled instantly in code, at the bot's 
 ```json
 "intelligence": { "level": "mediocre", "learn": true }
 ```
-Levels: `beginning`, `simple`, `mediocre`, `complicated`, `advanced`, `hardcore`, `master`, `impossible`. Beginners learn as they go. Mace PvP starts at `hardcore`.
+Levels: `beginning`, `simple`, `mediocre`, `complicated`, `advanced`, `elite`, `master`, `impossible`. Beginners learn as they go. Mace PvP starts at `elite` (called `hardcore` before; the old name still works).
 
 ### How it thinks
 

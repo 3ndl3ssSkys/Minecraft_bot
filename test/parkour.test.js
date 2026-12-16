@@ -38,21 +38,21 @@ assert.equal(at('complicated', J(5)), 0)
 assert.ok(at('complicated', J(3, 1)) > 0.8, 'complicated: up to 3 onto a higher block')
 assert.equal(at('complicated', J(4, 1)), 0)
 assert.ok(at('advanced', J(4, 1)) > 0 && at('advanced', J(4, 1)) < 0.6, 'advanced: sometimes 4 onto a higher block')
-assert.ok(at('hardcore', J(4, 1)) > 0.7)
+assert.ok(at('elite', J(4, 1)) > 0.7)
 assert.equal(at('complicated', J(5, 0, 1)), 0)
 assert.ok(at('advanced', J(5, 0, 1)) > 0 && at('advanced', J(5, 0, 1)) < 0.6, 'advanced: sometimes 5 block jumps')
 assert.equal(at('complicated', J(5)), 0, 'a flat 5-block jump (a 4-block gap) needs the hop before it, which complicated does not know')
 assert.ok(at('advanced', J(5)) > 0 && at('advanced', J(5)) < 0.6, 'advanced: sometimes, with a hop along the run-up')
-assert.ok(at('hardcore', J(5)) > 0.85, 'hardcore: a hop, then the 4-block gap')
-assert.equal(at('hardcore', J(5, 0, 0, { runUp: 2 })), 0, 'no room for the hop: not attempted')
+assert.ok(at('elite', J(5)) > 0.85, 'elite: a hop, then the 4-block gap')
+assert.equal(at('elite', J(5, 0, 0, { runUp: 2 })), 0, 'no room for the hop: not attempted')
 assert.equal(at('master', J(6)), 0, 'a flat 5-block gap stays out of reach')
 assert.ok(at('impossible', J(6, 0, 1)) > 0.9, 'impossible: 6 with a drop, on hop speed')
-assert.ok(at('hardcore', J(5, 0, 1)) > 0.9, 'hardcore is reliable')
+assert.ok(at('elite', J(5, 0, 1)) > 0.9, 'elite is reliable')
 assert.ok(at('advanced', J(3, 0, 0, { odd: true })) > 0.8 && at('complicated', J(3, 0, 0, { odd: true })) < 0.2, 'odd-height blocks need advanced')
 assert.equal(at('master', J(4, 0, 0, { diag: true })) > 0.9, true)
-assert.equal(at('complicated', J(4, 0, 0, { diag: true })), 0, 'diagonals are hardcore and up')
+assert.equal(at('complicated', J(4, 0, 0, { diag: true })), 0, 'diagonals are elite and up')
 assert.equal(mk('impossible').skill.chance(J(6, 0, 1)) > 0 || mk('impossible').skill.chance(J(6, 0, 1), { potion: true }) > 0.5, true, 'impossible uses a Speed potion for 6')
-for (const lv of ['beginning', 'mediocre', 'complicated', 'hardcore', 'impossible']) console.log(' ', lv.padEnd(12), mk(lv).skill.describe())
+for (const lv of ['beginning', 'mediocre', 'complicated', 'elite', 'impossible']) console.log(' ', lv.padEnd(12), mk(lv).skill.describe())
 
 console.log('== Forward jumps onto a higher block get longer with level ==')
 assert.ok(TIERS.every((x, i) => i === 0 || x.upD >= TIERS[i - 1].upD) && TIERS[0].upD === 0 && TIERS[1].upD === 2)
@@ -86,7 +86,7 @@ const rate = async (level, k, dy = 0, n = 30, x0 = -4.5) => {
   return ok / n
 }
 ;(async () => {
-  const table = [['beginning', 2], ['simple', 2], ['mediocre', 3], ['complicated', 4], ['hardcore', 4]]
+  const table = [['beginning', 2], ['simple', 2], ['mediocre', 3], ['complicated', 4], ['elite', 4]]
   for (const [lv, k] of table) {
     const r = await rate(lv, k)
     console.log(' ', lv.padEnd(12), `${k}-block jump:`, Math.round(r * 100) + '%')
@@ -96,7 +96,7 @@ const rate = async (level, k, dy = 0, n = 30, x0 = -4.5) => {
   assert.ok(await rate('mediocre', 2, 1) >= 0.85)
   assert.ok(await rate('complicated', 3, 1) >= 0.85, 'complicated: 3 blocks forward onto a higher block')
   assert.ok(await rate('complicated', 4, 1) >= 0.5, 'a 4-block jump up one is hard but doable at complicated')
-  assert.ok(await rate('hardcore', 5, -1) >= 0.9, 'hardcore makes 5-block jumps with a drop')
+  assert.ok(await rate('elite', 5, -1) >= 0.9, 'elite makes 5-block jumps with a drop')
   assert.equal(await rate('mediocre', 4, 0, 10) >= 0.5, true, 'physics allows 4 blocks; the tier just does not attempt it')
 
   console.log('== The hop before a 4-block gap (found by looking ahead on its own physics) ==')
@@ -109,13 +109,13 @@ const rate = async (level, k, dy = 0, n = 30, x0 = -4.5) => {
     for (let n = 0; n < 45; n++) { hop = hop || (foresee(bot, j, { hold: true, delay: n }) && n); single = single ?? (foresee(bot, j, { delay: n }) ? n : null) }
     assert.ok(hop !== null && hop !== false, 'some tick of the run-up starts a hop that carries it over')
     console.log('  from 4.5 blocks back: hop from tick', hop, single === null ? '(no plain jump works from here)' : `(plain jump only at tick ${single})`)
-    const hard = await rate('hardcore', 5, 0, 30, -5)
+    const hard = await rate('elite', 5, 0, 30, -5)
     const master = await rate('master', 5, 0, 30, -7)
     // Measured over six runs of 30: 80-97%, about 89% on average. 90 tries and a bar well under that, so chance
     // doesn't fail the test (30 tries against 85% failed one run in three).
     const six = await rate('impossible', 6, -1, 90, -6)
     const low = await rate('complicated', 5, 0, 30, -5)
-    console.log(`  flat 4-block gap: hardcore ${Math.round(hard * 100)}%, master ${Math.round(master * 100)}%, complicated (no hop) ${Math.round(low * 100)}%; 5-block gap one lower: impossible ${Math.round(six * 100)}%`)
+    console.log(`  flat 4-block gap: elite ${Math.round(hard * 100)}%, master ${Math.round(master * 100)}%, complicated (no hop) ${Math.round(low * 100)}%; 5-block gap one lower: impossible ${Math.round(six * 100)}%`)
     assert.ok(hard >= 0.9 && master >= 0.9, 'the hop makes the 4-block gap reliable')
     assert.ok(six >= 0.75, `a 5-block gap with a drop, on hop speed (got ${six})`)
     assert.ok(low < 0.6, 'without the hop it is the one-tick jump from the edge')

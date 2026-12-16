@@ -1077,7 +1077,7 @@ function availableStyles (bot, intel) {
   if (can('shieldBlock')) out.push('cautious')
   if (kit.axe && kit.sword && can('combo')) out.push('comboAxe')
   if ((kit.bow || kit.crossbow) && kit.arrows > 0 && can('bow')) out.push('ranged')
-  if (kit.mace && kit.windCharge && can('maceBasic')) out.push('mace') // hardcore players and up only
+  if (kit.mace && kit.windCharge && can('maceBasic')) out.push('mace') // elite players and up only
   return out
 }
 

@@ -91,6 +91,19 @@ Every outside source this project has drawn on, with a short note on what was ta
 | [Defeating a Nether fortress (Minecraft Fandom)](https://minecraft.fandom.com/wiki/Tutorials/Defeating_a_Nether_fortress) | Fortress layout, blaze spawners, nether wart rooms, how to fight there. |
 | [Which mobs spawn in a Nether fortress (Sportskeeda)](https://sportskeeda.com/minecraft/which-mobs-can-spawn-minecraft-nether-fortress) | Fortress spawn list, wither skeletons. |
 
+## Mining patterns
+
+Used for mining.js (which patterns exist, the spacing between side tunnels, the trapdoor and water ways into a 1x1 tunnel). The numbers here are community rules of thumb, not measurements of ours.
+
+| Source | What was used |
+| --- | --- |
+| [Mining efficiently in Minecraft (dummies.com)](https://dummies.com/games/mining-efficiently-in-minecraft) | Staircase and branch mining as the standard patterns; never digging straight down. |
+| [Most Efficient Branch Mining Technique (Seegras blog)](https://seegras.discordia.ch/Blog/?p=945) | Spacing between side tunnels: 2 blocks between sees everything, 3 digs less for nearly the same ore. |
+| [A community document on mining methods](https://docs.google.com/document/d/1qudAuIZ3fghZeDAlrDYd_6F0csL0_HcARDO1LPu5Dfs/export?format=pdf), search digest only | Branch mining, poke holes and their ore-per-block comparisons. |
+| [5 best mining methods (Sportskeeda)](https://www.sportskeeda.com/minecraft/5-best-mining-methods-minecraft) | Strip, branch and poke-hole mining side by side. |
+| [Minecraft crawl guide (Sportskeeda)](https://www.sportskeeda.com/minecraft/minecraft-crawl-guide-bedrock-java-edition) and [How to crawl in Minecraft (Beebom)](https://beebom.com/how-crawl-minecraft) | Getting into a crawl with a trapdoor (or by swimming into a one-block gap), and 1x1 tunnels dug from a crawl. |
+| The 2x1 shaft, the spiral staircase, how a body picks its pose (1.8 / 1.5 / 0.6 high), from memory and from the user's description | Not checked against the game's source; the crawl was only run against the test server with the trapdoor's result played in. |
+
 ## Human aim and movement
 
 Used for `look.js` (mouse movement by level) and `scripts/analyze-motion.js`.

@@ -1478,6 +1478,68 @@ Nothing can be measured about "smart" without something to measure, so `npm run 
 
 **Next for the user:** `git pull`, `npm install`, `npm start -- --viewer` (the first start fetches the game files, a few MB). Say what in the view is off, and send the console output of a session with the model and level it ran with.
 
+## 54. Iron first, the ways players dig, crawling, and Hardcore becomes Elite
+
+The user: "yes, build that" (iron right after the stone pickaxe from about Advanced up, digging at once, the bed and extra food after), "change the name of Hardcore to Elite, because Hardcore is a skill, where if it dies at all it fails (does not ever want to die, but its skilled at surviving and fighting), Elite is under Master in true knowledge. How good is the camera movement, and how does the bot act?", then "does it know common mining patters that players use? (staircase, 2x1 standing in the middle and going straight down mining one side at a time, straight down, strip mine, 1x1 strip mine using trapdoor or water to get into the hole, tunneling, etc) and why choose each?" and "Oh and spiral".
+
+### Iron first
+
+- **Order by knowledge** (strategy.js): from knowledge 3 the iron pickaxe comes before the bed, from 4 before the stack of food too. Real hunger and nightfall stay urgent.
+- **Night without a bed** (`night_mine`): with a pickaxe and knowledge 3+, it goes underground and mines till morning instead of sitting in a hole.
+- **The dig** (acquire.js `obtainMove`): knowledge 0 and 1 first look around for ore showing (3 and 2 looks); knowledge 3+ takes wood along first (`woodBefore`: sticks, a table and fuel are all up top); the dig is counted (`stripMine { ore, count }` stops when it has what the job needs).
+- **The kit** (prep.js): before the first dig for iron, Advanced and up pack nothing (`firstIron`, `quick`), unless hungry with nothing to eat.
+- **A bug found on the way:** Mineflayer's dig time is five times longer while not on the ground, and each staircase step started its first dig while still dropping onto the new step. A staircase level took about 5 s; with a wait for the landing it takes about 2.7 s.
+- **The benchmark** (`npm run progress -- --table "iron pickaxe"`) now digs block by block with the pattern chosen, and counts the recipes a level has to work out. Median minute to the iron pickaxe over 30 made-up worlds, forest / plains / hills / taiga / desert:
+
+| Knowledge | Before | Now |
+| --- | --- | --- |
+| 0 Beginning | 10–25 (it assumed every recipe known) | 24 / 24 / 25 / 25 / 31 |
+| 1 Simple | | 27 / 30 / 27 / 27 / 34 |
+| 2 Mediocre | | 23 / 24 / 22 / 14 / 28 |
+| 3 Complicated | | 9 / 13 / 9 / 8 / 19 |
+| 4 Advanced | 10.6–25.4 | 4.8 / 6.6 / 5.4 / 4.8 / 9.2 |
+| 5 Elite | | 4.8 / 7.2 / 4.5 / 4.9 / 10.3 |
+| 6 Master | | 4.9 / 6.9 / 4.2 / 4.5 / 11.9 |
+| 7 Impossible | 15.7–23.3 | 4.4 / 6.1 / 4.4 / 4.3 / 9.5 |
+
+  Diamond pickaxe: knowledge 2 in 69–81 min, 3–7 in 57–75 (was 75–88 at knowledge 4). Iron armour: 43–59 min from knowledge 3. These are estimates from a model with no monsters, falls or routes.
+
+### The ways players dig (mining.js, skills.js `stripMine`)
+
+| Pattern | Known from | What it is | Why pick it |
+| --- | --- | --- | --- |
+| staircase | 0 | one forward, one down, three blocks a level | walk back out, nothing needed, never drops into anything |
+| straight down | 0 (as a mistake) | the block under its feet | a Beginner does it about a third of the time; from knowledge 1 it knows not to and says why |
+| spiral | 1 | two steps, turn, around a pillar | a mine by the base (home within 24 blocks): one entrance that is easy to find again |
+| 2x1 shaft | 2 | stands on the line between two blocks, digs one, looks under it, digs the other | a long way down (20+ levels): two blocks a level instead of three, and it sees what is under one before the other lets it down; back up by pillaring on the cobblestone |
+| tunnel | 0 | a straight 2-high tunnel | common ore in big veins (coal, iron, copper): any tunnel runs into it |
+| branch mine | 2 | a corridor with side tunnels, 2 blocks of rock between (3 from knowledge 4) | ores that hide (diamonds, redstone, lapis, gold) |
+| poke holes | 4 | one-block holes at head height, 4 deep, both sides, every third block | nearly the rock a branch shows for a third of the digging |
+| 1x1 crawl tunnel | 5 | a trapdoor on the lower half of the block ahead at head height, opened, stepped under, closed: it crawls and digs one block ahead | long digs for rare ores: half the digging and pickaxe wear; needs a wooden trapdoor and 1.14+ |
+
+- `mining.choose` returns the way, the layout, the reason for each and the reason against the others; `stripMine` puts that line in its result ("How: a 2x1 shaft down (...), then a corridor with poke holes (...)"), so the model and chat replies can say why.
+- **Asked for or explained in chat:** "dig a spiral staircase", "do a 2x1 shaft", "branch mine for diamonds" become `stripMine` with `way` / `layout` (requests.js, `instructionFromText`). A pattern it doesn't know by level, it says so; explained in chat ("stand in the middle of two blocks and mine one side then the other"), it is learnt (`places.tricks`, `mine:<name>`).
+- **Safety in the shaft:** it must be standing on the line before the first block goes (otherwise that is digging straight down); water, lava or a drop under the first block ends the shaft and stairs take over.
+- **Crawling** (pose.js, `behavior.crawling`): the game's rule (no room to stand or crouch → a 0.6-high body at sneaking speed, up again when there is room), which Mineflayer doesn't have.
+- **The kit:** from Elite, a dig for something rare makes a trapdoor first when it carries the wood (`prep.rareDig`, `trapdoorFor`).
+- **Knowledge:** 8 notes on digging by level (knowledge.js, now 200).
+- **Not built:** the water way into a 1x1 tunnel (it knows of it, as a note).
+
+**Live on flying-squid 1.16.5** (a stone world, iron pickaxe, harness `mine`): staircase 9 levels in 24 s (was 45 s); spiral 9 levels, two steps then a turn; 2x1 shaft 11 levels then tunnel in 42 s, and back up from y 21 to y 30 in 6.5 s; branch 65 blocks in 80 s with two 12-block side tunnels; poke 44–57 blocks in 60 s; crawl at Master with the test playing the trapdoor in: 35 blocks of 1x1 tunnel in 47 s. flying-squid can't place a trapdoor by the half clicked or open one, so that step is unverified against a real server.
+
+### Hardcore becomes Elite
+
+The sixth level is `elite` now (`intelligence.LEVELS`, label "Elite", under Master). `hardcore` in a config, in `!iq`, in `!set` or in a saved setting still means the same level (`intelligence.levelName`); the bot says so once at start. The game's hardcore mode (one life) keeps its name everywhere. The one-life way of playing the user described (never wants to die, skilled at surviving and fighting) is **offered, not built**.
+
+### The two questions
+
+- **Camera:** measured only on the 1.16.5 test server (§52: a straight 40-block walk turns 86–220° in all with no tick over 25°; a flee 181–455° where it was 1,859°). Nobody has watched it on the vanilla server since those changes.
+- **How it acts:** known from the design and test runs; the user's long session (§52) is the only real observation, and it was before §52–54.
+
+**Checked:** `npm test` (61 files; new `test/mining.test.js`: choices and reasons by level, chat, notes, the crawl on prismarine-physics, iron-first order, the counted dig, the kit, the benchmark's order of levels). **Not checked:** anything on the vanilla 26.1 server or with a real model; a real cave or lava under a shaft; the trapdoor step and crawl positions against a real server.
+
+**Next for the user:** `git pull`, `npm install`, `npm start`. Watch the first ten minutes (does it go for iron), ask it to "dig a 2x1 shaft" or "branch mine for diamonds", and send the console output with the model and level.
+
 ## Where it stands now
 
 **Next for the user:**
@@ -1486,7 +1548,7 @@ Nothing can be measured about "smart" without something to measure, so `npm run 
 2. Restart Ollama so the `setx` settings apply.
 3. `npm run doctor`, to see the new real timings with the compact prompt.
 4. The local test server is the vanilla 26.1 one (START-HERE step 4: Java 25, Mojang's `server.jar`, EULA, `online-mode=false` on that fresh world only).
-5. `npm start`, then join and talk to it. For §52, watch it meet a zombie and a skeleton without a sword, get chased until it shuts itself in, get past a wall with dirt in its pockets, craft twice in one area, and look at zombies and villagers in the viewer (§53: the view now draws from the game's own files; say what looks off); then send the log and say which model and level it ran with. For §49, watch it tread water, fight (does it hit, does it crit), mine a row of blocks, and say what looks off. For §48, lead it across a lake and ask it to mine something under water; watch it set off, dig and strafe. For §47, watch how it moves: walk with it, stand next to it, talk to it while it works, walk into it, and let it craft at a table (nothing should be left in the grid). Things from §45 worth trying first: put it in a boat and ask it to sail somewhere; give it a spear and spar; ask it to stay under water.
+5. `npm start`, then join and talk to it. For §54, watch the first ten minutes (from Advanced up it should go for iron right after the stone pickaxe), and ask it to "dig a 2x1 shaft", "dig a spiral staircase" or "branch mine for diamonds". For §52, watch it meet a zombie and a skeleton without a sword, get chased until it shuts itself in, get past a wall with dirt in its pockets, craft twice in one area, and look at zombies and villagers in the viewer (§53: the view now draws from the game's own files; say what looks off); then send the log and say which model and level it ran with. For §49, watch it tread water, fight (does it hit, does it crit), mine a row of blocks, and say what looks off. For §48, lead it across a lake and ask it to mine something under water; watch it set off, dig and strafe. For §47, watch how it moves: walk with it, stand next to it, talk to it while it works, walk into it, and let it craft at a table (nothing should be left in the grid). Things from §45 worth trying first: put it in a boat and ask it to sail somewhere; give it a spear and spar; ask it to stay under water.
 6. Measure the models you have, with Andy-4-micro for comparison: `ollama pull sweaterdog/andy-4:micro-q8_0`, then `npm run compare-models -- qwen3:4b-instruct qwen3:1.7b sweaterdog/andy-4:micro-q8_0`.
 7. For good training data: `npm run record -- --server localhost:25565 --level advanced`, join `localhost:25566`, play, say `goal: ...` in chat (TRAINING.md). Then `npm run analyze-motion`.
 8. For fights (§50): record a few with a friend on the test server the same way, or with Replay Mod on other servers and `npm run record -- --replay "<file>.mcpr"`. Then `npm run analyze-pvp`, and `npm run set -- behavior.pvpProfile data/training/motion/pvp.json`.

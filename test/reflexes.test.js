@@ -74,7 +74,7 @@ console.log('ok')
 
 console.log('\n== who knows which saves ==')
 const all = [{ name: 'water_bucket', count: 1 }, { name: 'ender_pearl', count: 4 }, { name: 'oak_boat', count: 1 }, { name: 'slime_block', count: 2 }, { name: 'cobblestone', count: 32 }]
-for (const level of ['beginning', 'simple', 'mediocre', 'complicated', 'advanced', 'hardcore', 'master', 'impossible']) {
+for (const level of ['beginning', 'simple', 'mediocre', 'complicated', 'advanced', 'elite', 'master', 'impossible']) {
   const b = fakeBot({ items: all })
   const r = new Reflexes(fakeAgent(level, b), {})
   const l = predictLanding(b)

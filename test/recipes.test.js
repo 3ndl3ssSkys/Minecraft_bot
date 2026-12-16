@@ -17,7 +17,7 @@ assert.ok(!kn('beginning', 'oak_planks') && !kn('beginning', 'stick') && !kn('be
 assert.ok(kn('simple', 'oak_planks') && kn('simple', 'stick') && kn('simple', 'crafting_table') && !kn('simple', 'wooden_pickaxe'))
 assert.ok(kn('mediocre', 'wooden_pickaxe') && kn('mediocre', 'stone_pickaxe') && kn('mediocre', 'furnace') && !kn('mediocre', 'iron_pickaxe') && !kn('mediocre', 'bucket') === false)
 assert.ok(!kn('mediocre', 'diamond_sword') && !kn('mediocre', 'piston'))
-for (const lv of ['complicated', 'advanced', 'hardcore', 'master', 'impossible']) assert.ok(kn(lv, 'piston') && kn(lv, 'diamond_sword'), `${lv} knows every recipe`)
+for (const lv of ['complicated', 'advanced', 'elite', 'master', 'impossible']) assert.ok(kn(lv, 'piston') && kn(lv, 'diamond_sword'), `${lv} knows every recipe`)
 const b0 = book('beginning')
 assert.equal(b0.book.firstUnknown('wooden_pickaxe', { oak_log: 3 }, mc, (id) => require('prismarine-recipe')('1.21.4').Recipe.find(id, null)), 'oak_planks', 'planks come first for a beginner')
 b0.book.learn('oak_planks', { oak_log: 1 }, 'test')

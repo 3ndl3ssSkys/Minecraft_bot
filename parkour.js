@@ -6,7 +6,7 @@
  * "N-block jump" = the landing block is N blocks from the take-off block (N-1 air blocks between).
  * Vertical jumps: standing on a block and jumping forward to a block ONE higher (a jump only clears 1 block of
  * height). Tier field `upD` = the longest forward jump onto a higher block: simple 2, mediocre 2 (sometimes 3),
- * complicated 3, advanced sometimes 4, hardcore 4.
+ * complicated 3, advanced sometimes 4, elite 4.
  *
  * The longest flat jump (a 4-block gap, "5-block jump") is only cleared from the last tick on the edge, or more easily with the
  * speed of a hop just before it. `foresee` runs the bot's own physics ahead to find the tick to press jump (`runJump`, far jumps).
@@ -17,7 +17,7 @@
  *   mediocre    2-3 block jumps, learns sprint jumps (almost always), 2-block (sometimes 3) jumps onto a higher block
  *   complicated up to 4 block jumps, up to 3 onto a higher block, learns ceiling hopping (when it spams it), timed sprint jumps
  *   advanced    sometimes 5 block jumps (with a drop), sometimes 4 onto a higher block, odd-height blocks (slabs, stairs, fences, soul sand...)
- *   hardcore    reliable on nearly everything, diagonals, momentum
+ *   elite       reliable on nearly everything, diagonals, momentum
  *   master      every standard jump players do
  *   impossible  angle-perfect boosts, speed potions, 6 block jumps
  */
@@ -32,7 +32,7 @@ const TIERS = [
   /* 2 mediocre     */ T({ walk: 2, sprint: 3, upD: 2.3, drop: 4, sprintRate: 0.9, momentum: 0, boost: 0, odd: 0, diag: 0, air: 1, timed: 0 }),
   /* 3 complicated  */ T({ walk: 2, sprint: 4, upD: 3, drop: 5, sprintRate: 0.97, momentum: 0.2, boost: 0, odd: 0, diag: 0, air: 1, timed: 1 }),
   /* 4 advanced     */ T({ walk: 2, sprint: 4.4, upD: 3.4, drop: 6, sprintRate: 1, momentum: 0.5, boost: 0, odd: 1, diag: 0, air: 1, timed: 1 }),
-  /* 5 hardcore     */ T({ walk: 2, sprint: 5, upD: 4, drop: 6, sprintRate: 1, momentum: 0.6, boost: 0, odd: 1, diag: 1, air: 1, timed: 1 }),
+  /* 5 elite        */ T({ walk: 2, sprint: 5, upD: 4, drop: 6, sprintRate: 1, momentum: 0.6, boost: 0, odd: 1, diag: 1, air: 1, timed: 1 }),
   /* 6 master       */ T({ walk: 2, sprint: 5, upD: 4, drop: 8, sprintRate: 1, momentum: 0.8, boost: 0, odd: 1, diag: 1, air: 1, timed: 1 }),
   /* 7 impossible   */ T({ walk: 2, sprint: 6, upD: 4, drop: 8, sprintRate: 1, momentum: 0.8, boost: 0, odd: 1, diag: 1, air: 1, timed: 1 })
 ]

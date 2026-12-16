@@ -91,6 +91,9 @@ function options (v) {
     if ((dusk || night) && v.bedKnown && !bedHeld && v.bedDistance > 32 && v.home) add('home', `${night ? "it's night" : 'night is coming'}: back home to your bed (${v.bedDistance} blocks)`, 'moveToBlock', { x: v.home.x, y: v.home.y, z: v.home.z, range: 3 }, true)
     if ((dusk || night) && outdoors) {
       if (bedHeld || (v.bedKnown && !(v.bedDistance > 32))) add('sleep', night ? "it's night: sleep it off" : 'night is coming: get to a bed', 'sleepInBed', {}, night)
+      // No bed, a pickaxe, and it has done this before: the night is for mining. Underground nothing finds it, and
+      // morning comes with ore in its pockets instead of eight minutes spent in a hole.
+      else if (night && pick >= 1 && (v.tier ?? 0) >= 3 && (v.health ?? 20) > 10 && ((v.food ?? 20) > 8 || foodCount > 0)) add('night_mine', "night and no bed: go underground and mine till morning", 'stripMine', { ore: pick >= 2 ? 'diamond' : 'iron', minutes: 4 }, true)
       else if (night || pick < 1) add('shelter', 'night is here and you have no bed: dig in till morning', 'shelter', {}, night)
     }
   }
@@ -192,6 +195,15 @@ function options (v) {
     [5, overworld && v.stronghold && v.endPortalOpen && !v.dragonKilled && dragonMissing.length > 0, 'dragon_kit', `before the dragon: ${dragonMissing[0]?.why}`],
     [5, overworld && v.stronghold && v.endPortalOpen && !v.dragonKilled && !dragonMissing.length && foodCount >= 12, 'the_end', 'ready for the dragon: into the end portal']
   ]
+  // What comes first is knowledge too. Everyone ends up with the same things, but a player who has done this before
+  // goes for iron as soon as the stone pickaxe is in hand (the iron pickaxe is what opens the rest of the game) and
+  // sees to a bed and a stack of food after it; hunger and nightfall still come first when they are real (the urgent
+  // options above). From knowledge 3 the bed waits; from 4 the food stack waits too.
+  if (tier >= 3) {
+    const at = (id) => steps.findIndex((r) => r[2] === id)
+    const [iron] = steps.splice(at('iron_pickaxe'), 1)
+    steps.splice(at(tier >= 4 ? 'food' : 'bed'), 0, iron)
+  }
   let added = 0
   for (const [need, missing, item, why, count] of steps) {
     if (added >= 2 || tier < need || !missing) continue

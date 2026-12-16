@@ -172,6 +172,7 @@
     "straightPaths": true,
     "pushedByOthers": true,
     "closeDoors": true,
+    "crawling": true,
     "lively": true,
     "vanillaClient": true,
     "aimedHits": true,

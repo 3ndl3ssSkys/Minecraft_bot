@@ -13,7 +13,7 @@
  *   mediocre     0.63
  *   complicated  0.78
  *   advanced     0.87
- *   hardcore     0.93
+ *   elite        0.93   (called "hardcore" before; that name still loads)
  *   master       0.97
  *   impossible   1.00
  *
@@ -28,10 +28,20 @@
  */
 
 const spear = require('./spear')
-const LEVELS = ['beginning', 'simple', 'mediocre', 'complicated', 'advanced', 'hardcore', 'master', 'impossible']
+const LEVELS = ['beginning', 'simple', 'mediocre', 'complicated', 'advanced', 'elite', 'master', 'impossible']
+/**
+ * Old names for levels. "hardcore" was the sixth level until it turned out to say the wrong thing: hardcore is
+ * playing on one life, which is a way of playing, not how much someone knows.
+ */
+const ALIASES = { hardcore: 'elite' }
+/** The level a name means (an old name maps to its new one), or null. */
+function levelName (name) {
+  const n = String(name ?? '').trim().toLowerCase()
+  return LEVELS.includes(n) ? n : ALIASES[n] || null
+}
 const LABELS = {
   beginning: 'Beginning', simple: 'Simple', mediocre: 'Mediocre', complicated: 'Complicated',
-  advanced: 'Advanced', hardcore: 'Hardcore Player', master: 'Master', impossible: 'Impossible'
+  advanced: 'Advanced', elite: 'Elite', master: 'Master', impossible: 'Impossible'
 }
 const DOMAINS = ['combat', 'building', 'survival', 'knowledge', 'senses', 'parkour']
 
@@ -58,7 +68,7 @@ const MINDSETS = {
   mediocre: 'You\'re an average casual player: you can mine, craft the usual stuff, smelt, farm a bit and fight normal mobs, but you don\'t know advanced tricks.',
   complicated: 'You\'re a decent player: you know most crafting, smelting, enchanting basics, mob behaviours and how to stay safe underground.',
   advanced: 'You\'re an experienced survival player: efficient mining, brewing, enchanting, villager trading, the Nether, and solid combat habits.',
-  hardcore: 'You\'re a hardcore player: you play near-optimally, know PvP mechanics (crits, w-taps, axe vs shield, combos, mace), speedrun-style strategies and how to survive anything.',
+  elite: 'You\'re an elite player: you play near-optimally, know PvP mechanics (crits, w-taps, axe vs shield, combos, mace), speedrun-style strategies and how to survive anything.',
   master: 'You know everything the game gives normal players: every recipe, mob, structure, drop, potion and mechanic, and you use them well — including precise mace PvP.',
   impossible: 'You know and exploit extremely niche mechanics: tracking players and mobs by sound and particles, entity tracking through walls, reading terrain and biomes to find structures, eye-of-ender triangulation, pearl tricks. If something is possible in the game, you can do it.'
 }
@@ -86,7 +96,7 @@ class Intelligence {
   }
 
   get cfg () { return this.getConfig() }
-  get name () { return LEVELS.includes(this.cfg.level) ? this.cfg.level : 'mediocre' }
+  get name () { return levelName(this.cfg.level) || 'mediocre' }
   get label () { return LABELS[this.name] }
   get baseIndex () { return LEVELS.indexOf(this.name) }
 
@@ -110,7 +120,7 @@ class Intelligence {
   /** Can it do this at all yet? (a beginner has never heard of w-tapping) */
   can (ability, domain = 'combat') {
     // Some things depend on what kind of player it IS, not on practice: mace PvP is for
-    // hardcore players and up (and only masters do it well); packet tricks are impossible-only.
+    // elite players and up (and only masters do it well); packet tricks are impossible-only.
     if (BASE_ONLY.has(ability)) return this.baseIndex >= UNLOCKS[ability]
     return this.level(domain) >= (UNLOCKS[ability] ?? 0)
   }
@@ -161,4 +171,4 @@ class Intelligence {
   toJSON () { return { xp: this.xp } }
 }
 
-module.exports = { Intelligence, LEVELS, LABELS, DOMAINS, UNLOCKS, MINDSETS, skillAt, reactionAt }
+module.exports = { Intelligence, LEVELS, LABELS, ALIASES, levelName, DOMAINS, UNLOCKS, MINDSETS, skillAt, reactionAt }

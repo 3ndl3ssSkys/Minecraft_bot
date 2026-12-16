@@ -36,7 +36,7 @@ const { createDeserializer } = require('minecraft-protocol/src/transforms/serial
 const observe = require('../observe')
 const watch = require('./watch')
 
-const LEVELS = ['beginner', 'mediocre', 'advanced', 'hardcore', 'expert', 'master', 'impossible', 'complicated']
+const LEVELS = ['beginner', 'mediocre', 'advanced', 'elite', 'expert', 'master', 'impossible', 'complicated']
 
 function args (argv) {
   const opt = (name, def) => { const i = argv.indexOf(name); return i >= 0 && argv[i + 1] ? argv[i + 1] : def }
@@ -611,6 +611,7 @@ function main () {
     }).catch((e) => { console.log(`[record] Could not read that recording: ${e.message}`); process.exit(1) })
     return
   }
+  if (opts.level === 'hardcore') opts.level = 'elite' // the level's old name
   if (!LEVELS.includes(opts.level)) { console.log(`--level should be one of: ${LEVELS.join(', ')}`); process.exit(1) }
   const log = (m) => console.log(`[record] ${m}`)
   const server = net.createServer((client) => {

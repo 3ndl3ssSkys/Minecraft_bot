@@ -205,7 +205,7 @@ The bot runs alongside Ollama on any PC that can reach the Minecraft server; it 
 
 **Smarter and faster on a small model:** set `llm.fastModel` (`qwen3:1.7b`) and `OLLAMA_MAX_LOADED_MODELS=2` so chat never waits for a decision (without it, a chat reply now cancels a running decision and the decision restarts after). The decision prompt asks for fewer tokens, the model can promise up to 2 follow-up actions that run without asking again (`next`), a fresh goal is kept for 2 minutes, and its previous thought is fed back to it. A 4B model cannot know real-world events: for that use a hosted model as `fastModel` (see below).
 
-**Parkour skill (`parkour` domain, raised by practice):** beginning = basic 1-gap hops; simple = cleaner, plus a 2-block jump forward onto a block one higher; mediocre = 2-3 block jumps with sprint jumps, 2 (sometimes 3) onto a higher block; complicated = up to 4 block jumps, up to 3 onto a higher block, ceiling hopping, timed sprint jumps; advanced = sometimes 5 (with a drop) and sometimes 4 onto a higher block, odd-height blocks; hardcore = reliable, diagonals; master = every standard jump; impossible = Speed potions and perfect execution. A jump only gains 1 block of height, so "vertical" always means a forward jump onto a block one higher.
+**Parkour skill (`parkour` domain, raised by practice):** beginning = basic 1-gap hops; simple = cleaner, plus a 2-block jump forward onto a block one higher; mediocre = 2-3 block jumps with sprint jumps, 2 (sometimes 3) onto a higher block; complicated = up to 4 block jumps, up to 3 onto a higher block, ceiling hopping, timed sprint jumps; advanced = sometimes 5 (with a drop) and sometimes 4 onto a higher block, odd-height blocks; elite = reliable, diagonals; master = every standard jump; impossible = Speed potions and perfect execution. A jump only gains 1 block of height, so "vertical" always means a forward jump onto a block one higher.
 
 **Recipes by level:** the `knowledge` skill decides what it knows how to craft: beginning knows none (it experiments in the crafting grid or asks players), simple knows planks/sticks/table, mediocre adds wooden and stone tools and common blocks, complicated and above know everything. Whatever it works out is saved. To watch a beginner learn, set `intelligence.level` to `beginning`. "Get me <item>" now plans that exact item (cherry logs means cherry logs).
 
@@ -291,7 +291,8 @@ You can also pin a version with `"server": { "version": "26.1" }`. If you're kic
 | `viewmodels.js` | Repairs for the older browser view's mob models (stretched zombies and sheep, invisible villagers and horses) |
 | `viewworld.js`, `web/view-app.js`, `web/view-mesher.js` | The browser view's own renderer: the game's block files turned into ready shapes, chunk columns with their light, and the page that draws them |
 | `viewassets.js`, `web/view-entities.js` | Creatures in the browser view, from the game's own models |
-| `scripts/progress-sim.js` | `npm run progress`: plays the bot's planning on made-up worlds (no server, no model) and reports how far and how fast it gets at each knowledge level |
+| `mining.js` / `pose.js` | The ways players dig (staircase, spiral, 2x1 shaft, tunnel, branch mine, poke holes, 1x1 crawl tunnel) with when to pick which; the crawl pose the game gives a body with no room to stand |
+| `scripts/progress-sim.js` | `npm run progress`: plays the bot's planning on made-up worlds (no server, no model) and reports how far and how fast it gets at each knowledge level (`-- --table "iron pickaxe"` prints one milestone for every level and kind of country) |
 | `knowledge.js` | Minecraft know-how: facts, item descriptions, "how do I get X" from recipes/loot data |
 | `building.js` | Building designer: terrain reading, site choice, pieces, unique designs, support-aware ordering |
 | `intelligence.js` | Skill levels, the skill curve, ability unlocks, learning |
@@ -476,6 +477,27 @@ This came out of a research pass on how PC players actually play and on 26.1 ([t
 - **Getting out:** the route planner could not leave a pool with sheer sides ("no path"). It now knows two more moves: straight up through water, and from the top of the water onto the bank.
 - **Its limits:** it doesn't fit through one-block gaps under water (a real swimmer does); walking to a coordinate that is under water and picking up sunken items don't dive; a real dive has only run in the physics test (the test server's world is three blocks deep).
 
+### Mining patterns
+
+It digs the way players do, and picks the pattern by what it knows (`mining.js`). Each `stripMine` result says which one it used and why, so it can also tell you in chat.
+
+| Pattern | Known from | What it does | When it picks it |
+| --- | --- | --- | --- |
+| Staircase | Beginning | one block forward and one down, three blocks a level | the default: it can walk back out and never drops into anything |
+| Straight down | Beginning, as a mistake | digs the block it stands on | a Beginner does this about one time in three on a deep dig; from Simple up it knows not to (the block under you may be a cave roof or lava) |
+| Spiral staircase | Simple | two steps, turn, around a pillar | a mine within 24 blocks of its home: the way in stays one spot that is easy to find again |
+| 2x1 shaft | Mediocre | stands on the line between two blocks, digs one, looks under it, digs the other | 20 or more levels down: two blocks a level instead of three, and it sees what is under one block before the other lets it down. It comes back up by pillaring on the cobblestone. Not in the Nether, not with full pockets |
+| Tunnel | Beginning | a straight 2-high tunnel | coal, iron, copper: big veins that any tunnel runs into |
+| Branch mine | Mediocre | a corridor with side tunnels, 2 blocks of rock between them (3 from Advanced) | diamonds, redstone, lapis, gold: ores that hide |
+| Poke holes | Advanced | from a corridor, one-block holes at head height as far as the arm reaches, both sides, every third block | nearly the rock a branch mine shows for a third of the digging |
+| 1x1 crawl tunnel | Elite | puts a trapdoor on the lower half of the block ahead at head height, opens it, steps under and closes it, then crawls and digs one block ahead | long digs for rare ores: half the digging and pickaxe wear. Needs a wooden trapdoor (it makes one first if it carries the wood) and 1.14 or later |
+
+- **Ask for one:** "dig a spiral staircase down", "do a 2x1 shaft", "branch mine for diamonds", "use poke holes". If it doesn't know the pattern at its level it says so and digs the way it knows.
+- **Teach one:** explain it in chat ("stand in the middle of two blocks and mine one side then the other") and it keeps it, whatever its level.
+- **Crawling** (`behavior.crawling`, default on): with no room to stand or crouch, its body drops to a 0.6-block crawl at sneaking speed and gets up again when there is room, as the game does for a player.
+- **Iron first:** from Complicated up it goes for the iron pickaxe before a bed, and from Advanced before stocking up on food too, taking a few logs along and digging at once. Lower levels see to food and a bed first and look around for ore showing before they think of digging. With a pickaxe and no bed, the higher levels spend the night mining underground.
+- The water way into a 1x1 tunnel (sprint-swimming in) is something it knows about but doesn't do yet.
+
 **Crafting by hand** (`crafting.js`, `behavior.craftByHand`): it opens the grid (its own 2x2 or a crafting table), picks an ingredient up and clicks it into its cells one at a time, at a pace that fits its level (a beginner about three clicks a second, an expert up to ten). Then it waits for the server to show what comes out, takes it, puts it away, and repeats.
 - It takes nothing unless the result is the item it wanted, and it always leaves the grid and the cursor empty.
 - A whole stack of one ingredient (logs into planks) goes in with one click, and what wasn't needed comes back at the end.
@@ -534,7 +556,7 @@ Experienced bots understand redstone and the contraptions players build.
 
 ## Intelligence (`intelligence`)
 
-Set `intelligence.level` (or use `!iq <level>`). Every level is better than the one below, but the gains shrink as you go up. The skill curve is concave: a step from Hardcore to Master changes far less than one from Beginning to Simple.
+Set `intelligence.level` (or use `!iq <level>`). Every level is better than the one below, but the gains shrink as you go up. The skill curve is concave: a step from Elite to Master changes far less than one from Beginning to Simple.
 
 | Level | Skill | Plays like | Notable abilities |
 | --- | --- | --- | --- |
@@ -543,13 +565,15 @@ Set `intelligence.level` (or use `!iq <level>`). Every level is better than the 
 | `mediocre` | 0.63 | an average casual player | strafing, shields, parkour, drinking potions, basic mob tactics |
 | `complicated` | 0.78 | a decent player | w-taps, axe vs shield, totem swaps, chasing split slimes |
 | `advanced` | 0.87 | an experienced survival player | axe/sword combos, throwing potions (undead-aware), buffs, pearl escapes |
-| `hardcore` | 0.93 | a hardcore player | cobwebs, water clutches, tracking by sound, **mace PvP (sloppy)** |
+| `elite` | 0.93 | an elite player: near-optimal play, PvP mechanics, speedrun-style routes | cobwebs, water clutches, tracking by sound, **mace PvP (sloppy)** |
 | `master` | 0.97 | knows everything the game gives normal players | **good mace PvP**, all knowledge |
 | `impossible` | 1.00 | exploits niche mechanics; can do almost anything | tracks entities through walls, niche-mechanic knowledge, near-perfect reactions and aim |
 
+`elite` was called `hardcore` until December 2026. A config that still says `hardcore` loads as `elite` (the bot says so once at start). The name changed because hardcore means playing on one life, which is a way of playing and not a measure of what someone knows; on a hardcore **world** the bot is still told it has one life (see Game modes).
+
 What skill changes:
 - **Combat:** reaction time (≈390ms → 60ms), aim error (±13° → 0°), missed swings, cooldown discipline, crit frequency, and which tactics it knows.
-- **Mace PvP:** only for Hardcore and up; good mace PvP only for Master and Impossible. Hardcore's wind-charge launch drifts and it swings early; Master steers onto the target and waits for full falling speed. These are tied to the configured level, so practice doesn't unlock them.
+- **Mace PvP:** only for Elite and up; good mace PvP only for Master and Impossible. Elite's wind-charge launch drifts and it swings early; Master steers onto the target and waits for full falling speed. These are tied to the configured level, so practice doesn't unlock them.
 - **Knowledge:** a Beginner doesn't know how to make a shield or that diamonds need an iron pickaxe; Master knows every recipe, drop chance and block stat; Impossible adds niche mechanics (sound tracking, eye-of-ender triangulation, pearl stasis, slime chunks...).
 - **Building:** a Beginner builds a box with a flat roof and no windows. Each level adds roofs, windows, overhangs, porches and chimneys, up to elaborate designs.
 - **Movement:** parkour and sprinting are skills too.
@@ -954,7 +978,7 @@ The LLM is far too slow for danger: even a fast model takes most of a second, an
 | Ender pearl at the ground | Advanced | costs the pearl's 5 damage |
 | Elytra | Advanced | opens it and glides, keeping the descent slow enough that the game resets the fall |
 | Powder snow bucket, slow falling | Advanced | |
-| Crouch at the edge against knockback | Hardcore | so a hit can't push it off a ledge |
+| Crouch at the edge against knockback | Elite | so a hit can't push it off a ledge |
 | Ladder / vine on a wall, scaffolding | Master | caught on the way down |
 | Boat clutch | Master | places a boat, gets in before landing, breaks it after |
 | Mace smash on a mob below | Master | a mace hit resets fall damage; never a player or someone's pet |
@@ -1286,7 +1310,7 @@ Food that keeps coming, like a player's first farm:
 | `pillarUp` | `height?` — jump-place blocks under itself. Done by itself when surrounded by zombies and hurt. |
 | `climbOut` | `maxHeight?` — out of a pit or hole: pillars up with blocks, or digs a staircase without. Done by itself after two failed moves while walled in. |
 | `bridge` | `direction, length?` — crosses a gap crouched, placing blocks in front. |
-| `stripMine` | `ore?, minutes?` — goes to the best depth for the ore (1.18+ or older worlds; in the Nether `debris` at y 15, `quartz`, `gold`), tunnels 2 high, avoids lava and water, mines ores it uncovers, places torches; continues in the same direction next time. |
+| `stripMine` | `ore?, minutes?, count?, way?, layout?` — goes to the best depth for the ore (1.18+ or older worlds; in the Nether `debris` at y 15, `quartz`, `gold`) by the way down it picks (`staircase`, `spiral`, `shaft`, `straight`), then works the level by a layout (`tunnel`, `branch`, `poke`, `crawl`); avoids lava and water, mines ores it uncovers, places torches, stops at `count`; continues in the same direction next time. Its result says which pattern it used and why. See [Mining patterns](#mining-patterns). |
 | `placeTorch` | — lights up where it is. Done by itself in dark tunnels when it carries torches. |
 | `dropItems` | `itemNames, keep?` — throw items on the ground (`"junk"` = rotten flesh, seeds, dirt, gravel...; valuables only when named exactly). `collectDrops` also throws out a stack of junk by itself when the inventory is full and something better is lying there. |
 | `obtainItem` | `itemName, count?` — get any item by doing the whole chain itself: wood, the tools it needs, mining with the right pickaxe, crafting, smelting (furnace and fuel included) and hunting. `"food"` = a cooked meat the animals around give. One model decision, then every step runs at full speed without asking the model again; it looks elsewhere when something isn't found and gives up after a few tries. |

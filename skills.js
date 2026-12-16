@@ -7,8 +7,9 @@
  *   pillarUp    jump-place blocks under yourself (escape a crowd of zombies, reach something, get out of a hole)
  *   climbOut    out of a pit or hole: pillar up with blocks, or dig a staircase up without them
  *   bridge      walk across a gap placing blocks in front, crouched at the edge
- *   stripMine   staircase down to the right depth for an ore (version-aware), then a 2-high tunnel with lava checks,
- *               mining ores it uncovers and lighting the way
+ *   stripMine   down to the right depth for an ore (version-aware) by staircase, spiral staircase, 2x1 shaft or a
+ *               hole straight down, then a tunnel, side branches, poke holes or a 1x1 crawl tunnel, with lava checks,
+ *               mining ores it uncovers and lighting the way. Which pattern, and why: mining.js
  *   placeTorch  light up where you are (also a habit underground: see Brain.torchHabit)
  *
  * install() adds them to the ACTIONS registry with the helpers from actions.js (avoids a require cycle).
@@ -48,6 +49,7 @@ function mineDepth ({ ore, best, startY, tier = 7, floor = -59 }) {
 const NETHER_ORES = new Set(['debris', 'quartz'])
 const ORE_ALIAS = { ancient_debris: 'debris', netherite: 'debris', netherite_scrap: 'debris', nether_quartz: 'quartz' }
 const { materialRank, MATERIAL_RANK } = require('./util')
+const mining = require('./mining')
 
 function install (ACTIONS, h, SHORT = {}) {
   const { argNumber, argString, ActionError, sleep, gotoGoal, goals, placeAt, digWithAbort, equipToolFor, findInventoryItem, throwIfAborted } = h
@@ -77,6 +79,8 @@ function install (ACTIONS, h, SHORT = {}) {
     if (!b || b.boundingBox === 'empty') return true
     if (/bedrock|barrier|end_portal_frame|reinforced/.test(b.name)) return false
     if (check && hazardAround(bot, pos)) return false
+    // Feet down first: the game digs five times slower in the air, and a step down a staircase is a short fall.
+    for (let i = 0; i < 24 && !bot.entity.onGround && !bot.entity.isInWater && bot.entity.velocity.y < 0; i++) await sleep(25)
     await equipToolFor(ctx, b).catch(() => {})
     await digWithAbort(ctx, b)
     return true
@@ -87,13 +91,22 @@ function install (ACTIONS, h, SHORT = {}) {
     const { bot } = ctx
     const target = cell.offset(0.5, 0, 0.5)
     const end = Date.now() + ms
+    // It looks past the spot, along the way it walks: aimed at the spot itself, the last few steps would swing the
+    // head round to a point under its own feet, and whatever it does next starts with turning back.
+    const from = bot.entity.position.clone()
+    const len = Math.hypot(target.x - from.x, target.z - from.z)
+    const ux = len > 0.3 ? (target.x - from.x) / len : 0
+    const uz = len > 0.3 ? (target.z - from.z) / len : 0
     try {
       bot.setControlState('sneak', sneak)
       while (Date.now() < end) {
         throwIfAborted(ctx.signal)
         const p = bot.entity.position
         if (Math.hypot(target.x - p.x, target.z - p.z) < 0.25) break
-        await bot.lookAt(new Vec3(target.x, p.y + 1.6, target.z), true)
+        // Off the line by more than a little (pushed, or it started beside it): aim at the spot until it is back on it.
+        const side = Math.abs((p.x - from.x) * uz - (p.z - from.z) * ux)
+        const ahead = len > 0.3 && side < 0.2 ? 2 : 0
+        await bot.lookAt(new Vec3(target.x + ux * ahead, p.y + 1.6, target.z + uz * ahead), true)
         bot.setControlState('forward', true)
         bot.setControlState('jump', cell.y > Math.floor(p.y) + 0.5 && bot.entity.onGround)
         await sleep(50)
@@ -267,7 +280,9 @@ function install (ACTIONS, h, SHORT = {}) {
     const torch = findInventoryItem(bot, 'torch')
     if (!torch) return false
     const p = bot.entity.position.floored()
-    for (const [dx, dz] of [[0, 0], ...Object.values(DIRS)]) {
+    // Beside it first (the floor of the tunnel, the step behind): a torch into the cell its own head is in means
+    // stepping out of the way to put it there.
+    for (const [dx, dz] of [...Object.values(DIRS), [0, 0]]) {
       for (const dy of [0, 1]) {
         const cell = p.offset(dx, dy, dz)
         if (dx === 0 && dz === 0 && dy === 0) continue // not where our feet are
@@ -328,10 +343,177 @@ function install (ACTIONS, h, SHORT = {}) {
     }
   }
 
+  /** What a dig for each ore leaves in the pockets. */
+  const GAINS = {
+    iron: /^(raw_iron|iron_ore|deepslate_iron_ore)$/, gold: /^(raw_gold|gold_ore|deepslate_gold_ore|nether_gold_ore|gold_nugget)$/, copper: /^(raw_copper|copper_ore)$/,
+    coal: /^coal$/, diamond: /^diamond$/, redstone: /^redstone$/, lapis: /^lapis_lazuli$/, emerald: /^emerald$/, debris: /^ancient_debris$/, quartz: /^quartz$/
+  }
+
+  /** A short sneaked walk to an exact spot beside it (the line between two blocks, for the 2x1 shaft). */
+  const toPoint = async (bot, x, z, { tol = 0.1, ms = 900 } = {}) => {
+    const off = () => Math.hypot(x - bot.entity.position.x, z - bot.entity.position.z)
+    const end = Date.now() + ms
+    try {
+      while (off() > tol && Date.now() < end) {
+        bot._exactUntil = Date.now() + 300
+        await bot.lookAt(new Vec3(x, bot.entity.position.y + 1.6, z), true)
+        bot.setControlState('sneak', true)
+        bot.setControlState('forward', true)
+        await sleep(40)
+      }
+    } finally {
+      bot.setControlState('forward', false)
+      bot.setControlState('sneak', false)
+    }
+    return off() <= tol + 0.08
+  }
+
+  /** Wait until it has dropped to this height (or below) and landed. */
+  const landed = async (bot, y, ms = 1500) => {
+    const end = Date.now() + ms
+    while (Date.now() < end && !(bot.entity.onGround && bot.entity.position.y <= y + 0.1)) await sleep(25)
+    return bot.entity.onGround && bot.entity.position.y <= y + 0.1
+  }
+
+  /** Ores showing around it (a face in the open, within reach, no lava or water on them): dig them. */
+  const takeOres = async (ctx, found) => {
+    const { bot } = ctx
+    const here = bot.entity.position.floored()
+    const seen = bot.findBlocks({ matching: (b) => ORES.test(b.name), maxDistance: 4, count: 6 })
+      .map((pos) => bot.blockAt(pos))
+      .filter((b) => b && [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].some((d) => open(bot.blockAt(b.position.offset(...d))))) // only ores it can see
+    let n = 0
+    for (const b of seen) {
+      if (b.position.distanceTo(here) > 4.5 || hazardAround(bot, b.position)) continue
+      try {
+        if (await dig(ctx, b.position)) { found[b.name] = (found[b.name] || 0) + 1; n++ }
+      } catch (err) { if (err.code === 'ABORTED') throw err }
+    }
+    return n
+  }
+
+  /**
+   * One level of the 2x1 shaft. It stands on the line between its own column and the next one over, digs the block
+   * under one half, looks at what that uncovered, then digs the other and drops one block. False when something
+   * under it says stop (lava, water, a drop, bedrock): the staircase takes over from there.
+   */
+  const shaftLevel = async (ctx, dx, dz, st) => {
+    const { bot } = ctx
+    const A = bot.entity.position.floored()
+    const B = A.offset(dx, 0, dz)
+    // Room for the body in both columns (the first level opens the second one; later a slip into one half is mended).
+    for (const c of [B, B.offset(0, 1, 0), A.offset(0, 1, 0)]) {
+      if (solid(bot.blockAt(c))) { if (!await dig(ctx, c)) return false; st.dug++ }
+    }
+    if (!solid(bot.blockAt(B.offset(0, -1, 0))) || !solid(bot.blockAt(A.offset(0, -1, 0)))) return false // not a floor to start from
+    // On the line, so each half of the body has its own block under it. Without that this is just digging the
+    // block it stands on.
+    if (!await toPoint(bot, A.x + 0.5 + dx * 0.5, A.z + 0.5 + dz * 0.5)) { st.why = 'could not line up between the two blocks'; return false }
+    const a = A.offset(0, -1, 0)
+    const b = B.offset(0, -1, 0)
+    bot.setControlState('sneak', true) // a held shift keeps the feet on the half that is still there
+    try {
+      if (!await dig(ctx, a)) return false
+      st.dug++
+      await sleep(120)
+      if (bot.entity.position.y < A.y - 0.5) return true // slipped into the half it opened: the next level mends the shaft
+      // What was under it: this is the whole point of the second block.
+      const under = bot.blockAt(a.offset(0, -1, 0))
+      if (!solid(under) || DANGER.test(under.name)) { st.why = open(under) ? 'a cave under the shaft' : 'water or lava under the shaft'; return false }
+      if (!await dig(ctx, b)) return false
+      st.dug++
+    } finally { bot.setControlState('sneak', false) }
+    return landed(bot, A.y - 1)
+  }
+
+  /** One level of digging the block it stands on. What it lands on is what it lands on. */
+  const straightLevel = async (ctx, st) => {
+    const { bot } = ctx
+    await toCentre(bot, 500)
+    const p = bot.entity.position.floored()
+    if (!await dig(ctx, p.offset(0, -1, 0))) return false
+    st.dug++
+    const y0 = bot.entity.position.y
+    await landed(bot, p.y - 1, 3000)
+    if (y0 - bot.entity.position.y > 1.6) { st.why = `fell ${Math.round(y0 - bot.entity.position.y)} blocks into a cave`; return false }
+    return true
+  }
+
+  /**
+   * Into a crawl, the way players do it: a trapdoor on the lower half of the block at head height one step ahead,
+   * opened, stepped under and closed. True once the body is crawling (pose.js). The trapdoor stays where it is.
+   */
+  const enterCrawl = async (ctx, dx, dz) => {
+    const { bot } = ctx
+    if (bot._pose?.crawling?.()) return true
+    if (!bot._pose) return false
+    const item = bot.inventory.items().find((i) => /_trapdoor$/.test(i.name) && !/^iron_/.test(i.name))
+    if (!item) return false
+    const p = bot.entity.position.floored()
+    const f = p.offset(dx, 0, dz)
+    const t = f.offset(0, 1, 0)
+    for (const c of [t, f]) if (!await dig(ctx, c)) return false
+    const wall = bot.blockAt(t.offset(dx, 0, dz))
+    if (!solid(wall) || !solid(bot.blockAt(f.offset(0, -1, 0)))) return false
+    await toCentre(bot, 500)
+    await bot.equip(item, 'hand')
+    bot._exactUntil = Date.now() + 1500
+    await bot.lookAt(wall.position.offset(0.5 - dx * 0.5, 0.2, 0.5 - dz * 0.5), true)
+    // The lower half of the face: that is what makes it close down onto the head and not up against the roof.
+    await Promise.race([bot._genericPlace(wall, new Vec3(-dx, 0, -dz), { delta: new Vec3(0.5 - dx * 0.5, 0.2, 0.5 - dz * 0.5), forceLook: 'ignore' }).catch(() => {}), sleep(900)])
+    await sleep(150)
+    const door = () => bot.blockAt(t)
+    const props = () => { try { return door()?.getProperties?.() || {} } catch { return {} } }
+    const takeBack = async () => { if (/_trapdoor$/.test(door()?.name || '')) await dig(ctx, t, { check: false }).catch(() => {}) }
+    if (!/_trapdoor$/.test(door()?.name || '') || props().half !== 'bottom') { await takeBack(); return false }
+    const click = async (wantOpen) => {
+      for (let i = 0; i < 2 && String(props().open) !== String(wantOpen); i++) {
+        bot._exactUntil = Date.now() + 600
+        await bot.lookAt(t.offset(0.5, 0.1, 0.5), true)
+        await Promise.race([bot.activateBlock(door()).catch(() => {}), sleep(700)])
+        await sleep(200)
+      }
+      return String(props().open) === String(wantOpen)
+    }
+    if (!await click(true)) { await takeBack(); return false }
+    await stepTo(ctx, f, { ms: 1500 })
+    if (!await click(false)) { await takeBack(); return false }
+    const end = Date.now() + 1000
+    while (Date.now() < end && !bot._pose.crawling()) await sleep(50)
+    if (!bot._pose.crawling()) { await takeBack(); return false }
+    return true
+  }
+
+  /** Crawl a block along a 1x1 tunnel (no jump, eyes low). */
+  const crawlTo = async (ctx, cell, ms = 2600) => {
+    const { bot } = ctx
+    const target = cell.offset(0.5, 0, 0.5)
+    const end = Date.now() + ms
+    try {
+      while (Date.now() < end) {
+        throwIfAborted(ctx.signal)
+        const p = bot.entity.position
+        if (Math.hypot(target.x - p.x, target.z - p.z) < 0.25) break
+        await bot.lookAt(new Vec3(target.x, p.y + 0.4, target.z), true)
+        bot.setControlState('forward', true)
+        await sleep(50)
+      }
+    } finally { bot.setControlState('forward', false) }
+    return Math.hypot(target.x - bot.entity.position.x, target.z - bot.entity.position.z) < 0.4
+  }
+
   ACTIONS.stripMine = {
-    description: 'Mine for an ore the way good players do: staircase down to the best depth for it (this world version), then a 2-high tunnel, ' +
-      'checking for lava, mining ores it uncovers and placing torches. Call again to keep going in the same direction.',
-    params: { ore: 'diamond|iron|gold|redstone|lapis|copper|coal|emerald, or stone (digs down a few blocks for cobblestone), or in the Nether: debris (ancient debris, y 15, diamond pickaxe)|quartz|gold (default diamond)', minutes: 'number, optional (default 3)', count: 'number, optional: for stone, how much cobblestone to come back with (default 8)' },
+    description: 'Mine for an ore the way players do. It gets down to the best depth for the ore (this world version) and works that level, ' +
+      'checking for lava, taking the ores it uncovers and placing torches. It picks how by itself from what it knows and carries ' +
+      '(staircase, spiral staircase, 2x1 shaft; then a tunnel, side branches, poke holes or a 1x1 crawl tunnel) and says why. ' +
+      'With count it stops as soon as it has that many. Call again to keep going.',
+    params: {
+      ore: 'diamond|iron|gold|redstone|lapis|copper|coal|emerald, or stone (digs down a few blocks for cobblestone), or in the Nether: debris (ancient debris, y 15, diamond pickaxe)|quartz|gold (default diamond)',
+      minutes: 'number, optional (default 3)',
+      count: 'number, optional: stop once it has gained this many of the ore (for stone: cobblestone, default 8)',
+      way: 'optional, how to get down: staircase|spiral|shaft|straight (default: its own choice)',
+      layout: 'optional, how to work the level: tunnel|branch|poke|crawl (default: its own choice)'
+    },
     async run (ctx, args) {
       const { bot } = ctx
       const named = (args.ore ? argString(args, 'ore') : 'diamond').toLowerCase().trim().replace(/\s+/g, '_').replace(/_ore$|^deepslate_/, '')
@@ -344,65 +526,180 @@ function install (ACTIONS, h, SHORT = {}) {
       const need = MATERIAL_RANK[NEEDS[ore]] ?? 0
       if (pickTier(bot) < need) throw new ActionError('NO_SUITABLE_TOOL', `${ore} needs at least a ${NEEDS[ore]} pickaxe (obtainItem ${NEEDS[ore]}_pickaxe).`)
       const modern = Boolean(bot.registry.blocksByName.deepslate)
-      const budget = argNumber(args, 'minutes', { min: 0.5, max: 10, def: 3 }) * 60000
-      const end = Date.now() + budget
+      const minutes = argNumber(args, 'minutes', { min: 0.5, max: 10, def: 3 })
+      const end = Date.now() + minutes * 60000
+      const tier = ctx.intel?.level?.('knowledge') ?? 7
+      const asked = { way: mining.WAYS[String(args.way || '').toLowerCase()] ? String(args.way).toLowerCase() : null, layout: mining.LAYOUTS[String(args.layout || '').toLowerCase()] ? String(args.layout).toLowerCase() : null }
       // Keep the heading between calls.
       const memo = bot._stripMine || (bot._stripMine = { dir: Object.values(DIRS)[Math.floor(Math.random() * 4)] })
       // Where this dig started (kept for a quarter of an hour of the same ore): the depth is worked out from there.
-      if (memo.ore !== ore || Date.now() - (memo.at || 0) > 15 * 60000) memo.startY = Math.floor(bot.entity.position.y)
+      const key = `${ore}|${asked.way || ''}|${asked.layout || ''}`
+      const fresh = memo.key !== key || Date.now() - (memo.at || 0) > 15 * 60000
+      if (fresh) Object.assign(memo, { startY: Math.floor(bot.entity.position.y), plan: null, noDrop: false, along: 0, stairs: 0, told: false })
       memo.ore = ore
+      memo.key = key
       memo.at = Date.now()
       const best = inNether && ore === 'gold' ? 40 : ore === 'stone' ? 0 : DEPTHS[modern ? 'modern' : 'legacy'][ore]
-      const targetY = inNether ? best : mineDepth({ ore, best, startY: memo.startY, tier: ctx.intel?.level?.('knowledge') ?? 7, floor: modern ? -59 : 5 })
-      // Stone: only until it has what it came for.
-      const stoneHeld = () => bot.inventory.items().filter((i) => STONE_ITEMS.test(i.name)).reduce((a, i) => a + i.count, 0)
-      const stoneWanted = ore === 'stone' ? stoneHeld() + Math.floor(argNumber(args, 'count', { min: 1, max: 64, def: 8 })) : Infinity
+      const targetY = inNether ? best : mineDepth({ ore, best, startY: memo.startY, tier, floor: modern ? -59 : 5 })
+      // What it came for: stone until it has the cobblestone, an ore until it has gained `count` (when one is given).
+      const held = (re) => bot.inventory.items().filter((i) => re.test(i.name)).reduce((a, i) => a + i.count, 0)
+      const stoneHeld = () => held(STONE_ITEMS)
+      const stoneCount = Math.floor(argNumber(args, 'count', { min: 1, max: 64, def: 8 }))
+      const stoneWanted = ore === 'stone' ? stoneHeld() + stoneCount : Infinity
+      const oreHeld = () => (GAINS[ore] ? held(GAINS[ore]) : 0)
+      const oreWanted = ore !== 'stone' && args.count != null && args.count !== '' ? oreHeld() + stoneCount : Infinity
+      const enough = () => stoneHeld() >= stoneWanted || oreHeld() >= oreWanted
+      // How: its own choice from what it knows and carries (mining.js), unless it was told.
+      if (!memo.plan) {
+        const home = ctx.places?.home
+        const here = bot.entity.position
+        memo.plan = mining.choose({
+          tier, learned: ctx.places?.tricks, ore, minutes, nether: inNether,
+          depth: Math.max(0, Math.floor(here.y) - targetY), wantWay: asked.way, wantLayout: asked.layout,
+          homeNear: home && (!home.dim || home.dim === ctx.dimension?.()) ? Math.hypot(home.x - here.x, home.z - here.z) : null,
+          blocks: blockCount(bot), rnd: Math.random(), loaded: bot.inventory.emptySlotCount() <= 4,
+          trapdoor: bot.inventory.items().some((i) => /_trapdoor$/.test(i.name) && !/^iron_/.test(i.name)),
+          canCrawl: Boolean(bot._pose?.can())
+        })
+      }
+      const plan = memo.plan
       let [dx, dz] = memo.dir
-      let dug = 0; let torches = 0; let turns = 0
+      const st = { dug: 0, why: '' }
+      let torches = 0; let turns = 0
+      const startedAt = Math.floor(bot.entity.position.y)
       const found = {}
+      const notes = []
       const turn = () => { [dx, dz] = [-dz, dx]; memo.dir = [dx, dz]; turns++ }
+      const going = () => Date.now() < end && turns < 6 && !enough()
+      const light = async () => {
+        const lit = bot.blockAt(bot.entity.position.floored().offset(0, 1, 0))?.light
+        if ((st.dug % 16 === 0 || (Number.isFinite(lit) && lit < 4)) && findInventoryItem(bot, 'torch') && !bot.findBlock({ matching: (b) => /torch/.test(b.name), maxDistance: 7 })) {
+          if (await torchHere(ctx).catch(() => false)) torches++
+        }
+      }
+      // What is worth walking over to: not the cobblestone lying in a poke hole.
+      const rubble = (e) => { try { return STONE_ITEMS.test(bot.registry.items[e.getDroppedItem()?.type]?.name || '') || /^(stone|deepslate|netherrack|tuff|andesite|diorite|granite|dirt|gravel)$/.test(bot.registry.items[e.getDroppedItem()?.type]?.name || '') } catch { return false } }
+      const worth = (e) => ore === 'stone' || plan.layout === 'tunnel' || plan.layout === 'branch' || !rubble(e)
+      /** After every step: ores showing in the walls, and when it is counting, the pieces they dropped. */
+      const look = async ({ pickUp = true } = {}) => {
+        const n = await takeOres(ctx, found)
+        if (n && pickUp && (Number.isFinite(oreWanted) || plan.layout === 'poke') && h.collectNearbyDrops) await h.collectNearbyDrops(ctx, bot.entity.position, 5, 3000, worth).catch((err) => { if (err.code === 'ABORTED') throw err })
+        else if (n) await sleep(300)
+        return n
+      }
+      /** A 2-high side tunnel off the corridor, and back. */
+      const sideTunnel = async (from, sx, sz, len) => {
+        let at = from
+        for (let i = 1; i <= len && going(); i++) {
+          throwIfAborted(ctx.signal)
+          const c = from.offset(sx * i, 0, sz * i)
+          let ok = true
+          for (const cell of [c.offset(0, 1, 0), c]) { if (!await dig(ctx, cell)) { ok = false; break } st.dug++ }
+          const floor = bot.blockAt(c.offset(0, -1, 0))
+          if (!ok || !solid(floor) || DANGER.test(floor.name)) break
+          await stepTo(ctx, c)
+          at = c
+          await light()
+          await look()
+        }
+        if (at !== from || bot.entity.position.floored().distanceTo(from) > 0.5) {
+          await gotoGoal(ctx, new goals.GoalBlock(from.x, from.y, from.z), { timeoutMs: 10000, stuckMs: 3000, label: 'back to the corridor' }).catch((err) => { if (err.code === 'ABORTED') throw err })
+        }
+      }
+      /** One row of blocks at head height, as far into the wall as the arm reaches. */
+      const pokeHole = async (from, sx, sz) => {
+        for (let i = 1; i <= 4 && going(); i++) {
+          throwIfAborted(ctx.signal)
+          const c = from.offset(sx * i, 1, sz * i)
+          if (open(bot.blockAt(c))) continue
+          if (!await dig(ctx, c)) break
+          st.dug++
+        }
+        await look()
+      }
       try {
-        while (Date.now() < end && turns < 6 && stoneHeld() < stoneWanted) {
+        while (going()) {
           throwIfAborted(ctx.signal)
           const p = bot.entity.position.floored()
           const down = p.y > targetY + 1
           const up = p.y < targetY - 3
+          const crawling = Boolean(bot._pose?.crawling?.())
+
+          // --- straight down, one way or the other -----------------------------------------------------------
+          if (down && !crawling && !memo.noDrop && (plan.way === 'shaft' || plan.way === 'straight')) {
+            const ok = plan.way === 'shaft' ? await shaftLevel(ctx, dx, dz, st) : await straightLevel(ctx, st)
+            if (!ok) {
+              memo.noDrop = true
+              notes.push(`${st.why || 'something under it'} at y ${Math.floor(bot.entity.position.y)}: stairs from there`)
+            }
+            await look({ pickUp: false })
+            continue
+          }
+
+          // --- a 1x1 tunnel on its belly -----------------------------------------------------------------------
+          if (!down && !up && plan.layout === 'crawl' && !crawling) {
+            if (!await enterCrawl(ctx, dx, dz)) {
+              plan.layout = mining.chooseLayout({ tier, learned: ctx.places?.tricks, ore, minutes, canCrawl: false }).layout
+              plan.gap = mining.spacing(plan.layout, tier)
+              notes.push(`could not get into a crawl here: ${mining.LAYOUTS[plan.layout].label} instead`)
+            }
+            continue
+          }
+          if (crawling) {
+            const next = p.offset(dx, 0, dz)
+            const floor = bot.blockAt(next.offset(0, -1, 0))
+            if (!await dig(ctx, next) || !solid(floor) || DANGER.test(floor.name)) { turn(); continue }
+            st.dug++
+            if (!await crawlTo(ctx, next)) { turn(); continue }
+            await look({ pickUp: false })
+            continue
+          }
+
+          // --- stairs down or up, or the corridor along the level --------------------------------------------
           const next = p.offset(dx, down ? -1 : up ? 1 : 0, dz)
           const cells = down ? [p.offset(dx, 1, dz), p.offset(dx, 0, dz), next] : up ? [p.offset(0, 2, 0), next.offset(0, 1, 0), next] : [next.offset(0, 1, 0), next]
           let ok = true
-          for (const c of cells) { if (!await dig(ctx, c)) { ok = false; break } dug++ }
+          for (const c of cells) { if (!await dig(ctx, c)) { ok = false; break } st.dug++ }
           if (!ok || !solid(bot.blockAt(next.offset(0, -1, 0))) || DANGER.test(bot.blockAt(next.offset(0, -1, 0))?.name || '')) {
             // Lava/water ahead, bedrock, or a hole: don't go there.
             turn(); continue
           }
           await stepTo(ctx, next)
-          // Light the way every ~8 blocks when it's dark.
-          const light = bot.blockAt(bot.entity.position.floored().offset(0, 1, 0))?.light
-          if ((dug % 16 === 0 || (Number.isFinite(light) && light < 4)) && findInventoryItem(bot, 'torch') && !bot.findBlock({ matching: (b) => /torch/.test(b.name), maxDistance: 7 })) {
-            if (await torchHere(ctx).catch(() => false)) torches++
-          }
-          // Ores showing in the walls: take them (with the pickaxe they need).
-          const here = bot.entity.position.floored()
-          const seen = bot.findBlocks({ matching: (b) => ORES.test(b.name), maxDistance: 4, count: 6 })
-            .map((pos) => bot.blockAt(pos))
-            .filter((b) => b && [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].some((d) => open(bot.blockAt(b.position.offset(...d))))) // only ores it can see
-          for (const b of seen) {
-            if (b.position.distanceTo(here) > 4.5 || hazardAround(bot, b.position)) continue
-            try {
-              await dig(ctx, b.position)
-              found[b.name] = (found[b.name] || 0) + 1
-            } catch (err) { if (err.code === 'ABORTED') throw err }
+          await light()
+          await look()
+          if (down && plan.way === 'spiral' && ++memo.stairs % 2 === 0) { [dx, dz] = [-dz, dx]; memo.dir = [dx, dz] } // two steps, turn: around a pillar
+          if (!down && !up && (plan.layout === 'branch' || plan.layout === 'poke') && ++memo.along % (plan.gap + 1) === 0) {
+            const from = bot.entity.position.floored()
+            for (const [sx, sz] of [[-dz, dx], [dz, -dx]]) {
+              if (!going()) break
+              if (plan.layout === 'branch') await sideTunnel(from, sx, sz, tier >= 4 ? 12 : 8)
+              else await pokeHole(from, sx, sz)
+            }
           }
         }
+        // Done with what it came for while on its belly: open the block above and stand up.
+        if (bot._pose?.crawling?.() && enough()) await dig(ctx, bot.entity.position.floored().offset(0, 1, 0)).catch(() => {})
       } finally { bot.clearControlStates() }
-      if (h.collectNearbyDrops) await h.collectNearbyDrops(ctx, bot.entity.position, 6, 6000).catch(() => {})
+      // What it dropped around it. Not from a crawl: the pieces lie in the tunnel it crawls through anyway.
+      if (h.collectNearbyDrops && !bot._pose?.crawling?.()) await h.collectNearbyDrops(ctx, bot.entity.position, 6, 6000, worth).catch(() => {})
+      const dug = st.dug
+      const y = Math.floor(bot.entity.position.y)
+      // How it dug and why: said once per dig (the next calls just carry on).
+      const how = memo.told ? '' : ` How: ${mining.describe(plan, { depth: startedAt - targetY })}.`
+      memo.told = true
+      if (plan.unknown) notes.push(`you don't know how to do a "${plan.unknown}"${plan.missing ? ` (${plan.missing})` : ''}`)
+      const back = y < memo.startY - 3
+        ? (plan.way === 'shaft' || plan.way === 'straight') && !memo.noDrop ? ' The way back up is the shaft: pillarUp or climbOut.' : ' The way back up is the staircase behind you.'
+        : ''
+      const noteText = notes.length ? ` (${notes.join('; ')})` : ''
       if (ore === 'stone') {
-        const got = stoneHeld() - (stoneWanted - Math.floor(argNumber(args, 'count', { min: 1, max: 64, def: 8 })))
+        const got = stoneHeld() - (stoneWanted - stoneCount)
         if (got <= 0) throw new ActionError('NOT_FOUND', `Dug ${dug} blocks down and still no stone${turns >= 6 ? ' (water or lava in the way)' : ''}. Try another spot.`)
-        return `Dug down to stone (y ${Math.floor(bot.entity.position.y)}): ${got} cobblestone. The way back up is the staircase behind you.`
+        return `Dug down to stone (y ${y}): ${got} cobblestone.${back}${noteText}`
       }
       const oreText = Object.entries(found).map(([n, c]) => `${c} ${n}`).join(', ') || 'no ores yet'
-      return `Strip-mined for ${ore} at y ${Math.floor(bot.entity.position.y)} (best around y ${targetY}): dug ${dug} blocks, ${oreText}${torches ? `, placed ${torches} torches` : ''}${turns >= 6 ? '; kept hitting lava or water, try somewhere else' : ''}.`
+      const gained = Number.isFinite(oreWanted) ? `; ${enough() ? 'you have what you came for' : `${Math.max(0, oreWanted - oreHeld())} more to find`}` : ''
+      return `Mined for ${ore} at y ${y} (best around y ${targetY}): dug ${dug} blocks, ${oreText}${gained}${torches ? `, placed ${torches} torches` : ''}${turns >= 6 ? '; kept hitting lava or water, try somewhere else' : ''}.${how}${back}${noteText}`
     }
   }
 

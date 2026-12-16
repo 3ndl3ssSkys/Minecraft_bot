@@ -3,7 +3,7 @@
  * Live scenario checks against a test server (drives the real Agent by hand).
  *
  *   node test/tools/harness.js <scenario> <config.json>
- *   scenarios: typing | sight | hearing | nametags | fall | startle | place | craft | flee | hide | scaffold | stations | camera | dig | zoo
+ *   scenarios: typing | sight | hearing | nametags | fall | startle | place | craft | flee | hide | scaffold | stations | camera | dig | mine | zoo
  *   (fall: LEVEL=mediocre|complicated|... picks the intelligence level)
  *   (flee: start test-player.js in mode `chase`; FLEE=old runs what retreat did before escape.js; POOL=ahead puts
  *    a lake in the way, POOL=in starts it in the middle of one)
@@ -386,6 +386,64 @@ const scenarios = {
     console.log(`stripMine stone → ${r.ok ? r.message : `[${r.code}] ${r.message}`} | ${((Date.now() - t0) / 1000).toFixed(1)}s | cobblestone ${count(/^cobblestone$/)} | y ${y0} → ${Math.floor(bot.entity.position.y)}`)
     const c = await agent.executor.execute('craftItem', { itemName: 'stone_pickaxe' })
     console.log(`stone pickaxe from it → ${c.ok ? 'ok' : `[${c.code}] ${c.message}`} | pickaxes: ${bot.inventory.items().filter((i) => /_pickaxe$/.test(i.name)).map((i) => i.name).join(', ')}`)
+  },
+
+  // The ways of digging (start the server with the "stone" argument): WAY=staircase|spiral|shaft|straight,
+  // LAYOUT=tunnel|branch|poke|crawl, ORE=iron, MINUTES=1, COUNT= (stop after that many), LEVEL= for its own choice.
+  async mine (bot) {
+    quiet.info = (m) => { if (/dug|digging|Mined|couldn't/i.test(m)) console.log('  ', m) }
+    for (const item of ['iron_pickaxe 1', 'torch 16', 'oak_trapdoor 2']) { bot.chat(`/give ${bot.username} ${item}`); await wait(500) }
+    const start = bot.entity.position.clone()
+    const args = { ore: process.env.ORE || 'iron', minutes: Number(process.env.MINUTES || 1) }
+    if (process.env.WAY) args.way = process.env.WAY
+    if (process.env.LAYOUT) args.layout = process.env.LAYOUT
+    if (process.env.COUNT) args.count = Number(process.env.COUNT)
+    // Where the body is, a few times a second: the shape of the hole it leaves.
+    const trail = []
+    const timer = setInterval(() => { const p = bot.entity.position.floored(); const k = `${p.x - Math.floor(start.x)},${p.y - Math.floor(start.y)},${p.z - Math.floor(start.z)}`; if (trail[trail.length - 1] !== k) trail.push(k) }, 100)
+    if (process.env.TRAPDOORS) {
+      // flying-squid neither places a trapdoor by its clicked half nor opens one: play the vanilla result into the
+      // world with /setblock, so the rest (the pose, the crawl, the 1x1 tunnel) runs for real.
+      const Block = require('prismarine-block')(bot.registry)
+      const type = bot.registry.blocksByName.oak_trapdoor
+      const set = async (pos, props) => {
+        const id = Block.fromProperties(type.id, { facing: 'north', half: 'bottom', open: false, powered: false, waterlogged: false, ...props }, 1).stateId
+        bot.chat(`/setblock ${pos.x} ${pos.y} ${pos.z} oak_trapdoor ${id - type.minStateId}`)
+        await wait(350)
+      }
+      const place = bot._genericPlace.bind(bot)
+      bot._genericPlace = async (ref, face, options = {}) => {
+        if (!/_trapdoor$/.test(bot.heldItem?.name || '')) return place(ref, face, options)
+        console.log(`   trapdoor on the ${options.delta?.y < 0.5 ? 'lower' : 'upper'} half at ${ref.position.plus(face)}`)
+        // Clicked on a side: it hangs on that block, so it faces back out of it (toward whoever clicked).
+        const facing = face.x > 0 ? 'east' : face.x < 0 ? 'west' : face.z > 0 ? 'south' : 'north'
+        return set(ref.position.plus(face), { facing, half: options.delta?.y < 0.5 ? 'bottom' : 'top' })
+      }
+      const use = bot.activateBlock.bind(bot)
+      bot.activateBlock = async (block, ...rest) => {
+        if (!/_trapdoor$/.test(block?.name || '')) return use(block, ...rest)
+        const now = block.getProperties()
+        console.log(`   trapdoor ${now.open ? 'closed' : 'opened'} (body at ${bot.entity.position.floored()})`)
+        return set(block.position, { facing: now.facing, half: now.half, open: !now.open })
+      }
+    }
+    const t0 = Date.now()
+    if (process.env.TIMES) { // where the seconds go: every dig, and the gaps between them
+      const dig = bot.dig.bind(bot); let last = Date.now()
+      bot.dig = async (b, ...rest) => { const a = Date.now(); const info = ` | at start: ground ${bot.entity.onGround}, vy ${bot.entity.velocity.y.toFixed(2)}, game says ${bot.digTime(b)} ms, turn ${(Math.abs(Math.atan2(Math.sin(Math.atan2(-(b.position.x + 0.5 - bot.entity.position.x), -(b.position.z + 0.5 - bot.entity.position.z)) - bot.entity.yaw), Math.cos(Math.atan2(-(b.position.x + 0.5 - bot.entity.position.x), -(b.position.z + 0.5 - bot.entity.position.z)) - bot.entity.yaw))) * 180 / Math.PI).toFixed(0)} deg`; try { return await dig(b, ...rest) } finally { console.log(`   +${a - last} ms gap, dig ${b.name} ${Date.now() - a} ms${info}`); last = Date.now() } }
+    }
+    const r = await agent.executor.execute('stripMine', args)
+    clearInterval(timer)
+    const p = bot.entity.position
+    console.log(`stripMine ${JSON.stringify(args)} → ${r.ok ? r.message : `[${r.code}] ${r.message}`}`)
+    console.log(`${((Date.now() - t0) / 1000).toFixed(1)} s | y ${start.y.toFixed(0)} → ${p.y.toFixed(2)} | moved ${(p.x - start.x).toFixed(1)}, ${(p.z - start.z).toFixed(1)} | health ${bot.health} | crawling ${Boolean(bot._pose?.crawling())} ${JSON.stringify(bot._pose?.stats)}`)
+    console.log(`plan ${JSON.stringify({ way: bot._stripMine?.plan?.way, layout: bot._stripMine?.plan?.layout, gap: bot._stripMine?.plan?.gap })} | cobblestone ${bot.inventory.items().filter((i) => /cobblestone/.test(i.name)).reduce((a, i) => a + i.count, 0)}`)
+    console.log(`cells (dx,dy,dz from the start): ${trail.join(' ')}`)
+    if (process.env.BACK) {
+      const b0 = Date.now()
+      const up = await agent.executor.execute('moveToBlock', { x: Math.floor(start.x), y: Math.floor(start.y), z: Math.floor(start.z), range: 2 })
+      console.log(`back to the top → ${up.ok ? 'ok' : `[${up.code}] ${up.message}`} | ${((Date.now() - b0) / 1000).toFixed(1)} s | y ${bot.entity.position.y.toFixed(1)}`)
+    }
   },
 
   // Stations: it knows where it put its table, notes a furnace it walks past, and goes back to them from out of

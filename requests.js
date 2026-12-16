@@ -16,6 +16,7 @@
  * (planBuilding before build), `needs` names a pickaxe to get first (Brain.planStep).
  */
 
+const mining = require('./mining')
 const DIRS = ['north', 'south', 'east', 'west']
 const GESTURES = { wave: /\bwave\b/, jump: /\bjump\b/, nod: /\bnod\b/, shake_head: /\bshake (your )?head\b/, crouch: /\b(crouch|sneak|twerk|tbag|t-bag)\b/, spin: /\b(spin|dance)\b/, look_around: /\blook around\b/ }
 const CROP_WORD = { wheat: 'wheat', carrot: 'carrots', carrots: 'carrots', potato: 'potatoes', potatoes: 'potatoes', beetroot: 'beetroots', beetroots: 'beetroots' }
@@ -70,7 +71,10 @@ function planFor (text, req = {}, ctx = {}) {
 
   // Mining trips (stripMine knows the right depth per ore).
   const ore = t.match(/\b(diamonds?|iron|gold|redstone|lapis|copper|coal|emeralds?|ancient debris|debris|netherite|quartz)\b/)
-  if (ore && (/\b(mine|mining|dig|strip|branch|tunnel|find|look for|search)\b/.test(t) || (/debris|netherite/.test(ore[1]) && /\bget\b/.test(t)))) return pick(plan('stripMine', { ore: /debris|netherite/.test(ore[1]) ? 'debris' : ore[1].replace(/s$/, ''), minutes: 4 }, { runs: 2 }))
+  if (ore && (/\b(mine|mining|dig|strip|branch|tunnel|find|look for|search)\b/.test(t) || (/debris|netherite/.test(ore[1]) && /\bget\b/.test(t)))) return pick(plan('stripMine', { ore: /debris|netherite/.test(ore[1]) ? 'debris' : ore[1].replace(/s$/, ''), minutes: 4, ...mining.fromText(t) }, { runs: 2 }))
+  // A way of digging named without an ore ("dig a spiral staircase down", "do a 2x1 shaft", "branch mine"): mining.js.
+  const how = mining.fromText(t)
+  if ((how.way || (how.layout && how.layout !== 'tunnel') || /strip ?min/.test(t)) && /\b(dig|mine|mining|make|do|go|start)\b/.test(t)) return pick(plan('stripMine', { ore: 'iron', minutes: 4, ...how }, { runs: 2 }))
 
   // The End: the stronghold, its portal, the dragon (ender.js). Before "find ..." and the nether portal rules.
   if (/\b(kill|fight|beat|slay|defeat|take on|do)\b.*\bdragon\b/.test(t)) return pick(plan('fightDragon', {}, { runs: 10 }))

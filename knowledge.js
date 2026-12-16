@@ -223,7 +223,9 @@ const FACTS = [
   ['pointed dripstone stalagmite fall lava land hurt', 'Pointed dripstone under a fall is the worst landing there is: it counts as a longer fall and doubles the damage. Lava does not break a fall the way water does: shallow lava over rock still hurts like the ground, then burns.', 4],
   ['tnt explosion distance safe creeper blast radius', 'Blast distances: lit TNT hurts out to about 7 or 8 blocks, a creeper to about 5 or 6 (a charged one about twice as far). A shield held toward the blast takes all of it.', 3],
   ['swim tread water jump hold surface bob float', 'In water, holding jump brings you to the top and keeps you bobbing there with most of your body out. To swim fast, get your head under and sprint; at a bank, swim against it holding jump and you hop out.', 1],
-  ['version 26.1 numbering year tiny takeover java 25', 'Version names: after 1.21.11 Java versions are numbered by year. 26.1 is the first of 2026 (new baby mob looks, the golden dandelion, craftable name tags); 26.2 and 26.3 followed. Servers on 26.1 need Java 25.', 6]
+  ['version 26.1 numbering year tiny takeover java 25', 'Version names: after 1.21.11 Java versions are numbered by year. 26.1 is the first of 2026 (new baby mob looks, the golden dandelion, craftable name tags); 26.2 and 26.3 followed. Servers on 26.1 need Java 25.', 6],
+  // How players dig, and when they pick which way (mining.js keeps these next to the rules that use them).
+  ...require('./mining').NOTES
 ]
 
 /** Smelting results players care about. */
