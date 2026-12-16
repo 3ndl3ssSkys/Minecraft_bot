@@ -462,6 +462,8 @@ const DEFAULT_CONFIG = {
     firstPerson: true,
     viewDistance: 4, // chunks around it to show (more = heavier for the browser)
     fov: 70, // field of view in the browser, in degrees (Minecraft's "Normal" is 70); the page has a slider too
+    engine: 'game', // "game": our own renderer, drawn from the game's own block and mob files with its light; "classic": prismarine-viewer's
+    gameFiles: true, // fetch the game's block and mob files for the bot's exact version once (a few MB, kept next to the save)
     https: false // serve https (self-signed) so other PCs on your network can use the microphone (voice page)
   },
   // Looking things up online (research.js): minigames, designs, strategies. Only for Master and Impossible (configured level).

@@ -357,6 +357,8 @@
     "firstPerson": true,
     "viewDistance": 4,
     "fov": 70,
+    "engine": "game",
+    "gameFiles": true,
     "https": false
   },
   "research": {

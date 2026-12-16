@@ -18,6 +18,7 @@ const https = require('https')
 const { Vec3 } = require('vec3')
 const { resolvePointing, describePointing } = require('./pointing')
 const viewmodels = require('./viewmodels')
+const viewworld = require('./viewworld')
 
 const MAX_FEED = 300
 
@@ -204,8 +205,33 @@ class BotViewer {
     })
     // The 3D view: prismarine-viewer's page, with our script loaded first (field of view, smooth turning, the camera for pointing).
     const viewIndex = (req, res) => res.type('html').send('<!doctype html><html><head><meta charset="utf-8"><title>view</title><style>html{overflow:hidden}html,body{height:100%;margin:0;padding:0;background:#000}canvas{height:100%;width:100%;display:block}</style></head><body><script src="addon.js"></script><script src="index.js"></script></body></html>')
-    app.get('/view/', viewIndex)
-    app.get('/view/index.html', viewIndex)
+    // Our own renderer (viewer.engine "game"): the world drawn from the game's own block files, with its light.
+    const gameIndex = (req, res) => res.type('html').send('<!doctype html><html><head><meta charset="utf-8"><title>view</title><style>html{overflow:hidden}html,body{height:100%;margin:0;padding:0;background:#000}canvas{height:100%;width:100%;display:block}</style></head><body><script src="addon.js"></script><script src="three.js"></script><script src="socket.io/socket.io.js"></script><script src="mesher.js"></script><script src="entities.js"></script><script src="app.js"></script></body></html>')
+    const index = (req, res) => (req.query.engine ? req.query.engine === 'game' : this.gameEngine()) ? gameIndex(req, res) : viewIndex(req, res)
+    app.get('/view/', index)
+    app.get('/view/index.html', index)
+    const web = (name) => (req, res) => res.set('Cache-Control', 'no-cache').sendFile(path.join(__dirname, 'web', name))
+    app.get('/view/app.js', web('view-app.js'))
+    app.get('/view/mesher.js', web('view-mesher.js'))
+    app.get('/view/entities.js', (req, res) => fs.existsSync(path.join(__dirname, 'web', 'view-entities.js')) ? web('view-entities.js')(req, res) : res.type('js').send(''))
+    app.get('/view/three.js', (req, res) => res.set('Cache-Control', 'public, max-age=86400').sendFile(require.resolve('three/build/three.min.js', { paths: [path.dirname(require.resolve('prismarine-viewer/package.json'))] })))
+    app.get('/view/world/palette.json', (req, res) => {
+      const packed = safe(() => this.palette(String(req.query.set || '')))
+      if (!packed) return res.status(404).json({ error: 'no palette' })
+      res.set({ 'Content-Type': 'application/json; charset=utf-8', 'Content-Encoding': 'gzip', 'Cache-Control': 'no-cache' }).send(packed)
+    })
+    app.get('/view/world/atlas.png', (req, res) => {
+      const set = safe(() => this.worldSet())
+      if (!set || (req.query.set && req.query.set !== set.id)) return res.status(404).end()
+      res.set('Cache-Control', 'no-cache').type('png').sendFile(set.atlasFile, { dotfiles: 'allow' })
+    })
+    app.get('/view/world/colormap/:name.png', (req, res) => {
+      const file = safe(() => this.worldSet()?.colormaps?.[String(req.params.name)])
+      if (!file) return res.status(404).end()
+      res.set('Cache-Control', 'no-cache').type('png').sendFile(file, { dotfiles: 'allow' })
+    })
+    this.mobs = safe(() => { const { MobAssets } = require('./viewassets'); return new MobAssets({ dir: path.join(this.assetDir(), 'mobs'), log: agent.log }) }) || null
+    if (this.mobs) safe(() => this.mobs.routes(app, '/view'))
     app.get('/view/addon.js', (req, res) => res.sendFile(path.join(__dirname, 'web', 'view-addon.js')))
     // The page's script with its mob models repaired (stretched zombies and sheep, invisible villagers, horses, cats…).
     this.models = viewmodels.load()
@@ -351,8 +377,17 @@ class BotViewer {
       dead: Boolean(this.agent.dead),
       pumpkin: head === 'carved_pumpkin',
       viewDistance: this.cfg.viewDistance,
+      look: this.lookedAt(bot),
       dig: dig ? { x: dig.pos.x, y: dig.pos.y, z: dig.pos.z, progress: Math.min(1, (Date.now() - dig.at) / Math.max(50, dig.ms)) } : null
     }
+  }
+
+  /** The block under the crosshair within reach, with its outline boxes: the game frames it in thin black lines. */
+  lookedAt (bot) {
+    const b = safe(() => bot.blockAtCursor(bot.game?.gameMode === 'creative' ? 5 : 4.5))
+    if (!b || !b.position) return null
+    const boxes = (b.shapes && b.shapes.length ? b.shapes : [[0, 0, 0, 1, 1, 1]]).map((s) => s.map((v) => Math.round(v * 1000) / 1000))
+    return { x: b.position.x, y: b.position.y, z: b.position.z, boxes }
   }
 
   /** Count arm swings and remember the block being dug (for the view's hand and crack animations). */
@@ -641,10 +676,123 @@ class BotViewer {
     }
   }
 
+  /** Where the game's own files are kept once fetched (next to the save; never in the repository). */
+  assetDir () { return path.join(path.dirname(path.resolve(__dirname, this.agent.config.learning.file)), 'viewer-assets') }
+
+  /** Does the page use our own renderer? (viewer.engine "game", and a world from 1.13 on: older ones have no block states.) */
+  gameEngine () {
+    if ((this.cfg.engine || 'game') !== 'game') return false
+    const reg = this.agent.bot?.registry
+    return reg ? safe(() => reg.isNewerOrEqualTo('1.13')) !== false : true
+  }
+
+  /**
+   * The block files the view is drawn from: the game's own for this exact version once they are here (fetched in the
+   * background the first time, viewer.gameFiles), until then and otherwise the ones prismarine-viewer ships.
+   */
+  worldSet () {
+    const bot = this.agent.bot
+    const version = bot?.version
+    if (!version) return null
+    if (!this.sets) this.sets = new Map()
+    const have = this.sets.get(version)
+    if (have && (have.full || this.cfg.gameFiles === false || have.gaveUp)) return have
+    let set = null
+    if (this.cfg.gameFiles !== false) {
+      if (!this.fetchers) this.fetchers = new Map()
+      let g = this.fetchers.get(version)
+      if (!g) { g = new viewworld.GameAssets({ dir: this.assetDir(), version, log: this.agent.log }); this.fetchers.set(version, g) }
+      set = g.load()
+      if (!set && !g.busy && !g.failed) {
+        this.agent.log.info(`Viewer: fetching the game's block files for ${version} (once, about 4 MB; the view uses older ones meanwhile).`)
+        g.ensure((full) => {
+          this.sets.set(version, full)
+          for (const f of this.feeds || []) safe(() => f.announce())
+        })
+      }
+      if (!set && g.failed && have) have.gaveUp = true
+    }
+    if (!set) set = have || viewworld.shippedSet(version)
+    this.sets.set(version, set)
+    return set
+  }
+
+  /** The palette for the page (every block state as ready quads), gzip-packed; built once per version and kept on disk. */
+  palette (id) {
+    const bot = this.agent.bot
+    const set = this.worldSet()
+    if (!set || !bot?.registry || (id && id !== set.id)) return null
+    if (!this.palettes) this.palettes = new Map()
+    const key = `${set.id}-for-${bot.version}`
+    if (this.palettes.has(key)) return this.palettes.get(key)
+    const zlib = require('zlib')
+    const stamp = safe(() => fs.statSync(require.resolve('./viewworld')).mtimeMs) || 0
+    const file = path.join(this.assetDir(), `palette-${key}.json.gz`)
+    let packed = safe(() => (fs.statSync(file).mtimeMs > stamp ? fs.readFileSync(file) : null))
+    if (!packed) {
+      packed = zlib.gzipSync(JSON.stringify(viewworld.buildPalette(bot.registry, set)))
+      safe(() => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, packed) })
+    }
+    this.palettes.set(key, packed)
+    return packed
+  }
+
+  /** One browser tab on our own renderer: the palette's name, then columns, block changes, entities and the eyes. */
+  onGameViewer (socket) {
+    const bot = this.agent.bot
+    const describe = safe(() => require('./viewassets').describeEntity) || ((b, e) => ({ id: e.id, name: e.name, kind: e.type, pos: e.position, yaw: e.yaw, pitch: e.pitch, width: e.width, height: e.height, username: e.username }))
+    const feed = new viewworld.WorldFeed({ bot, socket, viewDistance: this.cfg.viewDistance })
+    const dim = () => String(bot.game?.dimension || 'overworld').replace('minecraft:', '').replace(/^the_/, '')
+    let lastDim = dim()
+    feed.announce = () => {
+      const set = this.worldSet()
+      if (!set) return
+      if (this.mobs) safe(() => this.mobs.ensure())
+      socket.emit('world', { set: set.id, version: bot.version, dim: dim(), viewDistance: feed.viewDistance, ...feed.dims() })
+      feed.reset()
+      for (const e of Object.values(bot.entities)) emitEntity(e)
+    }
+    const emitEntity = (e) => { if (e && e !== bot.entity) { const d = safe(() => describe(bot, e)); if (d) socket.emit('entity', d) } }
+    let lastSent = null
+    const move = () => {
+      const e = bot.entity
+      if (!e) return
+      socket.emit('position', { pos: e.position, yaw: e.yaw, pitch: this.cfg.firstPerson ? e.pitch : undefined })
+      lastSent = { at: Date.now(), x: e.position.x, y: e.position.y, z: e.position.z, yaw: e.yaw, pitch: e.pitch }
+    }
+    const listeners = {
+      entitySpawn: emitEntity,
+      entityMoved: emitEntity,
+      entityUpdate: emitEntity,
+      entityEquip: emitEntity,
+      entityHurt: (e) => { if (e && e !== bot.entity) socket.emit('entity', { id: e.id, hurt: Date.now() }) },
+      entitySwingArm: (e) => { if (e && e !== bot.entity) socket.emit('entity', { id: e.id, swing: Date.now() }) },
+      entityDead: (e) => { if (e && e !== bot.entity) socket.emit('entity', { id: e.id, dead: true }) },
+      entityGone: (e) => socket.emit('entity', { id: e.id, delete: true }),
+      move,
+      forcedMove: move,
+      respawn: () => { move(); if (dim() !== lastDim) { lastDim = dim(); feed.announce() } },
+      spawn: () => { if (dim() !== lastDim) { lastDim = dim(); feed.announce() } }
+    }
+    const resend = setInterval(() => {
+      const e = bot.entity
+      const l = lastSent
+      if (e && (!l || Date.now() - l.at > 500 || Math.abs(l.x - e.position.x) + Math.abs(l.y - e.position.y) + Math.abs(l.z - e.position.z) > 0.01 || l.yaw !== e.yaw || l.pitch !== e.pitch)) move()
+    }, 500)
+    for (const [ev, fn] of Object.entries(listeners)) bot.on(ev, fn)
+    if (!this.feeds) this.feeds = new Set()
+    this.feeds.add(feed)
+    feed.start()
+    feed.announce()
+    move()
+    socket.on('disconnect', () => { clearInterval(resend); feed.stop(); this.feeds.delete(feed); for (const [ev, fn] of Object.entries(listeners)) bot.removeListener(ev, fn) })
+  }
+
   /** One browser tab watching: the world (translated when the version is newer than the viewer knows) and the bot's eyes. */
   onViewer (socket, pv) {
     const bot = this.agent.bot
     if (!bot?.entity) { socket.disconnect(); return }
+    if (socket.handshake.query?.engine === 'game') return this.onGameViewer(socket)
     const known = pv.getVersion(bot.version)
     const viewVersion = known || '1.21.4'
     socket.emit('version', viewVersion)

@@ -129,7 +129,7 @@
   // Hooks into three.js as prismarine-viewer loads it
   // ------------------------------------------------------------------------------------------------------------------
   function patch (lib) {
-    if (!lib || lib.__botPatched) return
+    if (!lib || lib.__botPatched || !lib.PerspectiveCamera) return // (three.js as a plain script sets an empty object first)
     THREE = lib
     try {
       const P = lib.PerspectiveCamera.prototype
@@ -156,6 +156,7 @@
     } catch (err) { console.warn('view addon:', err) }
   }
 
+  state.patch = patch // our own renderer (view-app.js) calls this once three.js is complete
   // prismarine-viewer does `global.THREE = require('three')` first thing: catch it as it arrives.
   let real
   try {
@@ -380,8 +381,9 @@
     // Sky and fog colours.
     let skyC, fogC
     if (overworld) {
-      skyC = DAY_SKY.map((c) => c * bright)
-      fogC = DAY_FOG.map((c) => c * (bright * 0.94 + 0.06))
+      // The biome's own sky and fog colours when the page knows them (our renderer reads them from the game's files).
+      skyC = ((state.biome && state.biome.sky) || DAY_SKY).map((c) => c * bright)
+      fogC = ((state.biome && state.biome.fog) || DAY_FOG).map((c) => c * (bright * 0.94 + 0.06))
       if (rain) { const g = (x) => x * 0.3 + 0.59 * x; skyC = skyC.map((c) => lerp(c, g(c) * 0.6, rain)); fogC = fogC.map((c) => lerp(c, g(c) * 0.6, rain)) }
       // Sunrise and sunset: the horizon glows orange on the sun's side.
       const sr = Math.cos(angle * TAU)
@@ -389,8 +391,8 @@
         const k = (1 - Math.abs(sr) / 0.4) * (1 - rain)
         fogC = [lerp(fogC[0], 1.0, k * 0.55), lerp(fogC[1], 0.5, k * 0.45), lerp(fogC[2], 0.25, k * 0.6)]
       }
-    } else if (dim === 'nether') { skyC = [0.2, 0.03, 0.03]; fogC = [0.2, 0.03, 0.03] } else { skyC = [0.09, 0.05, 0.11]; fogC = [0.06, 0.04, 0.08] }
-    if (env.eyeIn === 'water') fogC = [0.02, 0.1, 0.35]
+    } else if (dim === 'nether') { skyC = (state.biome && state.biome.fog) || [0.2, 0.03, 0.03]; fogC = skyC } else { skyC = [0.09, 0.05, 0.11]; fogC = [0.06, 0.04, 0.08] }
+    if (env.eyeIn === 'water') fogC = (state.biome && state.biome.waterFog ? state.biome.waterFog.map((c) => c * (0.25 + 0.75 * Math.max(bright, 0.2))) : null) || [0.02, 0.1, 0.35]
     if (env.eyeIn === 'lava') fogC = [0.6, 0.1, 0]
     if (env.eyeIn === 'snow') fogC = [0.62, 0.73, 0.8]
 
@@ -432,7 +434,7 @@
 
     // Clouds drift slowly along +x; greyer at night and in rain.
     world.clouds.visible = overworld
-    world.clouds.position.set(Math.round(p.x), 192.33, Math.round(p.z))
+    world.clouds.position.set(Math.round(p.x), (state.biome && state.biome.cloudHeight) || 192.33, Math.round(p.z))
     world.cloudMat.uniforms.offset.value.set((now / 1000) * 20 * 0.03, 0) // 0.03 blocks a tick, as in the game
     world.cloudMat.uniforms.cam.value.copy(p)
     const cb = bright * 0.9 + 0.1
