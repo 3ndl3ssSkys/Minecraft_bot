@@ -162,6 +162,35 @@ const { Vec3 } = require('vec3')
     assert.equal(m.clear.idx.length / 6, 80, 'no faces between water and water')
   } else console.log('  (prismarine-viewer not installed: skipped the checks with its block files)')
 
+  // Blocks the game draws from code: every quad inside (or, for the pot's neck, just above) its block, none without area.
+  {
+    const { specialModel, extraModel } = require('../viewworld')
+    const tex = (n) => ({ rect: [0, 0, 64, 64], id: 1, name: n })
+    const span = (quads) => {
+      const lo = [9, 9, 9]; const hi = [-9, -9, -9]
+      for (const q of quads) for (let i = 0; i < 4; i++) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], q[5 + i * 3 + k]); hi[k] = Math.max(hi[k], q[5 + i * 3 + k]) }
+      return { lo, hi }
+    }
+    const sign = specialModel('oak_hanging_sign', { rotation: 0, attached: false }, tex)
+    assert.equal(sign.length, 6 + 4 * 2, 'a board and four chains with two sides each')
+    assert.deepEqual([span(sign).lo[1], span(sign).hi[1]], [0, 1], 'the board at the bottom, the chains up to the block above')
+    assert.equal(specialModel('oak_hanging_sign', { rotation: 0, attached: true }, tex).length, 6 + 2, 'one wide chain when it hangs from something narrow')
+    assert.equal(specialModel('cherry_wall_hanging_sign', { facing: 'east' }, tex).length, 6 + 6 + 8, 'with a plank on a wall')
+    const pot = specialModel('decorated_pot', {}, tex)
+    assert.equal(pot.length, 12 + 4 + 4, 'neck and rim, top and bottom seen from both sides, four sides')
+    assert.equal(span(pot).hi[1], 1.25, 'the neck stands a quarter of a block over the pot')
+    assert.deepEqual([span(pot).lo[0], span(pot).hi[0]], [0.0625, 0.9375])
+    assert.equal(specialModel('end_portal', {}, tex).length, 2, 'the portal: seen from above and below')
+    assert.equal(span(specialModel('end_portal', {}, tex)).hi[1], 0.75)
+    assert.equal(specialModel('end_gateway', {}, tex).length, 6)
+    const bell = extraModel('bell', {}, tex)
+    assert.equal(bell.length, 12, 'the bell and its lip, on top of the frame from the model file')
+    assert.deepEqual([span(bell).lo[1], span(bell).hi[1]], [0.25, 0.8125])
+    assert.equal(extraModel('stone', {}, tex), null)
+    assert.equal(specialModel('decorated_pot', {}, () => null), null, 'without its texture: left to the model file')
+    console.log('blocks drawn from code ok')
+  }
+
   fs.rmSync(dir, { recursive: true, force: true })
   console.log('All viewer world checks passed')
 })().catch((err) => { console.error(err); process.exit(1) })

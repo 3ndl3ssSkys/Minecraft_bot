@@ -439,6 +439,67 @@ function specialModel (name, props, tex) {
     const mv = [0.5, 44 * s - 14 * s, 0.5]
     return [...place(flag.map((f) => ({ ...f, pts: f.pts.map((p) => [p[0], p[1] - 32, p[2]]) })), t.rect, t.id, { scale: s, flip: true, move: mv, yaw, tint }), ...place([...pole, ...bar], t.rect, t.id, { scale: s, flip: true, move: mv, yaw })]
   }
+  // Hanging signs: a board under two chains (crossed pairs, or one wide V when hung from something narrow); the ones
+  // on a wall hang from a plank. What is written on them is not drawn.
+  m = name.match(/^(\w+?)_(wall_)?hanging_sign$/)
+  if (m && WOODS.includes(m[1])) {
+    const t = tex(`entity/signs/hanging/${m[1]}`)
+    if (!t) return null
+    const board = entityBox([0, 12], [-7, 0, -1], [14, 10, 2], 64, 32)
+    const chain = (u, x, deg) => turnY(flatFaces(entityBox([u, 6], [-1.5, -6, 0], [3, 6, 0], 64, 32)), deg, [0, 0, 0]).map((f) => ({ ...f, pts: f.pts.map((p) => [p[0] + x, p[1], p[2]]) }))
+    const crossed = [...chain(0, -5, -45), ...chain(6, -5, 45), ...chain(0, 5, -45), ...chain(6, 5, 45)]
+    const wide = flatFaces(entityBox([14, 6], [-6, -6, 0], [12, 6, 0], 64, 32))
+    const attached = props.attached === true || props.attached === 'true'
+    const faces = m[2] ? [...board, ...entityBox([0, 0], [-8, -6, -2], [16, 2, 4], 64, 32), ...crossed] : [...board, ...(attached ? wide : crossed)]
+    return place(faces, t.rect, t.id, { flip: true, move: [0.5, 0.625, 0.5], yaw: m[2] ? facing : (Number(props.rotation) || 0) * 22.5 })
+  }
+  // Decorated pots: the body's four sides, top and bottom, a narrow rim and the wider neck above the block. The
+  // patterns of its sherds are in the block's data and not drawn.
+  if (name === 'decorated_pot') {
+    const base = tex('entity/decorated_pot/decorated_pot_base')
+    const side = tex('entity/decorated_pot/decorated_pot_side')
+    if (!base || !side) return null
+    const over = (faces) => faces.map((f) => ({ ...f, pts: f.pts.map((p) => [p[0], 37 - p[1], 16 - p[2]]) })) // the model's half turn
+    const neck = over([...entityBox([0, 0], [4, 17, 4], [8, 3, 8], 32, 32), ...entityBox([0, 5], [5, 20, 5], [6, 1, 6], 32, 32)])
+    const lid = (y) => flatFaces(entityBox([-14, 13], [1, y, 1], [14, 0, 14], 32, 32))
+    const panel = { dir: 2, pts: [[15, 0, 1], [1, 0, 1], [1, 16, 1], [15, 16, 1]], uv: [[1 / 16, 1], [15 / 16, 1], [15 / 16, 0], [1 / 16, 0]] }
+    const sides = [0, 90, 180, 270].flatMap((deg) => turnY([panel], deg, [8, 8, 8]))
+    return [...place([...neck, ...lid(16), ...lid(0)], base.rect, base.id), ...place(sides, side.rect, side.id)]
+  }
+  // End portals and gateways: the game paints moving layers of stars there; here, one still layer of them.
+  if (name === 'end_portal' || name === 'end_gateway') {
+    const t = tex('entity/end_portal/end_portal') || tex('entity/end_portal')
+    if (!t) return null
+    const faces = name === 'end_gateway' ? entityBox([0, 0], [0, 0, 0], [16, 16, 16], 64, 64) : flatFaces(entityBox([0, 0], [0, 6, 0], [16, 6, 16], 64, 64)).filter((f) => f.dir < 2)
+    for (const f of faces) f.uv = [[1, 0], [0, 0], [0, 1], [1, 1]]
+    return place(faces, t.rect, t.id, { shade: false, tint: 0 }) // tinted like the game's nearest layer (FIXED_TINT)
+  }
+  return null
+}
+
+/** Faces with no area (the edges of a box that has no thickness) dropped. */
+function flatFaces (faces) {
+  return faces.filter((f) => {
+    const [a, b, c] = f.pts
+    const n = [(b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]), (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]), (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])]
+    return Math.abs(n[0]) + Math.abs(n[1]) + Math.abs(n[2]) > 1e-9
+  })
+}
+
+/** Faces turned around the upright axis through `at` (model pixels). */
+function turnY (faces, deg, at) {
+  return faces.map((f) => ({ ...f, pts: f.pts.map((p) => rotate(p, 'y', deg * Math.PI / 180, at, 1)) }))
+}
+
+/**
+ * What the game draws from code on top of a block's own model: the bell that hangs in its frame. Quads or null.
+ */
+function extraModel (name, props, tex) {
+  if (name === 'bell') {
+    const t = tex('entity/bell/bell_body')
+    if (!t) return null
+    return place([...entityBox([0, 0], [5, 6, 5], [6, 7, 6], 32, 32), ...entityBox([0, 13], [4, 4, 4], [8, 2, 8], 32, 32)], t.rect, t.id)
+  }
   return null
 }
 
@@ -475,7 +536,7 @@ const OLDER_LOOK = [
 
 const GRASS_TINT = /^(grass_block|short_grass|grass|tall_grass|fern|large_fern|potted_fern|sugar_cane|bush|pink_petals|wildflowers)$/
 const FOLIAGE_TINT = /^(oak|jungle|acacia|dark_oak)_leaves$|^vine$/
-const FIXED_TINT = { birch_leaves: 0x80a755, spruce_leaves: 0x619961, mangrove_leaves: 0x92c648, lily_pad: 0x208030, attached_melon_stem: 0xe0c71c, attached_pumpkin_stem: 0xe0c71c }
+const FIXED_TINT = { end_portal: 0x3a9a8f, end_gateway: 0x3a9a8f, birch_leaves: 0x80a755, spruce_leaves: 0x619961, mangrove_leaves: 0x92c648, lily_pad: 0x208030, attached_melon_stem: 0xe0c71c, attached_pumpkin_stem: 0xe0c71c }
 const TRANSLUCENT = /stained_glass|^ice$|^frosted_ice$|^slime_block$|^honey_block$|^tinted_glass$|^nether_portal$|^bubble_column$/
 const SKIP_SAME = /glass$|^ice$|^frosted_ice$|^slime_block$|^honey_block$|copper_grate$|^powder_snow$|^mangrove_roots$/
 const BRIGHT_AO = /glass$|copper_grate$|^barrier$|^light$|^spawner$|^beacon$/
@@ -613,6 +674,8 @@ function buildPalette (registry, set) {
       } else if (!def && !fluid && full && !b.transparent && set.blockstates.stone) {
         parts = [choice(set.blockstates.stone.variants[''])] // an unknown solid block: plain stone rather than a hole
       }
+      const extra = fluid ? null : extraModel(b.name, props, tex)
+      if (extra) parts = [...parts, [[baked(`extra|${b.name}`, () => extra), 1]]]
       const drawn = parts.some((p) => p.some(([m]) => models[m].length))
       const wet = props.waterlogged === true || props.waterlogged === 'true' || ALWAYS_WET.test(b.name)
       if (!drawn && !fluid && !wet) continue
@@ -873,4 +936,4 @@ class WorldFeed {
   }
 }
 
-module.exports = { WorldFeed, signsIn, packColumn, biomeTable, dimTable, GameAssets, shippedSet, makeSet, resolveModel, bakeModel, entityBox, place, specialModel, buildPalette, encodeColumn, rle16, rle8, pngSize, turnDir, matches, matchesKey, redstoneColour, DIRS, DIR_VEC, DYES }
+module.exports = { WorldFeed, signsIn, packColumn, biomeTable, dimTable, GameAssets, shippedSet, makeSet, resolveModel, bakeModel, entityBox, place, specialModel, extraModel, flatFaces, buildPalette, encodeColumn, rle16, rle8, pngSize, turnDir, matches, matchesKey, redstoneColour, DIRS, DIR_VEC, DYES }
