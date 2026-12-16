@@ -58,11 +58,12 @@ function judge (v) {
   const skill = v.skill ?? 0.5
   const risk = v.risk ?? 0.5
   const retreatAt = v.retreatHealth ?? 7
+  const one = Boolean(v.oneLife) // one life: it wins by a margin or it isn't there (mind.hardcore)
   const r = read(v)
   // Beginners don't read fights: they panic at low health, whatever the other one looks like.
   if (level < 2) {
     const s = v.sustain || {}
-    if (v.myHp <= retreatAt && !(s.totem || s.gaps || s.healPots)) return { call: 'flee', why: 'low on health', winChance: r.winChance }
+    if (v.myHp <= retreatAt + (one ? 3 : 0) && !(!one && (s.totem || s.gaps || s.healPots))) return { call: 'flee', why: 'low on health', winChance: r.winChance }
     return { call: 'push', why: 'still fine', winChance: r.winChance }
   }
   // Misjudging: the less skilled, the further off its sense of who's winning.
@@ -75,23 +76,25 @@ function judge (v) {
   const e = v.escape || {}
   const canHeal = Boolean(s.gaps || s.healPots || s.food)
   const canLeave = Boolean(e.pearl || e.faster || !e.chased)
-  const hurt = v.myHp <= Math.max(retreatAt + 1, 8)
+  const hurt = v.myHp <= Math.max(retreatAt + 1, one ? 11 : 8)
 
   if (!hurt) {
     // Not in trouble yet. A good player still sees a lost fight coming and leaves before it's too late to.
+    if (one && v.elapsed >= 3 && winChance < 0.35 && canLeave && !v.friendly) return { call: 'flee', why: 'not clearly winning, and there is one life to lose: out while it is easy', winChance }
     if (level >= 3 && v.elapsed >= 4 && winChance < 0.18 - 0.08 * risk && v.myHp <= 14 && canLeave && !v.friendly) return { call: 'flee', why: 'this one is out of your league: leaving while you still can', winChance }
     return { call: 'push', why: 'in control', winChance }
   }
   // Hurt. First: is the race won anyway? They die before you do, with a margin that shrinks with nerve.
-  const margin = 1.15 - 0.45 * risk
-  if (theirTime * margin <= myTime || (theirTime <= 1.2 && myTime >= 0.6)) return { call: 'push', why: 'hurt, but they go down first: finishing it', winChance }
+  const margin = one ? 1.8 : 1.15 - 0.45 * risk
+  if (theirTime * margin <= myTime || (theirTime <= 1.2 && myTime >= (one ? 2.5 : 0.6))) return { call: 'push', why: 'hurt, but they go down first: finishing it', winChance }
   // A totem in hand or an apple to eat: stay in, that's what they're for (the fight loop uses them).
-  if (s.totem || (s.gaps && v.myHp > 3)) return { call: 'push', why: s.totem ? 'a totem to fall back on' : 'an apple to eat', winChance }
+  // On one life the totem is the last line, not a reason to stay; an apple is, while there is health left to eat it.
+  if (one ? (s.gaps && v.myHp > 6 && winChance >= 0.5) : (s.totem || (s.gaps && v.myHp > 3))) return { call: 'push', why: s.totem && !one ? 'a totem to fall back on' : 'an apple to eat', winChance }
   // Break away, heal, come back: when there's something to heal with and a way to get the room for it.
-  const maxResets = 1 + Math.floor(level / 3)
+  const maxResets = 1 + Math.floor(level / 3) + (one ? 1 : 0)
   if (canHeal && canLeave && (v.resets || 0) < maxResets && winChance >= 0.2) return { call: 'reset', why: 'backing off to heal, then back in', winChance }
   // Nothing to heal with. Still a real chance? Players take it, the bolder the sooner.
-  if (winChance >= 0.58 - 0.3 * risk) return { call: 'push', why: 'low, but this can still be won', winChance }
+  if (!one && winChance >= 0.58 - 0.3 * risk) return { call: 'push', why: 'low, but this can still be won', winChance }
   // Nowhere to go: turning to run only gets it hit in the back.
   if (!canLeave) return { call: 'push', why: "can't outrun it: fighting is the only chance", winChance }
   return { call: 'flee', why: 'losing and out of healing', winChance }

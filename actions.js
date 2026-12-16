@@ -1044,8 +1044,12 @@ const ACTIONS = {
           // Just arrived: a moment to bring the crosshair onto it before the first swing (shorter with practice).
           if (walked && ctx.config.behavior.imprecise !== false) await sleep(50 + Math.random() * 240 * (1 - (safe(() => ctx.intel.skill('survival')) ?? 0.5)))
           throwIfAborted(signal)
+          // The last look, from where it now stands: lava behind it, a drop under its own feet, gravel overhead.
+          const look = ctx.foresee?.dig(pos, { asked: Boolean(task) })
+          if (look?.stop) throw new ActionError('FORESEEN', `left the ${fresh.name} at ${fmtPos(pos)} alone: ${look.why}${look.fix ? ` (${look.fix})` : ''}`)
           await digWithAbort(ctx, fresh, face.normal)
           mined++
+          if (look?.unknown?.length) ctx.foresee.learn(look.unknown) // it happened, and it hadn't seen it coming
           bot._swim?.release() // what it knocked loose floats up, and so does it
           const broke = describeToolBreak(ctx, toolBefore)
           if (broke) failureNotes.push(broke.trim())
@@ -1163,7 +1167,7 @@ const ACTIONS = {
         ? ctx.learning.combat.chooseStyle(key, { forced: args?.style, available })
         : { name: 'balanced', crit: true, wtap: true, strafe: true, shield: true, retreatHealth: 7 }
       // Skilled fighters with better gear (or just better) press harder: fight on at lower health, favour aggressive styles.
-      if (ctx.intel && !args?.style) {
+      if (ctx.intel && !args?.style && !ctx.oneLife?.()) {
         const prof = ctx.intel.combatProfile()
         const bold = combat.boldness({ own: combat.ownPower(bot), opp: combat.opponentPower(entity), skill: prof.skill, level: prof.level, health: bot.health })
         if (bold > 0.1) {
@@ -1175,6 +1179,8 @@ const ACTIONS = {
           ctx.log.info(`Feeling confident against ${label} (boldness ${bold.toFixed(2)}).`)
         }
       }
+      // One life: out of a fight with health to spare, whatever the style says.
+      if (ctx.oneLife?.()) style.retreatHealth = Math.min(14, style.retreatHealth + 4)
       if (sparStop) style.sparStop = sparStop
       ctx.log.info(`Fighting ${label} with style "${style.name}" (retreat at ${style.retreatHealth} hp${sparStop ? `, friendly: stops at ${sparStop / 2} hearts` : ''}) — kit: ${combat.describeKit(bot)}`)
 
@@ -2050,6 +2056,7 @@ const ACTIONS = {
       const reason = argString(args, 'reason', { def: 'felt like starting over', maxLength: 120 })
       if (!config.behavior.allowRespawnOnPurpose) throw new ActionError('NOT_ALLOWED', 'You decided against it after all (dying on purpose is switched off).')
       if (bot.game?.hardcore) throw new ActionError('NOT_ALLOWED', 'This is a hardcore world: dying would be the end. Find another way.')
+      if (ctx.oneLife?.()) throw new ActionError('NOT_ALLOWED', 'You play on one life: dying on purpose would fail the run. Find another way.')
       if (Date.now() - lastRespawnAt < 10 * 60000) throw new ActionError('TOO_SOON', 'You only just did that. Find another way.')
       ctx.memory?.addEvent('respawn', `You decided to die on purpose and respawn (${reason}).`)
       ctx.reflexes?.standDown(40000) // don't clutch or climb out of it
@@ -2407,6 +2414,10 @@ class ActionExecutor {
       tools: () => this.availableTools(),
       dimension: () => String(this.bot.game?.dimension),
       scaffold: this.scaffold, // (opts) => sets which blocks a route may place (scaffold.js)
+      risk: this.risk, // () => how much it will risk (mind.riskTolerance; next to nothing on one life)
+      oneLife: this.oneLife, // () => playing on one life (mind.hardcore)
+      careful: this.careful, // () => one life, or a careful nature
+      foresee: this.foresee, // { dig(pos, { asked }), learn(list) }: what breaking a block leads to (understand.js)
       threat: this.threat, // () => threat.js verdicts for what's around (escape.js weighs what it runs from)
       canSee: this.canSee, // (entity) => does it see it right now
       // Every block it puts down goes on its mental map (stations get picked back up when it leaves; builds stay).

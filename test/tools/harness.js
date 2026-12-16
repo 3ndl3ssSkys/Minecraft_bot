@@ -3,7 +3,7 @@
  * Live scenario checks against a test server (drives the real Agent by hand).
  *
  *   node test/tools/harness.js <scenario> <config.json>
- *   scenarios: typing | sight | hearing | nametags | fall | startle | place | craft | flee | hide | scaffold | stations | camera | dig | mine | zoo
+ *   scenarios: typing | sight | hearing | nametags | fall | startle | place | craft | flee | hide | scaffold | stations | camera | dig | mine | zoo | mind
  *   (fall: LEVEL=mediocre|complicated|... picks the intelligence level)
  *   (flee: start test-player.js in mode `chase`; FLEE=old runs what retreat did before escape.js; POOL=ahead puts
  *    a lake in the way, POOL=in starts it in the middle of one)
@@ -81,6 +81,74 @@ const scenarios = {
       agent.tasks.tasks = []
     }
   },
+  // Reading the world while it moves (understand.js): a monster room, ore worth a few steps, a pit with lava on its
+  // way, lava behind a block; then the same bot on one life (mind.hardcore). LEVEL= picks the knowledge level.
+  // Start the server with the "stone" argument.
+  async mind (bot) {
+    const t0 = Date.now()
+    const seen = []
+    const note = (m) => { const v = bot.entity.velocity; const speed = Math.hypot(v.x, v.z) * 20; seen.push({ m, speed }); console.log(`  ${((Date.now() - t0) / 1000).toFixed(1)}s ${speed > 0.5 ? `moving ${speed.toFixed(1)} b/s` : 'standing    '} ${m}`) }
+    quiet.info = (m) => { if (/^~ |One life|one-life|hardcore world/i.test(m)) note(m) }
+    quiet.warn = quiet.info
+    quiet.debug = (m) => { if (/^~ /.test(m)) note(m) }
+    agent.config.intelligence.level = process.env.LEVEL || 'advanced'
+    bot.chat(`/give ${bot.username} iron_pickaxe 1`)
+    await wait(600)
+    const me = bot.entity.position.floored()
+    const set = async (dx, dy, dz, name) => { bot.chat(`/setblock ${me.x + dx} ${me.y + dy} ${me.z + dz} ${name}`); await wait(90) }
+    // A monster room beside the route.
+    await set(7, 0, 3, 'spawner')
+    for (const [dx, dz] of [[6, 4], [7, 4], [8, 4], [6, 3], [8, 3]]) await set(dx, 0, dz, 'mossy_cobblestone')
+    await set(8, 0, 2, 'chest')
+    // Ore showing, a couple of steps off the line.
+    await set(4, 0, -2, 'iron_ore')
+    // A pit where the route ends, lava at the bottom.
+    for (let dy = -1; dy >= -9; dy--) await set(12, dy, 0, 'air')
+    await set(12, -10, 0, 'lava')
+    // Lava behind a block.
+    await set(3, 0, -5, 'stone')
+    await set(4, 0, -5, 'lava')
+    await wait(2500)
+    console.log(`level ${agent.config.intelligence.level} (knowledge ${agent.intelligence.knowledgeTier()}); walking 11 blocks:`)
+    const walk = await agent.executor.execute('moveToBlock', { x: me.x + 11, y: me.y, z: me.z, range: 0 })
+    await wait(2500)
+    const moving = seen.filter((x) => x.speed > 0.5).length
+    console.log(`walk → ${walk.ok ? 'ok' : `[${walk.code}] ${walk.message}`} | thoughts ${seen.length}, ${moving} of them while moving`)
+    console.log('reading for the next decision:', JSON.stringify(agent.mind.reading()))
+    console.log('in the state it sends:', JSON.stringify(agent.perception.snapshot().reading))
+    console.log('in a chat reply:', require('../../chatcontext').factsBlock(agent.chatView('Tester')).split('\n').filter((l) => /make of|On your mind/.test(l)).join(' | '))
+    // The chance: taken between actions.
+    const d = agent.brain.chanceStep()
+    console.log('chance →', d ? `${d.thought} ${JSON.stringify(d.action)}` : 'none')
+    if (d) {
+      const r = await agent.executor.execute(d.action.name, d.action.args)
+      console.log(`  ${r.ok ? r.message : `[${r.code}] ${r.message}`} | block there now: ${bot.blockAt(new Vec3(me.x + 4, me.y, me.z - 2))?.name}`)
+    }
+    // The last look: the block with lava behind it.
+    await agent.executor.execute('moveToBlock', { x: me.x + 2, y: me.y, z: me.z - 5, range: 0 })
+    const look = agent.foreseeDig(new Vec3(me.x + 3, me.y, me.z - 5))
+    console.log(`last look at the stone with lava behind it → stop ${look.stop} (${look.level}): ${look.why}${look.fix ? ` | instead: ${look.fix}` : ''}`)
+    const m = await agent.executor.execute('mineBlock', { blockType: 'stone', count: 1, maxDistance: 6 })
+    console.log(`mineBlock stone → ${m.ok ? m.message : `[${m.code}] ${m.message}`} | still there: ${bot.blockAt(new Vec3(me.x + 3, me.y, me.z - 5))?.name}`)
+    console.log('other actions:', JSON.stringify(agent.foresee({ action: { name: 'useItem', args: { itemName: 'lava_bucket' } } })))
+    // One life.
+    const before = { drop: bot.pathfinder.movements.maxDropDown, risk: agent.risk() }
+    agent.applySetting('mind.hardcore', 'on')
+    agent.refreshMovements()
+    agent.run()
+    console.log(`one life: ${agent.oneLife()} | risk ${before.risk} → ${agent.risk()} | drops it will walk off ${before.drop} → ${bot.pathfinder.movements.maxDropDown} | ${agent.runLine()}`)
+    console.log('hint:', agent.perception.snapshot().hints.find((h) => /ONE life/.test(h)))
+    console.log('respawn on purpose →', JSON.stringify(agent.foresee({ action: { name: 'respawn', args: {} } })))
+    agent.runs.current.playedMs = 37 * 60000
+    agent.reactor.pendingDeathCause = `${bot.username} tried to swim in lava`
+    bot.emit('death') // flying-squid kills nobody: the event a death gives
+    await wait(300)
+    console.log('after a death:', JSON.stringify(agent.runs.past.at(-1)), '| current:', agent.runs.current)
+    bot.emit('spawn')
+    await wait(2200)
+    console.log('after the respawn:', agent.runLine())
+  },
+
   // Storing: a chest out in the world isn't its to fill; with one of its own in its pockets it sets it down and uses it.
   async store (bot) {
     const p = bot.entity.position.floored()

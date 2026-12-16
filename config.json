@@ -61,6 +61,9 @@
     "riskTolerance": 0.5,
     "curiosity": 0.5,
     "instructions": [],
+    "hardcore": "auto",
+    "understanding": true,
+    "takeChances": true,
     "decisionTemperature": null
   },
   "senses": {
@@ -336,7 +339,9 @@
       "intelligence": "owner",
       "mind": "owner",
       "chests": "admin",
-      "senses": "admin"
+      "senses": "admin",
+      "thoughts": "admin",
+      "hardcore": "owner"
     },
     "ownerOnlySettings": [
       "trust.",

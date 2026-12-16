@@ -78,7 +78,13 @@ function chooseWay (v = {}) {
     return out('staircase', 'only a few blocks down')
   }
   // A beginner has not learnt the rule yet, and one block a level looks like the quick way.
-  if (tier < 1 && (v.rnd ?? 1) < 0.35) return out('straight', 'the quickest way down, as far as it knows')
+  if (tier < 1 && !v.careful && (v.rnd ?? 1) < 0.35) return out('straight', 'the quickest way down, as far as it knows')
+  // One life, or just careful: stairs it can walk back up, whatever a shaft would save.
+  if (v.careful && !(knows('spiral', tier, v.learned) && Number.isFinite(v.homeNear) && v.homeNear <= 24)) {
+    not.straight = 'never straight down: you find out what is under the block by falling into it'
+    if (knows('shaft', tier, v.learned)) not.shaft = 'a shaft is a long drop with your name on it: with one life, stairs'
+    return out('staircase', 'stairs: slower than a shaft, but every step shows the next one and the way out is a walk')
+  }
   if (knows('spiral', tier, v.learned) && Number.isFinite(v.homeNear) && v.homeNear <= 24) {
     not.shaft = 'by the base the mine gets used again and again: stairs you can walk beat a shaft you have to pillar out of'
     return out('spiral', 'a mine by the base: the stairs wind down under one spot, so the way in is easy to find and to wall off')

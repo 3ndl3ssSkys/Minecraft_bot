@@ -54,6 +54,12 @@ function shieldStep (items, equipped, combatLevel) {
   return items.some((i) => i.name === 'shield') ? { name: 'equipItem', args: { itemName: 'shield', destination: 'off-hand' }, why: 'shield in my off-hand' } : null
 }
 
+/** One life: a totem of undying belongs in the off hand the moment it has one (it only works held). */
+function totemStep (items, equipped, oneLife) {
+  if (!oneLife || equipped.offHand === 'totem_of_undying') return null
+  return items.some((i) => i.name === 'totem_of_undying') ? { name: 'equipItem', args: { itemName: 'totem_of_undying', destination: 'off-hand' }, why: 'the totem in my off-hand: it only saves me there' } : null
+}
+
 /**
  * A tool about to break, with no spare: make another of the same kind (same material if it can, else stone).
  * canCraft(name) says whether the materials are there.
@@ -111,4 +117,4 @@ function hotbarMoves (slots) {
   return moves
 }
 
-module.exports = { armorStep, shieldStep, toolStep, junkStep, hotbarMoves, HOTBAR }
+module.exports = { armorStep, shieldStep, totemStep, toolStep, junkStep, hotbarMoves, HOTBAR }

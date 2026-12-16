@@ -338,8 +338,10 @@ class ParkourSkill {
         const hFrom = movements.getBlock(node, 0, -1, 0).height; const hTo = movements.getBlock(m, 0, -1, 0).height
         const j = { d, up: Math.max(0, dy), drop: Math.max(0, -dy), runUp: 3, odd: hFrom !== 1 || hTo !== 1 }
         const c = self.chance(j)
-        if (c < 0.5) continue
-        m.cost += (1 - c) * 12
+        // Careful (one life): only jumps it all but never misses, and even those cost more than walking round.
+        const careful = Boolean(self.agent.careful?.())
+        if (c < (careful ? 0.93 : 0.5)) continue
+        m.cost += (1 - c) * 12 + (careful ? 3 : 0)
         m.parkourJump = j
         neighbors.push(m)
       }

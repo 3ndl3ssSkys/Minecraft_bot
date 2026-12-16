@@ -63,7 +63,8 @@ const { installHands } = require('./hands')
 const { installVanillaClient } = require('./vanilla')
 const { installPose } = require('./pose')
 const mining = require('./mining')
-const { materialRank } = require('./util')
+const understand = require('./understand')
+const { materialRank, normalizeName } = require('./util')
 const { TaskManager, KINDS: TASK_KINDS, EFFORTS, RISKS } = require('./tasks')
 const combat = require('./combat')
 const knowledge = require('./knowledge')
@@ -191,6 +192,11 @@ const DEFAULT_CONFIG = {
     riskTolerance: 0.5, // 0 = very careful, 1 = reckless
     curiosity: 0.5, // how eager it is to investigate odd things and explore
     instructions: [], // standing instructions, e.g. "never go into the Nether without fire resistance"
+    // One life: it plays so that it never dies (careful where it matters, still a capable fighter), at any level.
+    // 'auto' = on in hardcore worlds; 'on' / 'off'. A death ends the run; what it was and how long it lasted is kept.
+    hardcore: 'auto',
+    understanding: true, // reads its surroundings and the game's rules all the time while it acts (understand.js)
+    takeChances: true, // takes what it passes on the way when it is worth a few steps (ore showing in a wall)
     decisionTemperature: null // override llm.temperature for decisions
   },
   // What it can perceive.
@@ -450,7 +456,7 @@ const DEFAULT_CONFIG = {
       help: 'admin', status: 'admin', stop: 'admin', pause: 'admin', resume: 'admin', come: 'admin', follow: 'admin',
       goal: 'admin', goals: 'admin', viewer: 'owner', mode: 'admin', emotion: 'admin', trust: 'admin', tasks: 'admin', settings: 'admin', get: 'admin', set: 'admin',
       reactions: 'admin', lessons: 'admin', obey: 'admin', build: 'admin', admin: 'owner', persona: 'owner', forget: 'owner', save: 'owner',
-      iq: 'owner', rules: 'owner', intelligence: 'owner', mind: 'owner', chests: 'admin', senses: 'admin'
+      iq: 'owner', rules: 'owner', intelligence: 'owner', mind: 'owner', chests: 'admin', senses: 'admin', thoughts: 'admin', hardcore: 'owner'
     },
     // Settings under these prefixes can only be changed by owners, even with !set / !obey.
     ownerOnlySettings: ['trust.', 'pvp.', 'learning.', 'intelligence.', 'mind.', 'obedience.levels.owner', 'obedience.levels.admin', 'obedience.overrideConscience', 'obedience.whoCanInstruct']
@@ -1060,7 +1066,7 @@ class Perception {
     if (mode === 'creative') h.push('Creative mode: you can\'t get hurt or hungry, obtainItem takes anything straight from the creative inventory, blocks break instantly. Build big, explore, have fun; no need to gather.')
     else if (mode === 'adventure') h.push('Adventure mode: you can\'t break or place blocks here. Explore, talk, trade, fight, use doors and buttons.')
     else if (mode === 'spectator') h.push('Spectator mode: you can only look around, follow players and talk.')
-    if (this.bot.game?.hardcore) h.push('Hardcore: you have ONE life. Play it safe; avoid needless risks.')
+    if (this.agent.oneLife?.()) h.push(`${this.bot.game?.hardcore ? 'Hardcore world: you have ONE life and would not come back.' : 'You play on ONE life: a death fails the run.'} No risk you can avoid: eat early, keep your health up, fight only what you clearly beat, always know the way out. ${(this.agent.runLine?.() || '')}`.trim())
     const day = this.bot.time?.day
     if (Number.isFinite(day)) {
       this.agent.firstDay ??= day
@@ -1117,6 +1123,7 @@ class Perception {
       layout: this.layout(),
       places: this.agent.places.forPrompt(e.position, String(bot.game?.dimension), (p) => this.agent.where(p)),
       contraptions: this.contraptions(),
+      reading: safe(() => this.agent.mind?.reading(6)), // what it makes of the place and the moment (understand.js)
       server: safe(() => this.agent.network.context()),
       rules: this.agent.etiquette.forPrompt(e.position, String(bot.game?.dimension)),
       pointedOut: this.agent.pointed && Date.now() - this.agent.pointed.at < 180000 ? this.agent.pointed.text : undefined,
@@ -1655,6 +1662,12 @@ function chatPolicy (mode) {
 }
 
 /** The "how you think" block: skill level + configurable mind. */
+/** "42 minutes" or "3 days (61 minutes)": how long a one-life run lasted. */
+function fmtRun (r) {
+  const m = `${r.minutes} minute${r.minutes === 1 ? '' : 's'}`
+  return r.days ? `${r.days} day${r.days === 1 ? '' : 's'} (${m})` : m
+}
+
 function mindBlock (agent) {
   const m = agent.config.mind
   const intel = agent.intelligence
@@ -1674,7 +1687,8 @@ function mindBlock (agent) {
   if (styles[m.playstyle]) lines.push(styles[m.playstyle])
   const pr = Object.entries(m.priorities || {}).filter(([, v]) => v !== 1).map(([k, v]) => `${k} ${v > 1 ? 'matters a lot' : v <= 0 ? "doesn't matter to you" : 'matters less'}`)
   if (pr.length) lines.push(`Priorities: ${pr.join(', ')}.`)
-  if (m.riskTolerance <= 0.25) lines.push('You are very careful and avoid unnecessary risks.')
+  if (agent.oneLife?.()) lines.push('You play on ONE life (hardcore): if you die, the run has failed. You never want to die, and you are good at not dying: you eat before you are hungry, keep armour on and a shield up, never dig straight down, never fight hurt, leave a fight you are not clearly winning, and sleep or dig in at night. That is care, not fear: you still fight what you can beat and go where the game takes you, prepared.')
+  else if (m.riskTolerance <= 0.25) lines.push('You are very careful and avoid unnecessary risks.')
   else if (m.riskTolerance >= 0.75) lines.push('You take big risks for big rewards.')
   if (m.curiosity >= 0.75) lines.push('You are very curious: odd noises and unexplored places draw you in.')
   else if (m.curiosity <= 0.25) lines.push("You don't go poking around things that don't concern you.")
@@ -2732,6 +2746,26 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
         return reply(near.length ? near.join(' | ').slice(0, 250) : "haven't looked in any chests around here.")
       }
 
+      case 'hardcore': {
+        const want = (rest[0] || '').toLowerCase()
+        if (['on', 'off', 'auto'].includes(want)) {
+          const r = agent.applySetting('mind.hardcore', want, username)
+          if (!r.ok) return reply(r.error)
+          safe(() => agent.refreshMovements())
+          safe(() => agent.run())
+          return reply(agent.oneLife?.() ? `one life it is. ${agent.runLine()}`.trim().slice(0, 250) : 'ok, playing normally (deaths are just deaths).')
+        }
+        if (want) return reply('usage: hardcore [on | off | auto]')
+        const best = agent.runs?.best
+        return reply((agent.oneLife?.() ? `one life: ${agent.runLine() || 'no run yet'}` : `not playing on one life (mind.hardcore = ${config.mind.hardcore})${best ? `. best run: ${fmtRun(best)}` : ''}`).slice(0, 250))
+      }
+
+      case 'thoughts': {
+        const th = agent.mind?.recent(4, 600000).map((t) => t.text) || []
+        const rd = agent.mind?.reading(2) || []
+        return reply((th.length ? th.join(' | ') : rd.length ? rd.join(' | ') : 'nothing much on my mind').slice(0, 250))
+      }
+
       case 'senses': {
         const sm = agent.senses.summary()
         return reply(`suspicion: ${sm.suspicion} | heard: ${sm.heard.slice(-3).join('; ') || 'nothing'} | noticed: ${sm.noticed.slice(-2).join('; ') || 'nothing'}`.slice(0, 250))
@@ -2856,6 +2890,9 @@ const SETTABLE = {
   'mind.playstyle': oneOf('balanced', 'survivalist', 'builder', 'explorer', 'fighter', 'helper', 'trader', 'miner'),
   'mind.riskTolerance': num(0, 1),
   'mind.curiosity': num(0, 1),
+  'mind.hardcore': oneOf('auto', 'on', 'off'),
+  'mind.understanding': BOOL,
+  'mind.takeChances': BOOL,
   'senses.realisticSight': BOOL,
   'senses.fieldOfView': BOOL,
   'behavior.naturalStops': BOOL,
@@ -3134,6 +3171,7 @@ class EventReactor {
       if (bot.entity && agent.executor?.current?.name !== 'respawn') agent.places.onDeath(bot.entity.position.clone(), String(bot.game?.dimension), killer ? `killed by ${killer}` : cause)
       learning.stats.deaths++
       learning.markDirty()
+      safe(() => agent.endRun(killer ? `killed by ${killer}` : cause)) // on one life, that was the run (mind.hardcore)
       agent.tasks.onDeath()
       const onPurpose = agent.executor?.current?.name === 'respawn'
       if (onPurpose) {
@@ -3243,6 +3281,7 @@ class EventReactor {
     const agent = this.agent
     const { social, emotions, learning } = agent
     agent.lastHurtAt = Date.now()
+    safe(() => agent.mind?.onHurt()) // whatever just bit it, it understands now (understand.js)
     const before = this.healthBefore(bot)
     const attacker = source?.type === 'player' ? source : source ? null : social.guessAttacker(bot)
 
@@ -3500,7 +3539,7 @@ const normalizeArg = (v) => String(v || '').toLowerCase().trim().replace(/\s+/g,
  * stays even when empty, because "you carry nothing" matters.
  */
 /** The state's parts from slowest- to fastest-changing (see the decision prompt): the cache holds up to the first change. */
-const STATE_ORDER = ['rules', 'places', 'equipment', 'inventory', 'status', 'onlinePlayers', 'layout', 'surroundings', 'signs', 'nearbyBlocks', 'contraptions', 'server', 'world', 'senses', 'self', 'standingOn', 'lookingAt', 'nearbyEntities', 'recentEvents', 'recentChat', 'recentActions', 'hints']
+const STATE_ORDER = ['rules', 'places', 'equipment', 'inventory', 'status', 'onlinePlayers', 'layout', 'surroundings', 'signs', 'nearbyBlocks', 'contraptions', 'server', 'world', 'senses', 'reading', 'self', 'standingOn', 'lookingAt', 'nearbyEntities', 'recentEvents', 'recentChat', 'recentActions', 'hints']
 const STATUS_ORDER = ['skill', 'goals', 'goal', 'building', 'knownContainers', 'combatKit', 'task', 'queuedTasks', 'dangerZonesNearby', 'danger', 'threats', 'currentAction', 'feelings']
 function stableFirst (state) {
   const order = (obj, keys) => {
@@ -3721,7 +3760,7 @@ ${said ? `${name} just said: ${said}
         // Just shut itself in (hide.js): safe for once, so it thinks things over before any routine carries on.
         const pondering = Boolean(agent.bot._hidden && !agent.bot._hidden.thought)
         if (pondering) this.prethought = null
-        let decision = this.forced.shift() || this.reflex() || (pondering ? null : (this.gameStep() || this.resumeStep() || this.habitStep() || agent.tasks.nextForcedAction() || this.obtainStep() || this.seekStep() || this.nextPlanned() || this.autopilotStep()))
+        let decision = this.forced.shift() || this.reflex() || (pondering ? null : (this.gameStep() || this.resumeStep() || this.habitStep() || agent.tasks.nextForcedAction() || this.chanceStep() || this.obtainStep() || this.seekStep() || this.nextPlanned() || this.autopilotStep()))
         if (!decision && !pondering) decision = await this.usePrethought()
         if (!decision) {
           // How long may this take? Danger: no model at all, or a split-second pick from the options on the small
@@ -3792,6 +3831,7 @@ ${said ? `${name} just said: ${said}
         this.onObtainResult(decision, result)
         this.onSeekResult(decision, result)
         safe(() => agent.experience.note(name, args, this.situation(), result)) // what works where (experience.js)
+        if (decision.unforeseen?.length) safe(() => agent.mind.surprise(decision.unforeseen)) // it did it, and now it knows what that does
         if ((name === 'obtainItem' || name === 'craftItem') && /_spear$/.test(String(args?.itemName || ''))) agent.spearWantedAt = Date.now() // a spear it set out to make is one it means to use
         // obtainItem only starts the job: its option is judged when the job ends (obtainStep's stop).
         if (name === 'obtainItem' && result.ok && this.obtain && decision.chosen) this.obtain.option = decision.chosen
@@ -3850,6 +3890,47 @@ ${said ? `${name} just said: ${said}
     return this.settleMeanwhile(work, decision)
   }
 
+  /**
+   * Something worth a few steps that it is passing anyway (understand.chances): ore it can mine showing in a wall.
+   * Taken between actions when nothing is after it and it isn't on an errand for someone; each spot once.
+   */
+  chanceStep () {
+    const agent = this.agent
+    const { bot, config } = agent
+    if (config.mind?.takeChances === false || config.mind?.understanding === false || !bot?.entity) return null
+    if (!agent.mind?.open?.length) return null
+    if (agent.tasks.active() || bot._hidden || /creative|spectator|adventure/.test(bot.game?.gameMode || '')) return null
+    const now = Date.now()
+    if (now - (this.chanceAt || 0) < 4000 || agent.dangerLevel() !== 'none') return null
+    if (!agent.executor.availableTools().includes('mineBlock')) return null
+    this.chanceTried ||= new Map()
+    for (const c of agent.mind?.open || []) {
+      if (now - (this.chanceTried.get(c.key) || 0) < 10 * 60000) continue
+      this.chanceTried.set(c.key, now)
+      if (safe(() => agent.foreseeDig(c.pos))?.stop) continue // lava behind it, or over a drop: not worth it
+      this.chanceAt = now
+      return { source: 'chance', thought: `${c.text.charAt(0).toUpperCase()}${c.text.slice(1)}.`, emotion: 'focused', emotionIntensity: 4, action: { name: c.action.name, args: { ...c.action.args } } }
+    }
+    return null
+  }
+
+  /**
+   * Wandering about, and something really worth having shows up (diamonds, emeralds, iron with no iron yet): it stops
+   * wandering and takes it. Only `explore` is cut short; anything with a destination carries on.
+   */
+  noticeChance () {
+    const agent = this.agent
+    const cur = agent.executor.current
+    if (!cur || cur.name !== 'explore' || agent.config.mind?.takeChances === false || agent.tasks.active() || agent.dead) return false
+    if (Date.now() - (this.chanceNoticedAt || 0) < 8000 || agent.dangerLevel() !== 'none') return false
+    const c = (agent.mind?.open || []).find((x) => x.weight >= 4 && Date.now() - (this.chanceTried?.get(x.key) || 0) > 10 * 60000)
+    if (!c) return false
+    this.chanceNoticedAt = Date.now()
+    agent.executor.abort('noticed something worth stopping for')
+    this.wake()
+    return true
+  }
+
   /** One housekeeping chore, if one is due and it's calm (see habits.js). Each has its own cooldown. */
   choreStep (tools) {
     const agent = this.agent
@@ -3866,6 +3947,7 @@ ${said ? `${name} just said: ${said}
     const level = (d) => intelligence.level(d)
     const candidates = [
       ['armor', 20000, () => tools.includes('equipItem') && habits.armorStep(items, equipped, { piglins: /nether/.test(String(bot.game?.dimension || '')) })],
+      ['totem', 15000, () => tools.includes('equipItem') && habits.totemStep(items, equipped, agent.oneLife?.())],
       ['shield', 30000, () => tools.includes('equipItem') && habits.shieldStep(items, equipped, level('combat'))],
       ['tool', 180000, () => tools.includes('craftItem') && habits.toolStep(items, canCraft, level('survival'))],
       ['junk', 60000, () => tools.includes('dropItems') && habits.junkStep(items, bot.inventory.emptySlotCount())],
@@ -3990,7 +4072,7 @@ ${said ? `${name} just said: ${said}
     const agent = this.agent
     const { bot, log, memory } = agent
     if (!bot?.entity || this.obtain || agent.dangerLevel() !== 'none') return decision
-    if (['reflex', 'command', 'obtain', 'seek', 'habit', 'game', 'task', 'prep'].includes(decision.source)) return decision
+    if (['reflex', 'command', 'obtain', 'seek', 'habit', 'game', 'task', 'prep', 'chance'].includes(decision.source)) return decision
     const here = bot.entity.position
     const inv = agent.perception?.latest?.inventory?.items || {}
     const dim = String(bot.game?.dimension)
@@ -4004,7 +4086,7 @@ ${said ? `${name} just said: ${said}
     const worn = best && (best.maxDurability - (best.durabilityUsed || 0)) / best.maxDurability < 0.12 && picks.length === 1 ? best.name : null
     const tier = agent.intelligence.knowledgeTier()
     const pickRank = Math.max(-1, ...picks.map((i) => materialRank(i.name)))
-    const need = prep.missingKit(trip, { inv, tier, creative: /creative|spectator/.test(bot.game?.gameMode || ''), pickWorn: worn, quick: prep.firstIron(decision.action, { tier, pickRank }), food: bot.food, rare: prep.rareDig(decision.action), canCrawl: Boolean(bot._pose?.can()) })[0]
+    const need = prep.missingKit(trip, { inv, tier, careful: agent.oneLife?.(), creative: /creative|spectator/.test(bot.game?.gameMode || ''), pickWorn: worn, quick: prep.firstIron(decision.action, { tier, pickRank }), food: bot.food, rare: prep.rareDig(decision.action), canCrawl: Boolean(bot._pose?.can()) })[0]
     if (!need) return decision
     this.prepAt[trip] = Date.now()
     this.startObtain(need.item, need.count)
@@ -4048,6 +4130,9 @@ ${said ? `${name} just said: ${said}
       pvpGame: Boolean(safe(() => agent.network.pvpGame()))
     })
     if (manners) return manners
+    // What the game's rules make of it (understand.js): a bed in the Nether, lava poured at its own feet.
+    const foreseen = safe(() => agent.foresee(decision))
+    if (foreseen) return foreseen
     return commonsense.review(decision, {
       inv: inventorySummary(bot),
       items: bot.inventory.items(),
@@ -4915,7 +5000,7 @@ ${said ? `${name} just said: ${said}
       if (chasedBy(worst.id) && ready('stand', 6000)) { const s = stand(bot.entities[worst.id], many > 1 || worst.danger >= 1.2); if (s) return s }
       return make('flee', many > 1 ? `Too many of them for what I've got — getting out of here.` : `That ${worst.name} is more than I can handle right now — getting away.`, 'scared', { name: 'retreat', args: { entityId: worst.id, distance: 16 } })
     }
-    if (nearest && (bot.health <= b.fleeHealthBelow || (nearest.name === 'creeper' && dist < 5 && judged(nearest)?.verdict !== 'fight')) && ready('flee', 5000)) {
+    if (nearest && (bot.health <= (this.agent.oneLife?.() ? Math.max(b.fleeHealthBelow + 4, 10) : b.fleeHealthBelow) || (nearest.name === 'creeper' && dist < 5 && judged(nearest)?.verdict !== 'fight')) && ready('flee', 5000)) {
       if (chasedBy(nearest.id) && nearest.name !== 'creeper' && ready('stand', 6000)) { const s = stand(nearest, true); if (s) return s }
       return make('flee', `Too dangerous — getting away from the ${nearest.name}.`, 'scared', { name: 'retreat', args: { entityId: nearest.id, distance: 16 } })
     }
@@ -4949,7 +5034,7 @@ ${said ? `${name} just said: ${said}
       return make('investigate', `Heard ${inv.reason}. Going to check it out carefully.`, 'nervous', { name: 'moveToBlock', args: { x: inv.pos.x, y: inv.pos.y, z: inv.pos.z, range: 3 } })
     }
 
-    if (b.autoEat && bot.food <= b.autoEatBelow && dist > 6 && ready('eat')) {
+    if (b.autoEat && bot.food <= (this.agent.oneLife?.() && bot.health < 18 ? Math.max(b.autoEatBelow, 17) : b.autoEatBelow) && dist > 6 && ready('eat')) {
       const foods = bot.registry.foodsByName
       const hasFood = bot.inventory.items().some((i) => foods[i.name] && !['rotten_flesh', 'spider_eye', 'poisonous_potato', 'pufferfish'].includes(i.name))
       if (hasFood) return make('eat', 'Getting hungry, time for a snack.', this.agent.emotions.dominant().label, { name: 'eatFood', args: {} })
@@ -5133,6 +5218,16 @@ class Agent {
     this.activity = new Activity() // what the players around it are doing (activity.js)
     this.places = new Places(saved.places, () => Math.min(0.98, 0.35 + 0.1 * (this.intelligence?.level('survival') ?? 3)))
     this.knownFacts = new Set(saved.knownFacts || []) // facts above its level it has learned
+    // Reading the world while it plays (understand.js): rules it learned the hard way stay learned.
+    this.understood = new Set(saved.understood || [])
+    this.runs = saved.runs || null // one-life runs: the current one and how the earlier ones ended
+    this.mind = new understand.Mind({
+      tier: () => this.intelligence.knowledgeTier(),
+      learned: this.understood,
+      careful: () => this.careful(),
+      say: (th) => this.onThought(th),
+      onLearn: () => this.learning.markDirty()
+    })
     this.reflexes = new Reflexes(this, saved.reflexes)
     this.goals = new Goals(this, saved.goals)
     this.viewer = new BotViewer(this)
@@ -5221,7 +5316,8 @@ class Agent {
     const current = this.executor?.current?.name
     if (bot._hidden && hide.stillHidden(bot) && Date.now() - (this.lastHurtAt || 0) > 3000) return { level: 'none', reason: '' } // shut in: nothing reaches it
     if (current === 'attackTarget' || current === 'retreat') return { level: 'high', reason: current === 'retreat' ? 'running away from something' : 'in the middle of a fight' }
-    if (bot.health <= 6) return { level: 'high', reason: `almost dead (${Math.round(bot.health)}/20 health)` }
+    const one = this.oneLife()
+    if (bot.health <= (one ? 9 : 6)) return { level: 'high', reason: `${one ? 'far too low for one life' : 'almost dead'} (${Math.round(bot.health)}/20 health)` }
     if (Date.now() - (this.lastHurtAt || 0) < 3000) return { level: 'high', reason: 'just got hit' }
     const feet = bot.blockAt(me)
     if (feet && /lava|fire/.test(feet.name)) return { level: 'high', reason: 'burning' }
@@ -5239,7 +5335,7 @@ class Agent {
     if (th.verdict === 'flee' || (close && close.danger >= 0.25)) return { level: 'high', reason: close ? `a ${close.name} is right next to you` : 'too many monsters around' }
     const near = th.list.find((x) => x.hostile && x.distance < 14)
     if (!medium && near) medium = `a ${near.name} is nearby`
-    if (medium || bot.health <= 10) return { level: 'medium', reason: medium || 'low on health' }
+    if (medium || bot.health <= (one ? 13 : 10)) return { level: 'medium', reason: medium || 'low on health' }
     return { level: 'none', reason: '' }
   }
 
@@ -5339,6 +5435,8 @@ class Agent {
         queued: (tasks.queued?.() || []).slice(0, 3).map((q) => `${q.description} for ${q.from}`)
       },
       places: s.places || [],
+      reading: safe(() => this.mind?.reading(4)) || [],
+      thoughts: safe(() => this.mind?.recent(3).map((t) => t.text)) || [],
       notes: [this.spearPractice?.describe()].filter(Boolean),
       directions: safe(() => chatcontext.whereLines(message, this.places, { me, speakerPos: sp && visible ? sp.position : null, dim: String(bot.game?.dimension), coords: this.coordsKnown() })) || [],
       lastTalk: (() => { const lt = this.social.profile(speaker).lastTalk; return lt && Date.now() - lt.at > 5 * 60000 ? { ...lt, when: ago(lt.at) } : null })(),
@@ -5379,6 +5477,255 @@ class Agent {
     }
   }
 
+  /** Is it playing on one life (mind.hardcore)? On in hardcore worlds unless switched off. */
+  oneLife () {
+    const h = this.config.mind?.hardcore
+    if (h === true || h === 'on') return true
+    if (h === false || h === 'off') return false
+    return Boolean(this.bot?.game?.hardcore)
+  }
+
+  /**
+   * The one-life run it is on (begun when needed), or null when it isn't playing that way or has nothing left to
+   * play with (a spectator after dying in a hardcore world).
+   */
+  run () {
+    if (!this.oneLife() || this.dead || this.bot?.game?.gameMode === 'spectator') return null
+    this.runs ||= { past: [], best: null }
+    if (!this.runs.current) {
+      this.runs.current = { n: (this.runs.past.at(-1)?.n || 0) + 1, startedAt: Date.now(), playedMs: 0, startDay: this.bot?.time?.day ?? null }
+      this.log.info(`One life: run ${this.runs.current.n} begins.`)
+      this.learning.markDirty()
+    }
+    return this.runs.current
+  }
+
+  /** Time alive counts while it is in the world, not while the bot is switched off. */
+  runTick () {
+    if (!this.bot?.entity) return
+    const run = this.run()
+    const now = Date.now()
+    if (run) run.playedMs += Math.min(2000, now - (this._runTickAt || now))
+    this._runTickAt = now
+  }
+
+  /** It died: on one life that is the run, failed. What ended it and how long it lasted is kept. */
+  endRun (cause) {
+    const run = this.runs?.current
+    if (!run || !this.oneLife()) return null
+    const minutes = Math.round(run.playedMs / 60000)
+    const days = run.startDay != null && this.bot?.time?.day != null ? Math.max(0, this.bot.time.day - run.startDay) : null
+    const done = { n: run.n, cause: String(cause || 'unknown causes').replace(this.bot?.username || '\u0000', 'you').slice(0, 120), minutes, days, at: Date.now() }
+    this.runs.past.push(done)
+    while (this.runs.past.length > 20) this.runs.past.shift()
+    if (!this.runs.best || minutes > this.runs.best.minutes) this.runs.best = { n: run.n, minutes, days }
+    this.runs.current = null
+    this._runEnded = done
+    const text = `Your one-life run ${done.n} is over: ${done.cause}, after ${fmtRun(done)}. That run failed.`
+    this.log.warn(text)
+    this.memory.addEvent('runFailed', text)
+    safe(() => this.emotions.stimulate({ sadness: 0.3 }, 'you lost your one life'))
+    this.learning.markDirty()
+    return done
+  }
+
+  /** Back in the world after a death on one life: a new run where the world gives one, the end where it doesn't. */
+  afterRespawn () {
+    const done = this._runEnded
+    if (!done || this.dead) return
+    this._runEnded = null
+    if (this.bot?.game?.hardcore || this.bot?.game?.gameMode === 'spectator') {
+      this.log.warn('This is a hardcore world: there is no second run here. It can only watch now.')
+      this.memory.addEvent('runFailed', 'This world is hardcore: you are a spectator now. There is no second run here.')
+      return
+    }
+    const run = this.run()
+    if (run) this.memory.addEvent('runStart', `Run ${run.n} starts from nothing. Last time: ${done.cause}. Not again.`)
+  }
+
+  /** One line on the run so far and how earlier ones ended (prompts, !hardcore). */
+  runLine () {
+    if (!this.oneLife()) return ''
+    const run = this.runs?.current
+    const past = this.runs?.past || []
+    const parts = []
+    if (run) parts.push(`Run ${run.n}, ${fmtRun({ minutes: Math.round(run.playedMs / 60000), days: run.startDay != null && this.bot?.time?.day != null ? Math.max(0, this.bot.time.day - run.startDay) : null })} alive.`)
+    if (past.length) parts.push(`Earlier runs ended: ${past.slice(-3).map((p) => `${p.cause} (${fmtRun(p)})`).join('; ')}.`)
+    if (this.runs?.best && past.length > 1) parts.push(`Best so far: ${fmtRun(this.runs.best)}.`)
+    return parts.join(' ')
+  }
+
+  /** Does it think twice about anything that could go badly? One life, or simply a careful nature. */
+  careful () { return this.oneLife() || (this.config.mind?.riskTolerance ?? 0.5) <= 0.25 }
+
+  /** How much it is willing to risk (mind.riskTolerance), which on one life is next to nothing. */
+  risk () { const r = this.config.mind?.riskTolerance ?? 0.5; return this.oneLife() ? Math.min(r, 0.15) : r }
+
+  /**
+   * A thought it just had (understand.Mind): shown in the log, kept as something that happened when it matters, and
+   * a reason to think the moment through when it is about a new kind of place or something it just learned.
+   */
+  onThought (th) {
+    const weighty = th.weight >= 3 || th.kind === 'place' || th.kind === 'learned'
+    if (weighty) this.log.info(`~ ${th.text}`)
+    else this.log.debug(`~ ${th.text}`)
+    const now = Date.now()
+    if (th.kind === 'learned' || ((th.weight >= 4 || (th.kind === 'place' && th.weight >= 3)) && now - (this._thoughtEventAt || 0) > 15000)) {
+      this._thoughtEventAt = now
+      this.memory.addEvent(th.kind === 'learned' ? 'learned' : 'noticed', th.text)
+    }
+    if (th.kind === 'learned' || (th.kind === 'place' && th.weight >= 3)) {
+      if (this.brain) this.brain.newThingAt = now
+      safe(() => this.emotions.fromLabel?.('curious', 4))
+    }
+    if (th.kind === 'learned') safe(() => this.intelligence.addXp('survival', 0.5))
+  }
+
+  /**
+   * How much of each telling block is in sight within a dozen blocks (understand.readScene works from this). Only
+   * kinds it can see one of, or stands right next to: a dungeon behind six blocks of rock is not known about.
+   */
+  sceneCounts () {
+    const bot = this.bot
+    this._sceneIds ||= bot.registry.blocksArray.filter((b) => understand.SCENE_BLOCKS.test(b.name)).map((b) => b.id)
+    const me = bot.entity.position
+    const counts = {}
+    const firsts = {}
+    for (const p of bot.findBlocks({ matching: this._sceneIds, maxDistance: 12, count: 1200 })) {
+      const name = bot.blockAt(p, false)?.name
+      if (!name) continue
+      counts[name] = (counts[name] || 0) + 1
+      const f = (firsts[name] ||= [])
+      if (f.length < 3) f.push(p)
+    }
+    const xray = this.intelligence.can('seeThroughWalls', 'senses') && this.config.intelligence.allowXray
+    if (this.config.senses.realisticSight !== false && !xray) {
+      for (const [name, list] of Object.entries(firsts)) {
+        if (!list.some((p) => p.distanceTo(me) <= 3 || safe(() => this.senses.canSeeBlock(bot, p)))) delete counts[name]
+      }
+    }
+    const lava = this.perception?.latest?.nearbyBlocks?.lava
+    if (lava && lava.visible !== false) counts.lava = lava.count
+    return counts
+  }
+
+  /**
+   * Twice a second, whatever the body is doing: the ground ahead; and every two seconds the kind of place, what the
+   * moment means and what is worth a few steps (understand.js). It waits for nothing and nothing waits for it.
+   */
+  mindTick () {
+    const bot = this.bot
+    if (!bot?.entity || this.dead || this.config.mind?.understanding === false || bot.isSleeping) return
+    const me = bot.entity.position
+    const vel = bot.entity.velocity
+    const speed = Math.hypot(vel.x, vel.z)
+    const dim = String(bot.game?.dimension || 'overworld')
+    this._world ||= understand.worldOf(bot)
+    const view = {
+      world: this._world,
+      me: { x: me.x, y: me.y, z: me.z },
+      heading: speed > 0.04 ? { x: vel.x / speed, z: vel.z / speed } : null,
+      health: bot.health,
+      dim,
+      sneaking: Boolean(bot.controlState?.sneak),
+      boots: safe(() => bot.inventory.slots[bot.getEquipmentDestSlot('feet')]?.name) || ''
+    }
+    const s = this.perception?.latest
+    const now = Date.now()
+    if (s && now - (this._mindWideAt || 0) >= 2000) {
+      this._mindWideAt = now
+      const layout = s.layout || ''
+      const mobs = {}
+      for (const e of s.nearbyEntities || []) if (e.kind !== 'item' && e.kind !== 'player' && !e.perceived) mobs[e.name] = (mobs[e.name] || 0) + 1
+      const ownStation = safe(() => this.places.knownStations(['crafting_table', 'furnace', 'chest', 'barrel'], me, dim, { maxDist: 16 }).some((e) => e.mine))
+      view.cell = `${dim}:${Math.floor(me.x / 48)},${Math.floor(me.z / 48)}`
+      view.scene = {
+        counts: safe(() => this.sceneCounts()) || {},
+        underground: /underground/.test(layout),
+        biome: s.world?.biome || '',
+        mobs,
+        own: Boolean(safe(() => this.places.isHome(me, dim)) || ownStation)
+      }
+      const held = bot.heldItem
+      const effects = Object.values(bot.entity.effects || {}).map((e) => bot.registry.effects?.[e.id]?.name).filter(Boolean).map((n) => n.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase())
+      const inv = s.inventory?.items || {}
+      view.moment = {
+        time: bot.time?.timeOfDay, raining: bot.isRaining, thundering: (bot.thunderState ?? 0) > 0, dim, y: me.y,
+        underground: /underground/.test(layout), dark: /dark/.test(layout), outdoors: /^outdoors/.test(layout),
+        health: bot.health, food: bot.food, effects, biome: s.world?.biome || '',
+        tool: held && held.maxDurability ? { name: held.name, uses: held.maxDurability - (held.durabilityUsed || 0) } : null,
+        bedKnown: Boolean(this.places?.bed), bedHeld: Object.keys(inv).some((n) => /_bed$/.test(n)),
+        inWater: Boolean(bot.entity.isInWater), digging: Boolean(bot.targetDigBlock), difficulty: bot.game?.difficulty
+      }
+      const pickRank = Math.max(-1, ...bot.inventory.items().filter((i) => /_pickaxe$/.test(i.name)).map((i) => materialRank(i.name)))
+      view.chance = { blocks: s.nearbyBlocks, inv, pickRank, freeSlots: bot.inventory.emptySlotCount(), me: view.me }
+    }
+    this.mind.observe(view)
+  }
+
+  /** What it can tell about breaking the block at pos, from where it stands now (understand.Mind.beforeDig). */
+  foreseeDig (pos, { asked = false } = {}) {
+    const bot = this.bot
+    if (!bot?.entity || this.config.mind?.understanding === false) return null
+    this._world ||= understand.worldOf(bot)
+    const me = bot.entity.position
+    const near = (mob, r) => Object.values(bot.entities).filter((e) => e.name === mob && e.position && e.position.distanceTo(me) <= r).length
+    const shriekerId = bot.registry.blocksByName.sculk_shrieker?.id
+    const sensorId = bot.registry.blocksByName.sculk_sensor?.id
+    const ids = [shriekerId, sensorId].filter((x) => x !== undefined)
+    const p = { x: Math.floor(pos.x), y: Math.floor(pos.y), z: Math.floor(pos.z) }
+    const look = this.mind.beforeDig(this._world, p, {
+      me: { x: me.x, y: me.y, z: me.z },
+      health: bot.health,
+      dim: String(bot.game?.dimension || 'overworld'),
+      harvest: (name) => { const def = bot.registry.blocksByName[name]; return !def?.harvestTools || bot.inventory.items().some((i) => def.harvestTools[i.type]) },
+      needs: (name) => { const def = bot.registry.blocksByName[name]; const n = Object.keys(def?.harvestTools || {}).map((id) => bot.registry.items[id]?.name).filter(Boolean); return (n.find((x) => /^wooden_/.test(x)) || n[0] || 'the right tool').replace(/_/g, ' ') },
+      silk: Boolean(bot.heldItem?.enchants?.some((e) => e.name === 'silk_touch')),
+      near,
+      shriekers: ids.length ? bot.findBlocks({ matching: ids, maxDistance: 9, count: 4 }).length : 0,
+      realistic: this.config.senses.realisticSight !== false
+    })
+    // Someone asked for exactly this: only what would kill it stops it.
+    if (asked && look.stop && look.level !== 'deadly') look.stop = false
+    return look
+  }
+
+  /**
+   * The last look before an action that isn't digging: lying in a bed in the Nether, pouring a bucket, hitting
+   * something that hits back with friends. Returns an objection ({ code, message }) or null; what it couldn't have
+   * known comes back as `unknown`, to be learned once it has happened.
+   */
+  foresee (decision) {
+    const bot = this.bot
+    if (!bot?.entity || this.config.mind?.understanding === false || !decision?.action) return null
+    const { name, args = {} } = decision.action
+    if (name === 'respawn' && this.oneLife()) return { code: 'ONE_LIFE', message: 'You have one life: dying on purpose is never the way out. Dig, climb, build or wait instead.' }
+    this._world ||= understand.worldOf(bot)
+    const me = bot.entity.position
+    const dim = String(bot.game?.dimension || 'overworld')
+    const near = (mob, r) => Object.values(bot.entities).filter((e) => e.name === mob && e.position && e.position.distanceTo(me) <= r).length
+    const base = { me: { x: me.x, y: me.y, z: me.z }, dim, health: bot.health, near, time: bot.time?.timeOfDay, thundering: (bot.thunderState ?? 0) > 0 }
+    const at = () => (['x', 'y', 'z'].every((k) => Number.isFinite(Number(args[k]))) ? { x: Math.floor(Number(args.x)), y: Math.floor(Number(args.y)), z: Math.floor(Number(args.z)) } : null)
+    let v = null
+    if (name === 'sleepInBed') v = this.mind.beforeUse({ sleep: true }, base)
+    else if (name === 'placeBlock' && at()) v = this.mind.beforePlace(this._world, at(), normalizeName(args.blockType), base)
+    else if (name === 'activateBlock' && at()) { const p = at(); v = this.mind.beforeUse({ block: this._world.at(p.x, p.y, p.z)?.name || '' }, base) } else if (name === 'useItem') {
+      const item = normalizeName(args.itemName)
+      const t = String(args.target || '')
+      const m = /^(-?\d+)[ ,]+(-?\d+)[ ,]+(-?\d+)$/.exec(t.trim())
+      if (/^(water|lava)_bucket$/.test(item)) v = this.mind.beforePlace(this._world, m ? { x: Number(m[1]), y: Number(m[2]), z: Number(m[3]) } : { x: Math.floor(me.x), y: Math.floor(me.y), z: Math.floor(me.z) }, item, base)
+      else v = this.mind.beforeUse({ item }, base)
+    } else if (name === 'attackTarget' && decision.source !== 'task') {
+      const e = bot.entities[Number(args.entityId)]
+      const provoked = e && this.lastMobHit && this.lastMobHit.id === e.id && Date.now() - this.lastMobHit.at < 15000
+      if (e?.name && e.type !== 'player' && !provoked) v = this.mind.beforeUse({ mob: e.name }, base)
+    }
+    if (!v) return null
+    if (v.stop) return { code: 'FORESEEN', message: `${v.why.charAt(0).toUpperCase()}${v.why.slice(1)}.${v.fix ? ` Better: ${v.fix}.` : ''}` }
+    if (v.unknown.length) decision.unforeseen = v.unknown
+    return null
+  }
+
   /** The best few concrete options right now (strategy.js), from what it perceives and knows. */
   strategyOptions () {
     const bot = this.bot
@@ -5396,6 +5743,7 @@ class Agent {
       dim: String(bot.game?.dimension || 'overworld').replace('minecraft:', '').replace(/^the_/, ''),
       layout: s.layout,
       tier: this.intelligence.knowledgeTier(),
+      oneLife: this.oneLife(),
       mainWeapon: this.mainWeapon(),
       spears: Boolean(bot.registry.itemsByName.wooden_spear),
       // Curious about the spear right now (or practising and without one): the menu may offer making one.
@@ -5539,7 +5887,7 @@ class Agent {
     const value = threat.assess(mobs, {
       health: bot.health, armor, weapon, shield: Boolean(kit.shield) && this.intelligence.can('shieldBlock', 'combat'), bow: Boolean(kit.bow || kit.crossbow), arrows: kit.arrows, skill: prof.skill, food: bot.food, foodCount, totem: Boolean(kit.totem)
     }, {
-      wants, risk: this.config.mind.riskTolerance, fear: this.emotions.values?.fear || 0, aggression: this.emotions.modifiers().aggression,
+      wants, risk: this.risk(), oneLife: this.oneLife(), fear: this.emotions.values?.fear || 0, aggression: this.emotions.modifiers().aggression,
       day: tod < 12500 || tod > 23500, wearingGold: slots.some((n) => /^golden_/.test(n))
     })
     this._threat = { at: Date.now(), value }
@@ -5866,6 +6214,11 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
     })
     this.executor.threat = () => this.threat()
     this.executor.scaffold = (o) => this.scaffoldPolicy(o)
+    // The last look before breaking a block (understand.js), and learning from what it didn't see coming.
+    this.executor.risk = () => this.risk()
+    this.executor.oneLife = () => this.oneLife()
+    this.executor.careful = () => this.careful()
+    this.executor.foresee = { dig: (pos, o) => safe(() => this.foreseeDig(pos, o)) || null, learn: (list) => safe(() => this.mind.surprise(list)) }
     // A clear line to it, whichever way it faces: something on its heels doesn't stop existing behind its back.
     this.executor.canSee = (e) => (safe(() => this.senses.visibleShare(bot, e)) ?? 1) > 0
     this.reactor = new EventReactor(this)
@@ -5882,7 +6235,7 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
     this.attachServerHelpers(bot)
 
     bot.once('spawn', () => this.onFirstSpawn())
-    bot.on('spawn', () => { this.dead = false; safe(() => this.places.onDimension(String(bot.game?.dimension || 'overworld').replace('minecraft:', '').replace(/^the_/, ''))) })
+    bot.on('spawn', () => { this.dead = false; setTimeout(() => safe(() => this.afterRespawn()), 1500); safe(() => this.places.onDimension(String(bot.game?.dimension || 'overworld').replace('minecraft:', '').replace(/^the_/, ''))) })
     // Items left in the 2x2 crafting grid (a craft the server didn't finish) don't count as carried: put them back.
     bot.once('spawn', () => setTimeout(() => { if (this.bot === bot) returnGrid({ bot, log: this.log }) }, 3000))
     bot.on('death', () => {
@@ -6028,6 +6381,7 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
     m.canDig = pf.canDig && this.config.server.platform !== 'bedrock' && !/adventure|spectator/.test(this.bot.game?.gameMode || '')
     m.allowParkour = pf.allowParkour // which jumps it may use is decided by parkour.js from its skill
     m.allowSprinting = pf.allowSprinting && this.intelligence.can('sprint', 'survival')
+    m.maxDropDown = this.oneLife() ? 3 : 4 // one life: no drop that costs health (a fourth block is the first half heart)
     this.parkour.refresh(m)
   }
 
@@ -6206,6 +6560,10 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
 
     // While it works it still looks up: a monster it has noticed gets dealt with before it lands a hit.
     this.intervals.push(setInterval(() => { safe(() => this.brain?.noticeDanger()) }, 500))
+    // And it keeps reading where it is: the ground ahead, the kind of place, what the hour means, what is worth a
+    // few steps. Twice a second, whatever the body is busy with (understand.js).
+    this._world = null
+    this.intervals.push(setInterval(() => { safe(() => this.mindTick()); safe(() => this.brain?.noticeChance()); safe(() => this.runTick()) }, 500))
 
     // Periodic tick (every ~2s): fresh snapshot, body-language reading, feelings decay, forgiveness.
     this.intervals.push(setInterval(() => {

@@ -343,6 +343,8 @@ class Learning {
       reflexes: a.reflexes?.toJSON(),
       goals: a.goals?.toJSON(),
       knownFacts: a.knownFacts ? [...a.knownFacts] : undefined,
+      understood: a.understood ? [...a.understood] : undefined,
+      runs: a.runs || undefined,
       learnedItems: a.learnedItems ? [...a.learnedItems] : undefined,
       combat: this.combat.toJSON(),
       movement: this.movement.toJSON(),

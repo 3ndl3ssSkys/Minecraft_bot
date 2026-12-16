@@ -216,6 +216,13 @@ You can also put the whole object inline: `"personality": { "name": "...", ... }
 - **`priorities`:** above 1 matters more, below 1 less, 0 not at all.
 - **`riskTolerance`** and **`curiosity`:** 0-1. `riskTolerance` also sets how much of its health it will bet on a fight it wants (threat.js): 0.2 backs off from anything close, 0.9 takes on a group of zombies with a stone sword.
 - **`instructions`:** standing rules it always follows.
+- **`mind.hardcore`:** `auto` (default), `on` or `off`. One life: it plays so that it never dies, at whatever level it has. `auto` turns it on in hardcore worlds only.
+  - It risks next to nothing, keeps food and health up, gets a shield, armour and a water bucket early, digs stairs and never straight down, fights only what it clearly beats and leaves early, digs in at dusk without a bed.
+  - A death ends the run. It remembers how long each run lasted and what ended it.
+  - In game: `!hardcore on`, `!hardcore off`, `!hardcore` (shows the run).
+  - This is not the old level name: the level once called `hardcore` is `elite`.
+- **`mind.understanding`:** `true` (default). It reads its surroundings all the time while it acts: the ground ahead, what kind of place this is, what the hour means, and what would follow from breaking, placing or using something. Lines starting with `~` in the console are these thoughts; `!thoughts` shows them in game. `false` turns the whole layer off.
+- **`mind.takeChances`:** `true` (default). Ore it can mine, showing within ten blocks, is taken on the way.
 - **In game:** `!mind like a speedrunner`, `!mind style explorer`, `!mind risk 0.2`, `!mind curious 0.9`, `!mind add always sleep at night`, `!mind clear`.
 
 **How player-like it moves and handles things** (all on by default, in `behavior`):

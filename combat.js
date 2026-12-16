@@ -378,7 +378,8 @@ async function fight (ctx, entity, style, maxSeconds) {
       escape: { pearl: Boolean(kit.pearl && can('pearlEscape')), faster: !isPlayer && !/spider|enderman|phantom|piglin_brute|hoglin|ravager|warden|vex|breeze|blaze|ghast/.test(target.name || ''), chased: d < 10 },
       skill: prof.skill,
       level: prof.level ?? 7,
-      risk: ctx.config?.mind?.riskTolerance ?? 0.5,
+      risk: ctx.risk?.() ?? ctx.config?.mind?.riskTolerance ?? 0.5,
+      oneLife: Boolean(ctx.oneLife?.()),
       retreatHealth: style.retreatHealth,
       resets: s.resets,
       friendly: Boolean(style.sparStop)

@@ -62,6 +62,7 @@ function compact (s, opt = {}) {
   if (ents.length) out.push(`Around you: ${ents.join('; ')}.`)
   const threats = s.status?.threats
   if (threats?.length) out.push(`Threats: ${threats.slice(0, 4).join('; ')}.`)
+  if (s.reading?.length) out.push(`Reading: ${s.reading.slice(0, 4).join('; ')}.`) // what it makes of the place (understand.js)
   const goal = opt.goal ?? s.status?.goal
   const step = opt.step ?? s.status?.goals?.current?.steps?.[s.status.goals.current.now]
   if (goal) out.push(`Goal: ${goal}${step ? ` (now: ${typeof step === 'string' ? step : step.text || ''})` : ''}.`)

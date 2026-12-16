@@ -559,7 +559,8 @@ function install (ACTIONS, h, SHORT = {}) {
           homeNear: home && (!home.dim || home.dim === ctx.dimension?.()) ? Math.hypot(home.x - here.x, home.z - here.z) : null,
           blocks: blockCount(bot), rnd: Math.random(), loaded: bot.inventory.emptySlotCount() <= 4,
           trapdoor: bot.inventory.items().some((i) => /_trapdoor$/.test(i.name) && !/^iron_/.test(i.name)),
-          canCrawl: Boolean(bot._pose?.can())
+          canCrawl: Boolean(bot._pose?.can()),
+          careful: Boolean(ctx.careful?.())
         })
       }
       const plan = memo.plan

@@ -1540,6 +1540,69 @@ The sixth level is `elite` now (`intelligence.LEVELS`, label "Elite", under Mast
 
 **Next for the user:** `git pull`, `npm install`, `npm start`. Watch the first ten minutes (does it go for iron), ask it to "dig a 2x1 shaft" or "branch mine for diamonds", and send the console output with the model and level.
 
+## 55. One life (Hardcore), and understanding the game while it plays
+
+The user: "yes, build the one-life Hardcore setting. make 100% sure that the bot can UNDERSTAND minecraft logic in any circumstance and actually analyze its surroundings (of course not taking any time to really sit around and wait unless it is waiting for something to cook or similar), it should be thinking all the time, figuring out thoughts and understanding while moving. This isn't limited to only the hardcore bot at all."
+
+**Said plainly to the user:** "100% in any circumstance" can't be promised by anyone. What was built is a layer of the game's rules that runs all the time, for every bot, and that is honest about what it can't know (lava sealed in rock is not known about until it shows, drips or is heard).
+
+### What was already there (audit)
+
+The body already rarely stood still: `Brain.noIdle` replaces a pointless `wait`, `startMeanwhile` works on the top safe option while the model answers, `prethink` has the next decision ready, quick picks have a deadline. What was missing: it only looked at the world every 2 s and only at a fixed list of "interesting" blocks, nothing told it what follows from an action, and it walked past ore it could see.
+
+### Understanding (`understand.js`, for every bot)
+
+- **What follows from an action**, as rules with a knowledge level each (60 named rules, plus 9 foods, 14 creatures that answer a hit, 17 effects, 15 kinds of country):
+  - **breaking a block** (`ifBroken`): the block it stands on over a drop, lava or the void; lava or water behind, above or under a block; gravel and sand overhead; what stands on or hangs from it; a portal frame; the wrong tool; blocks that drop nothing (spawner, budding amethyst, ice, glass...); a bee nest; gold in sight of piglins; sculk sensors near a shrieker; unripe crops;
+  - **placing** (`ifPlaced`): sand with nothing under it, water in the Nether, water on lava, lava at its own feet or by wood, a bed in the Nether or the End, saplings and seeds where they won't grow;
+  - **using** (`ifUsed`): sleeping in the Nether or the End, by day, with monsters near; a respawn anchor outside the Nether; foods with a catch; an ender pearl at low health; hitting creatures that bring friends (zombified piglins, wolves, bees, an iron golem, the warden...);
+  - **standing** (`standing`): lava, fire, powder snow, berry bushes, wither roses, cobwebs, a pressure plate with TNT under it, tripwire, magma, farmland, cactus, an edge over lava, a drop (by depth against its health).
+- **What kind of place this is** (`readScene`, 30 places): a monster room, a mineshaft, a stronghold and its portal room, a Nether fortress, a bastion, an ancient city, a trial chamber, desert and jungle temples, a village, an outpost, a monument, an igloo, a witch hut, a mansion, a ruined portal, an end city, a geode, lush and dripstone caves, the Nether's biomes, someone's base, a field, a lava pool. Each with what follows ("torches on and around the cage stop it"), by knowledge level. Told from rare, telling blocks it can see (`SCENE_BLOCKS`: 192 block kinds on 1.21.4, never bulk rock) plus the biome. A place it doesn't know is "something built here", and worth a full think.
+- **What the moment means** (`conditions`): sunset with no bed, night, sunrise (what burns), thunder, rain, the bottom of the world, the Nether and the End, darkness underground, starving, no sprint, no healing on a half-empty stomach, effects, a tool about to break, digging in water, the biome.
+- **What is worth a few steps** (`chances`): ore showing within 10 blocks that its pickaxe can mine and it isn't full of.
+- **`Mind`** keeps all of it going. `Agent.mindTick` runs twice a second whatever the body does: the ground ahead along the way it is moving (it stops looking at a wall) and beside it; every 2 s the place, the moment and the chances. Each thing is thought once, as a line in the log (`~ ...`), in memory when it matters, and in `reading`: the state the model gets, the short trained prompt (`Reading:`), and the facts for chat replies ("What you make of where you are", "On your mind just now"). `!thoughts` shows them.
+- **The last look** before it acts:
+  - `mineBlock` asks `ctx.foresee.dig` from where it stands, right before the dig; a stop is `FORESEEN` with the reason and what to do instead. Everyone stops at what kills; a careful bot (one life, or `riskTolerance` ≤ 0.25) also at what hurts. Asked by a player, only what kills stops it.
+  - `Brain.commonSense` asks `Agent.foresee` for `sleepInBed`, `placeBlock`, `useItem`, `activateBlock`, `attackTarget` and `respawn`.
+- **Knowledge levels stay.** A rule above its level is not known: a Beginner lies down in a Nether bed. What it then lived through (`Mind.surprise`, also `onHurt` for what was beside it) is learned and saved (`understood`), with a "So that is how that works" thought.
+- **Chances taken** (`Brain.chanceStep`, source `chance`, between `tasks` and `obtain` in the loop; `noticeChance` cuts an `explore` short for diamonds, emeralds or first iron): not in danger, not on an errand for a player, each spot once in ten minutes, never with lava behind it.
+- Settings: `mind.understanding`, `mind.takeChances` (both on).
+
+### One life (`mind.hardcore`: `auto` / `on` / `off`)
+
+A way of playing at any knowledge level, not a level. `auto` is on in hardcore worlds. `!hardcore [on|off|auto]` (owner) sets it and shows the run.
+
+- **A death fails the run** (`Agent.run`, `endRun`, `afterRespawn`, saved as `runs`): what ended it, minutes played, days; a new run after the respawn; in a hardcore world there is none (it is a spectator). The run and how earlier ones ended are in its prompt.
+- **Risk** is `min(riskTolerance, 0.15)` wherever risk is read (`Agent.risk()`).
+- **Creatures** (threat.js `ctx.oneLife`): the bar for "worth a fight" is a quarter lower; creepers are never fought with a sword.
+- **Fights** (fightjudge.js `v.oneLife`): hurt counts from 11 health (8); a hurt fight is only finished when the other side dies with a wide margin (1.8); no "low, but this can still be won"; a totem is not a reason to stay; one more reset to heal; out of a fight it isn't clearly winning after 3 s while that is still easy. The retreat health of every style is 4 higher (cap 14), and no boldness bonus.
+- **Reflexes:** flees from 10 health (6), eats at 17 food when hurt (health only returns at 18); danger levels read at 9 and 13 health.
+- **The checklist** (strategy.js `v.oneLife`): food first (12, and 8 when out), then iron; right after the iron pickaxe the shield, the four armour pieces and the bucket, before torches, a field and a better sword; hurt with a monster about → shut itself in or get clear instead of fighting; digs in at dusk; mines the night only above 15 health with 4 food; the Nether only in full armour with a shield and 16 food; leaves it at 12 health.
+- **Digging** (mining.js `v.careful`): stairs, never straight down, no shaft (a spiral by the base stays).
+- **Moving:** no drop over 3 blocks on a route (`maxDropDown`), only jumps it makes 93% of the time.
+- **Kit** (prep.js `v.careful`): food before any trip, at any knowledge. A totem goes into the off hand (`habits.totemStep`).
+- **Dying on purpose** is refused (`respawn`).
+
+### Checked
+
+- `npm test` (62 files). New `test/understand.test.js`: every group of rules, places, the moment, chances, the mind (said once, a wall hides, levels, learning the hard way), and one life in threat, fight reading, the checklist, the way down, the kit, runs, the last look, a chance taken.
+- **Live on flying-squid 1.16.5** (`harness.js mind`, level Advanced): standing 2.5 s after joining it had named a monster room and the iron ore 4 blocks off; walking 11 blocks at 3.1 blocks/s it thought "Careful: a 9-block drop into lava" before the edge; the ore was mined as a chance; the stone with lava behind it was left alone (`FORESEEN`, with "put a block against the lava first, or leave it"); pouring lava at its feet refused; with `mind.hardcore on`: risk 0.5 → 0.15, drops 4 → 3, a death recorded as run 1 failed after 37 minutes, run 2 begun after the respawn.
+- **The same as a Beginner** (`LEVEL=beginning`): the monster room is "Something was built here, and you have no idea what it is"; it still sees the drop into lava; it breaks the stone with lava behind it and then thinks "So that is how that works: lava behind that stone: open it and the lava comes at you" (flying-squid's lava doesn't flow, so nothing hurt it).
+- **The whole bot with the mock model**, 50 s, one life on: no errors; it dug a staircase for stone and thought "Dark down here..." at the bottom.
+- **A bug the live run found:** `Brain.reflex` has no `agent` variable (the loop caught the error and carried on).
+
+### Not checked
+
+- Anything on the vanilla 26.1 server or with a real model: how a small model uses the `reading` lines; whether thoughts at this rate are too many or too few in real terrain.
+- Real places: every signature was written from knowledge of what generates there and checked only on made-up block counts and one hand-built monster room.
+- A chance arising inside the unattended loop (the step was called by the test harness).
+- A real death on one life, and a real hardcore world (the death event was played into the bot).
+- One life in a real fight.
+
+**Sources:** none new; the rules are the game's own, written from memory. Anything in them that turns out wrong on 26.1 should be corrected in `understand.js`.
+
+**Next for the user:** `git pull`, `npm install`, `npm start`. For one life: `npm run set -- mind.hardcore on`, or `!hardcore on` in game. Watch the `~` lines in the console, ask "what do you make of this place" in chat, try `!thoughts`. Send the console output with the model and level.
+
 ## Where it stands now
 
 **Next for the user:**
@@ -1548,7 +1611,7 @@ The sixth level is `elite` now (`intelligence.LEVELS`, label "Elite", under Mast
 2. Restart Ollama so the `setx` settings apply.
 3. `npm run doctor`, to see the new real timings with the compact prompt.
 4. The local test server is the vanilla 26.1 one (START-HERE step 4: Java 25, Mojang's `server.jar`, EULA, `online-mode=false` on that fresh world only).
-5. `npm start`, then join and talk to it. For §54, watch the first ten minutes (from Advanced up it should go for iron right after the stone pickaxe), and ask it to "dig a 2x1 shaft", "dig a spiral staircase" or "branch mine for diamonds". For §52, watch it meet a zombie and a skeleton without a sword, get chased until it shuts itself in, get past a wall with dirt in its pockets, craft twice in one area, and look at zombies and villagers in the viewer (§53: the view now draws from the game's own files; say what looks off); then send the log and say which model and level it ran with. For §49, watch it tread water, fight (does it hit, does it crit), mine a row of blocks, and say what looks off. For §48, lead it across a lake and ask it to mine something under water; watch it set off, dig and strafe. For §47, watch how it moves: walk with it, stand next to it, talk to it while it works, walk into it, and let it craft at a table (nothing should be left in the grid). Things from §45 worth trying first: put it in a boat and ask it to sail somewhere; give it a spear and spar; ask it to stay under water.
+5. `npm start`, then join and talk to it. For §55, watch the `~` lines (what it makes of where it is) and try `!hardcore on`. For §54, watch the first ten minutes (from Advanced up it should go for iron right after the stone pickaxe), and ask it to "dig a 2x1 shaft", "dig a spiral staircase" or "branch mine for diamonds". For §52, watch it meet a zombie and a skeleton without a sword, get chased until it shuts itself in, get past a wall with dirt in its pockets, craft twice in one area, and look at zombies and villagers in the viewer (§53: the view now draws from the game's own files; say what looks off); then send the log and say which model and level it ran with. For §49, watch it tread water, fight (does it hit, does it crit), mine a row of blocks, and say what looks off. For §48, lead it across a lake and ask it to mine something under water; watch it set off, dig and strafe. For §47, watch how it moves: walk with it, stand next to it, talk to it while it works, walk into it, and let it craft at a table (nothing should be left in the grid). Things from §45 worth trying first: put it in a boat and ask it to sail somewhere; give it a spear and spar; ask it to stay under water.
 6. Measure the models you have, with Andy-4-micro for comparison: `ollama pull sweaterdog/andy-4:micro-q8_0`, then `npm run compare-models -- qwen3:4b-instruct qwen3:1.7b sweaterdog/andy-4:micro-q8_0`.
 7. For good training data: `npm run record -- --server localhost:25565 --level advanced`, join `localhost:25566`, play, say `goal: ...` in chat (TRAINING.md). Then `npm run analyze-motion`.
 8. For fights (§50): record a few with a friend on the test server the same way, or with Replay Mod on other servers and `npm run record -- --replay "<file>.mcpr"`. Then `npm run analyze-pvp`, and `npm run set -- behavior.pvpProfile data/training/motion/pvp.json`.

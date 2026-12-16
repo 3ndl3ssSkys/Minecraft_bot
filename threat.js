@@ -138,7 +138,8 @@ function assess (mobs, me, ctx = {}) {
   const hungry = (me.food ?? 20) <= 14 || (me.foodCount ?? 0) < 3
   const ranged = me.bow && (me.arrows || 0) >= 4
   // How much of its health it's willing to bet on a fight it wants.
-  const nerve = Math.max(0.15, Math.min(0.9, 0.35 + 0.4 * risk - 0.25 * fear + 0.1 * (ctx.aggression ?? 0)))
+  // On one life (mind.hardcore) it takes on only what costs it little: the same sums, a lower bar.
+  const nerve = Math.max(0.15, Math.min(0.9, 0.35 + 0.4 * risk - 0.25 * fear + 0.1 * (ctx.aggression ?? 0))) * (ctx.oneLife ? 0.75 : 1)
   const list = []
   for (const m of mobs) {
     const info = MOBS[m.name] || M(20, 4, 1, 'melee', 1, 'hostile')
@@ -172,7 +173,7 @@ function assess (mobs, me, ctx = {}) {
     let verdict
     if (m.protected) { verdict = 'leave'; worth = -1; why.length = 0; why.push(`protected: ${m.protected}`) } else if (info.aggro === 'never') { verdict = d < 16 ? 'flee' : 'avoid'; why.unshift(info.note) } else if (info.kind === 'explode') {
       // Creepers: shoot them, or a quick hit and back off when good at it; otherwise keep the distance.
-      verdict = ranged || ((me.skill ?? 0.5) >= 0.6 && danger < nerve && d > 3) ? 'fight' : d < 5 ? 'flee' : 'avoid'
+      verdict = ranged || (!ctx.oneLife && (me.skill ?? 0.5) >= 0.6 && danger < nerve && d > 3) ? 'fight' : d < (ctx.oneLife ? 7 : 5) ? 'flee' : 'avoid'
       why.unshift(info.note)
     } else if (!hostileNow) verdict = worth > 0.2 && danger < nerve ? 'fight' : 'ignore'
     // One slow walker it could simply walk away from: keep off it, no panic (unless it would really kill).

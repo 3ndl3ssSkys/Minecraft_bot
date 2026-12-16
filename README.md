@@ -21,6 +21,8 @@ A Minecraft Java Edition player that plays on its own and talks like a real pers
 - **Feelings, trust** (is this player safe?) and **liking** (do I enjoy them?), which change with what happens.
 - **Common sense:** it won't craft a fourth crafting table, downgrade its tools, eat when full, or retry the same failure forever. It also picks up its stations before it leaves.
 - **Memory:** long-term memories, chat history per player, lessons from mistakes, a mental map (home, bed, deaths, what it placed, where it saw trees, ores, water, animals and villages).
+- **It reads the game while it plays:** what follows from breaking a block (lava behind it, a drop under its feet, gravel overhead), what kind of place it has walked into (a monster room, a mineshaft, a fortress), what the hour and its hunger mean, what is worth a few steps. All the time, while it moves, at its own knowledge level.
+- **One life, if you want:** `mind.hardcore` makes it play to never die, at any level. A death ends the run.
 - **An intelligence level** from Beginner to Impossible. Beginners learn as they play and can end up better than a Master.
 - **Realistic senses:** it sees only what's in line of sight, hears footsteps and mining, gets suspicious and investigates. It needs F3 knowledge to use coordinates.
 - **Expert-only knowledge:** at the top levels it understands redstone (simulates, optimises, designs and builds circuits), recognises farms and other contraptions, and can read up online (wiki and guides) on minigames, designs and strategies.
@@ -609,6 +611,41 @@ On top of personality, you can shape how it reasons:
 - `curiosity` also controls how readily it investigates odd noises.
 
 In game (owner): `!mind like a medieval knight`, `!mind style explorer`, `!mind risk 0.2`, `!mind add <rule>`, `!mind clear`.
+
+### Understanding the game while it plays (`understand.js`, `mind.understanding`)
+
+Twice a second, whatever it is doing, it reads where it is. It never stops to do this.
+
+- **The ground ahead:** lava, fire, a drop (how deep, onto what), powder snow, berry bushes, magma, a pressure plate with TNT under it. Along the way it is moving, up to three blocks, and beside it.
+- **The place:** thirty kinds, told from the rare blocks it can see and the biome: a monster room, a mineshaft, a stronghold, a Nether fortress, a bastion, an ancient city, a village, temples, a geode, someone else's base... each with what follows from it ("torches on and around the cage stop it").
+- **The moment:** a minute of daylight left and no bed, sunrise coming, a thunderstorm, the lava level deep down, too hungry to heal, a pickaxe about to break.
+- **Chances:** ore showing within ten blocks that its pickaxe can mine. It takes it between actions when nothing is after it (`mind.takeChances`).
+- **Before it acts:** breaking a block with lava behind it, the block under its own feet over a cave, sleeping in the Nether, pouring lava where it stands, hitting an iron golem. What would kill it, it doesn't do, and it says why and what to do instead. A careful bot also stops at what would only hurt.
+
+Each of these is a rule with a knowledge level. A Beginner doesn't know that a bed explodes in the Nether; it finds out, and then it knows for good.
+
+What it makes of things is one line each in the console (starting with `~`), goes to the model with every decision, and into its chat replies. `!thoughts` shows the latest.
+
+It only knows what a player could tell. Lava sealed inside rock isn't known about until it shows, drips from above or (from Complicated up) is heard.
+
+### One life (`mind.hardcore`)
+
+```json
+"mind": { "hardcore": "on" }
+```
+
+`auto` (the default) turns it on in hardcore worlds; `on` plays that way anywhere; `off` never. In game: `!hardcore on`, `!hardcore off`, `!hardcore` (the run so far).
+
+It is a way of playing, not a skill level: a Beginner on one life is a careful Beginner.
+
+- It will risk next to nothing (`riskTolerance` counts as 0.15 at most).
+- **Food and health first:** food in its pockets before iron, eating early when hurt, shield, armour and a water bucket straight after the iron pickaxe.
+- **Fights:** it fights what it clearly beats, backs off to heal at half health, leaves a fight it isn't winning while leaving is easy, and never swords a creeper. Hurt, with a monster about, it shuts itself in or gets clear.
+- **Digging and moving:** stairs down, never straight down; no drop that costs health; only jumps it all but never misses.
+- **Nights:** it digs in at dusk when it has no bed.
+- **The Nether:** only in full armour with a shield and food.
+- **A totem** goes into its off hand. Dying on purpose is off.
+- **A death fails the run.** How long it lasted and what ended it is kept, and it knows about its earlier runs. On a normal world the next run starts after it respawns; in a hardcore world it can only watch.
 
 ## Senses (`senses`)
 
@@ -1415,6 +1452,8 @@ When anyone else types `!stop`, it's treated as normal chat, so the bot just ans
 | `!tasks [clear]` | admin | what it's doing for whom, what it said it'd do later, and what it forgot |
 | `!iq [level\|learn on/off]` | owner | show or set the intelligence level (per-area levels shown) |
 | `!mind [like\|style\|risk\|curious\|add\|clear …]` | owner | how it thinks |
+| `!hardcore [on\|off\|auto]` | owner | play on one life; without a word: the run so far and how earlier ones ended |
+| `!thoughts` | admin | what it makes of where it is right now |
 | `!chests`, `!senses` | admin | what it knows about nearby chests; what it heard and noticed |
 | `!obey` | admin | `!obey` (show) · `!obey player 0.2` · `!obey trusted 0.4` · `!obey Steve 0.8` / `!obey Steve reset` · owner-only: `!obey owner …`, `!obey admin …`, `!obey who <everyone\|trusted\|admins\|owners\|nobody>`, `!obey conscience on\|off` |
 | `!build [cancel]` | admin | current building plan, progress and missing materials |
@@ -1428,7 +1467,7 @@ When anyone else types `!stop`, it's treated as normal chat, so the bot just ans
 - **Reactions:** `reactions.enabled`, `reactions.gestures`
 - **Obedience:** `obedience.levels.owner/admin/trusted/player`, `obedience.whoCanInstruct`, `obedience.overrideConscience`
 - **Pacing:** `chat.stopToType`, `busyWork.enabled`
-- **Intelligence & mind:** `intelligence.level`, `intelligence.learn`, `intelligence.learnRate`, `intelligence.allowXray`, `mind.thinkLike`, `mind.playstyle`, `mind.riskTolerance`, `mind.curiosity`
+- **Intelligence & mind:** `intelligence.level`, `intelligence.learn`, `intelligence.learnRate`, `intelligence.allowXray`, `mind.thinkLike`, `mind.playstyle`, `mind.riskTolerance`, `mind.curiosity`, `mind.hardcore`, `mind.understanding`, `mind.takeChances`
 - **Senses & manners:** `senses.realisticSight`, `senses.hearing`, `senses.particles`, `senses.investigate`, `senses.suspicionThreshold`, `behavior.respectPrivateChests`, `behavior.noGrief`
 - **Emotions:** `emotions.enabled`, `emotions.volatility`, `emotions.decayPerMinute`, `emotions.lock`, `emotions.lockIntensity`
 - **Trust:** `trust.enabled`, `trust.initial`, `trust.recoveryPerHour`, `trust.ignoreHostileChance`

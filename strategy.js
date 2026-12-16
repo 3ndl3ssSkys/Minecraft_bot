@@ -72,6 +72,7 @@ function options (v) {
 
   // ---- 1. Urgent ----------------------------------------------------------------------------------------------
   const th = v.threat
+  const one = Boolean(v.oneLife) // playing on one life (mind.hardcore): the same checklist, safety first
   if (th?.verdict === 'flee') {
     const worst = (th.list || []).filter((x) => x.hostile).sort((a, b) => b.danger - a.danger)[0]
     // Ran already and it's still there: running again won't change that. Shut itself in instead.
@@ -79,11 +80,18 @@ function options (v) {
     if (worst) add('flee', `${worst.name} is more than you can take right now`, 'retreat', { entityId: worst.id, distance: 16 }, true)
   } else {
     const foe = (th?.list || []).find((x) => x.hostile && x.verdict === 'fight' && x.distance < 12)
-    if (foe) add('fight', `a ${foe.name} you can take is coming for you`, 'attackTarget', { entityId: foe.id, maxSeconds: 20 }, true)
+    // One life and already hurt: nothing is worth a fight until the health is back. Get room, or shut the door on it.
+    const near = (th?.list || []).filter((x) => x.hostile && x.distance < 16).sort((a, b) => a.distance - b.distance)[0]
+    if (one && near && (v.health ?? 20) <= 10) {
+      if (v.hideWay) add('hide', `hurt, with a ${near.name} about and one life: shut yourself in and get your health back (${v.hideWay})`, 'hide', {}, true)
+      add('flee', `hurt, with a ${near.name} about and one life: get clear of it first`, 'retreat', { entityId: near.id, distance: 20 }, true)
+    } else if (foe) add('fight', `a ${foe.name} you can take is coming for you`, 'attackTarget', { entityId: foe.id, maxSeconds: 20 }, true)
   }
-  if ((v.food ?? 20) <= 14 && foodCount > 0) add('eat', 'you are getting hungry', 'eatFood', {}, true)
+  // Health only comes back on a nearly full stomach (18 of 20): on one life, being hurt is a reason to eat now.
+  const eatAt = one && (v.health ?? 20) < 18 ? 17 : 14
+  if ((v.food ?? 20) <= eatAt && foodCount > 0) add('eat', eatAt > 14 ? 'you are hurt, and health only comes back on a full stomach' : 'you are getting hungry', 'eatFood', {}, true)
   if ((v.food ?? 20) <= 16 && cooked <= 0 && sum(inv, RAW) > 0 && (v.tier ?? 0) >= 1) add('cook', 'cook the raw food you carry', 'obtainItem', { itemName: rawToCooked(inv), count: Math.min(8, sum(inv, RAW)) }, true)
-  else if ((v.food ?? 20) <= 16 && foodCount <= 0) add('food', 'you have no food', 'obtainItem', { itemName: 'food', count: 4 }, true)
+  else if ((v.food ?? 20) <= 16 && foodCount <= 0) add('food', 'you have no food', 'obtainItem', { itemName: 'food', count: one ? 8 : 4 }, true)
   if (overworld) {
     const dusk = t > 11500 && t < 13000
     const night = t >= 13000 && t < 23000
@@ -93,8 +101,8 @@ function options (v) {
       if (bedHeld || (v.bedKnown && !(v.bedDistance > 32))) add('sleep', night ? "it's night: sleep it off" : 'night is coming: get to a bed', 'sleepInBed', {}, night)
       // No bed, a pickaxe, and it has done this before: the night is for mining. Underground nothing finds it, and
       // morning comes with ore in its pockets instead of eight minutes spent in a hole.
-      else if (night && pick >= 1 && (v.tier ?? 0) >= 3 && (v.health ?? 20) > 10 && ((v.food ?? 20) > 8 || foodCount > 0)) add('night_mine', "night and no bed: go underground and mine till morning", 'stripMine', { ore: pick >= 2 ? 'diamond' : 'iron', minutes: 4 }, true)
-      else if (night || pick < 1) add('shelter', 'night is here and you have no bed: dig in till morning', 'shelter', {}, night)
+      else if (night && pick >= 1 && (v.tier ?? 0) >= 3 && (v.health ?? 20) > (one ? 15 : 10) && (one ? foodCount >= 4 : ((v.food ?? 20) > 8 || foodCount > 0))) add('night_mine', "night and no bed: go underground and mine till morning", 'stripMine', { ore: pick >= 2 ? 'diamond' : 'iron', minutes: 4 }, true)
+      else if (night || pick < 1 || one) add('shelter', night ? 'night is here and you have no bed: dig in till morning' : 'night is coming and you have no bed: dig in before it is dark', 'shelter', {}, night || one)
     }
   }
   if (underground && dark && has('torch')) add('torch', "it's dark here: monsters spawn in the dark", 'placeTorch', {}, false)
@@ -113,7 +121,7 @@ function options (v) {
     const rodsWanted = tierNow >= 5 && eyesWanted > 0 ? Math.max(6, Math.ceil((eyesWanted - (inv.blaze_powder || 0)) / 2)) : 6
     const goldOn = ['head', 'torso', 'legs', 'feet'].some((sl) => worn(sl, /^golden_/))
     const goldPiece = ['boots', 'helmet', 'leggings', 'chestplate'].map((p) => `golden_${p}`).find(has)
-    if (v.portalKnown && ((v.health ?? 20) <= 8 || ((v.food ?? 20) <= 6 && foodCount <= 0))) add('leave', 'hurt or starving in the Nether: back through the portal', 'enterPortal', {}, true)
+    if (v.portalKnown && ((v.health ?? 20) <= (one ? 12 : 8) || ((v.food ?? 20) <= 6 && foodCount <= 0))) add('leave', 'hurt or starving in the Nether: back through the portal', 'enterPortal', {}, true)
     if (!goldOn && goldPiece && tierNow >= 2) add('gold_on', 'piglins attack anyone not wearing gold: put the gold piece on', 'equipItem', { itemName: goldPiece, destination: goldPiece.endsWith('boots') ? 'feet' : goldPiece.endsWith('helmet') ? 'head' : goldPiece.endsWith('leggings') ? 'legs' : 'torso' }, true)
     if (rods < rodsWanted) add('fortress', `look for a nether fortress (dark brick bridges): blazes there drop blaze rods (${rods} of ${rodsWanted})`, 'explore', { distance: 64 })
     // Geared and knowledgeable: netherite. Ancient debris sits around y 15 and needs the diamond pickaxe.
@@ -155,7 +163,7 @@ function options (v) {
     [0, pick < 0, 'wooden_pickaxe', 'a wooden pickaxe: the first tool'],
     [0, pick < 1, 'stone_pickaxe', 'a stone pickaxe (mines iron)'],
     [0, sword < 1, spearMain ? 'stone_spear' : 'stone_sword', spearMain ? 'a spear: your weapon' : 'a sword to defend yourself'],
-    [0, foodCount < 6 && (v.food ?? 20) < 20, 'food', 'a stack of food before going far', 6],
+    [0, one ? foodCount < 12 : foodCount < 6 && (v.food ?? 20) < 20, 'food', one ? 'food in your pockets: on one life it is your health' : 'a stack of food before going far', one ? 12 : 6],
     [1, !bedHeld && !v.bedKnown, 'bed', 'a bed: skip the nights and set your spawn'],
     // The pickaxe ladder is the one thing the game itself shows every new player (its advancements screen).
     [0, pick < 2, 'iron_pickaxe', 'an iron pickaxe (mines diamonds, gold, redstone)'],
@@ -183,7 +191,7 @@ function options (v) {
     [4, overworld && pick >= 4 && !v.portalKnown && (inv.obsidian || 0) >= 10 && (has('flint_and_steel') || has('fire_charge')), 'portal', 'everything for a nether portal: build it'],
     // Before the first trip: one gold piece, so piglins leave it alone (boots cost the least armor).
     [4, overworld && pick >= 4 && !v.beenToNether && !Object.keys(inv).some((n) => /^golden_(boots|helmet|leggings|chestplate)$/.test(n) && inv[n] > 0) && !['head', 'torso', 'legs', 'feet'].some((sl) => worn(sl, /^golden_/)) && (v.portalKnown || (inv.obsidian || 0) >= 10), 'golden_boots', 'golden boots for the Nether: piglins attack anyone not wearing gold'],
-    [4, overworld && v.portalKnown && !v.beenToNether && foodCount >= 8 && worn('torso', /chestplate/), 'nether', 'your portal is ready: go to the Nether (blaze rods, quartz, a fortress)'],
+    [4, overworld && v.portalKnown && !v.beenToNether && foodCount >= (one ? 16 : 8) && worn('torso', /chestplate/) && (!one || (worn('head', /helmet/) && worn('legs', /leggings/) && worn('feet', /boots/) && (has('shield') || worn('offHand', /shield|totem/)))), 'nether', 'your portal is ready: go to the Nether (blaze rods, quartz, a fortress)'],
     [4, pick >= 4 && !v.enchantTableKnown && !has('enchanting_table') && sum(inv, /^diamond$/) >= 2, 'enchanting_table', 'an enchanting table (4 obsidian, 2 diamonds, a book): better gear for levels'],
     // The End, for those who know the way: eyes of ender, the stronghold, the portal, the dragon.
     [5, overworld && v.beenToNether && !v.dragonKilled && v.stronghold && !v.endPortalOpen && eyesWanted <= 0 && v.stronghold.distance > 24, 'stronghold_back', `back to the stronghold's portal room (${v.stronghold?.distance} blocks)`],
@@ -202,7 +210,14 @@ function options (v) {
   if (tier >= 3) {
     const at = (id) => steps.findIndex((r) => r[2] === id)
     const [iron] = steps.splice(at('iron_pickaxe'), 1)
-    steps.splice(at(tier >= 4 ? 'food' : 'bed'), 0, iron)
+    steps.splice(at(tier >= 4 && !one ? 'food' : 'bed'), 0, iron) // on one life the food comes along first
+  }
+  // One life: what keeps it alive comes straight after the iron pickaxe (shield, armour, the water bucket), before
+  // torches, a field and a better sword. Each still needs the knowledge it always needed.
+  if (one) {
+    const at = (id) => steps.findIndex((r) => r[2] === id)
+    const keep = ['shield', 'iron_chestplate', 'iron_leggings', 'iron_helmet', 'iron_boots', 'bucket'].map((id) => steps.splice(at(id), 1)[0])
+    steps.splice(at('iron_pickaxe') + 1, 0, ...keep)
   }
   let added = 0
   for (const [need, missing, item, why, count] of steps) {

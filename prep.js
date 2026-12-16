@@ -49,6 +49,8 @@ function missingKit (trip, v = {}) {
   const tier = v.tier ?? 0
   const inv = v.inv || {}
   const out = []
+  // One life (v.careful): nobody sets out without food, whatever they know, and never on the quick plan.
+  if (v.careful && count(inv, FOOD) < 6) return [{ item: 'food', count: 8, why: 'food before going anywhere: on one life it is your health' }]
   if (tier < 1) return out // beginners just go
   // The first dig for iron is a short one, and a player who knows that doesn't stock up for an expedition first:
   // the torches and the stack of food come out of what the iron pickaxe opens up. Only an empty stomach waits.
