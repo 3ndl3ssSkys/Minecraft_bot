@@ -2022,14 +2022,12 @@ const ACTIONS = {
       const { bot } = ctx
       let name = normalizeName(argString(args, 'itemName'))
       const count = Math.floor(argNumber(args, 'count', { min: 1, max: 64, def: 1 }))
-      if (name === 'bed') { // any colour: the one whose wool it has most of
-        const wool = bot.inventory.items().filter((i) => /_wool$/.test(i.name)).sort((a, b) => b.count - a.count)[0]
-        name = wool ? wool.name.replace(/_wool$/, '_bed') : 'white_bed'
-      }
-      if (name !== 'food' && !bot.registry.itemsByName[name]) {
+      if (/^(a_)?bed$/.test(name)) name = 'bed' // any colour: decided as the wool comes in (acquire.bedTarget)
+      if (name !== 'food' && name !== 'bed' && !bot.registry.itemsByName[name]) {
         const close = Object.keys(bot.registry.itemsByName).filter((n) => n.includes(name) || name.includes(n)).slice(0, 5)
         throw new ActionError('UNKNOWN_ITEM', `There is no item called "${name}".${close.length ? ` Did you mean: ${close.join(', ')}?` : ''}`)
       }
+      if (bot.game?.gameMode === 'creative' && name === 'bed') name = 'white_bed'
       if (bot.game?.gameMode === 'creative' && name !== 'food') {
         // Creative: pick it from the creative inventory, like a player would.
         const Item = require('prismarine-item')(bot.registry)

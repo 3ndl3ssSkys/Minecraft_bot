@@ -28,7 +28,22 @@ const DEPTHS = {
   modern: { diamond: -59, redstone: -59, lapis: 0, gold: -16, iron: 16, copper: 48, coal: 96, emerald: 100, debris: 15, quartz: 40 },
   legacy: { diamond: 11, redstone: 11, lapis: 14, gold: 12, iron: 40, copper: 40, coal: 50, emerald: 20, debris: 15, quartz: 40 }
 }
-const NEEDS = { diamond: 'iron', redstone: 'iron', gold: 'iron', emerald: 'iron', lapis: 'stone', iron: 'stone', copper: 'stone', coal: 'wooden', debris: 'diamond', quartz: 'wooden' }
+const NEEDS = { diamond: 'iron', redstone: 'iron', gold: 'iron', emerald: 'iron', lapis: 'stone', iron: 'stone', copper: 'stone', coal: 'wooden', debris: 'diamond', quartz: 'wooden', stone: 'wooden' }
+/** What digging for plain stone leaves in the pockets. */
+const STONE_ITEMS = /^(cobblestone|cobbled_deepslate|blackstone)$/
+
+/**
+ * How deep to go for an ore. Knowing the best level for each ore is knowledge (tier 2 and up); below that a player
+ * just digs down a good way, which finds coal, iron and copper too, only slower. Stone is a few blocks under any
+ * surface. An ore whose best level is above where it stands (coal high in the hills) is dug for below its feet.
+ * @param {{ ore: string, best: number, startY: number, tier: number, floor: number }} o
+ */
+function mineDepth ({ ore, best, startY, tier = 7, floor = -59 }) {
+  if (ore === 'stone') return Math.max(floor, startY - 14)
+  let y = tier >= 2 ? best : Math.max(best, startY - 24)
+  if (y > startY - 8) y = startY - 12
+  return Math.max(floor, y)
+}
 /** Ores of the Nether (the rest are Overworld ores). Ancient debris: most around y 15, never touching air, blast-proof. */
 const NETHER_ORES = new Set(['debris', 'quartz'])
 const ORE_ALIAS = { ancient_debris: 'debris', netherite: 'debris', netherite_scrap: 'debris', nether_quartz: 'quartz' }
@@ -316,7 +331,7 @@ function install (ACTIONS, h, SHORT = {}) {
   ACTIONS.stripMine = {
     description: 'Mine for an ore the way good players do: staircase down to the best depth for it (this world version), then a 2-high tunnel, ' +
       'checking for lava, mining ores it uncovers and placing torches. Call again to keep going in the same direction.',
-    params: { ore: 'diamond|iron|gold|redstone|lapis|copper|coal|emerald, or in the Nether: debris (ancient debris, y 15, diamond pickaxe)|quartz|gold (default diamond)', minutes: 'number, optional (default 3)' },
+    params: { ore: 'diamond|iron|gold|redstone|lapis|copper|coal|emerald, or stone (digs down a few blocks for cobblestone), or in the Nether: debris (ancient debris, y 15, diamond pickaxe)|quartz|gold (default diamond)', minutes: 'number, optional (default 3)', count: 'number, optional: for stone, how much cobblestone to come back with (default 8)' },
     async run (ctx, args) {
       const { bot } = ctx
       const named = (args.ore ? argString(args, 'ore') : 'diamond').toLowerCase().trim().replace(/\s+/g, '_').replace(/_ore$|^deepslate_/, '')
@@ -329,17 +344,25 @@ function install (ACTIONS, h, SHORT = {}) {
       const need = MATERIAL_RANK[NEEDS[ore]] ?? 0
       if (pickTier(bot) < need) throw new ActionError('NO_SUITABLE_TOOL', `${ore} needs at least a ${NEEDS[ore]} pickaxe (obtainItem ${NEEDS[ore]}_pickaxe).`)
       const modern = Boolean(bot.registry.blocksByName.deepslate)
-      const targetY = inNether && ore === 'gold' ? 40 : DEPTHS[modern ? 'modern' : 'legacy'][ore]
       const budget = argNumber(args, 'minutes', { min: 0.5, max: 10, def: 3 }) * 60000
       const end = Date.now() + budget
       // Keep the heading between calls.
       const memo = bot._stripMine || (bot._stripMine = { dir: Object.values(DIRS)[Math.floor(Math.random() * 4)] })
+      // Where this dig started (kept for a quarter of an hour of the same ore): the depth is worked out from there.
+      if (memo.ore !== ore || Date.now() - (memo.at || 0) > 15 * 60000) memo.startY = Math.floor(bot.entity.position.y)
+      memo.ore = ore
+      memo.at = Date.now()
+      const best = inNether && ore === 'gold' ? 40 : ore === 'stone' ? 0 : DEPTHS[modern ? 'modern' : 'legacy'][ore]
+      const targetY = inNether ? best : mineDepth({ ore, best, startY: memo.startY, tier: ctx.intel?.level?.('knowledge') ?? 7, floor: modern ? -59 : 5 })
+      // Stone: only until it has what it came for.
+      const stoneHeld = () => bot.inventory.items().filter((i) => STONE_ITEMS.test(i.name)).reduce((a, i) => a + i.count, 0)
+      const stoneWanted = ore === 'stone' ? stoneHeld() + Math.floor(argNumber(args, 'count', { min: 1, max: 64, def: 8 })) : Infinity
       let [dx, dz] = memo.dir
       let dug = 0; let torches = 0; let turns = 0
       const found = {}
       const turn = () => { [dx, dz] = [-dz, dx]; memo.dir = [dx, dz]; turns++ }
       try {
-        while (Date.now() < end && turns < 6) {
+        while (Date.now() < end && turns < 6 && stoneHeld() < stoneWanted) {
           throwIfAborted(ctx.signal)
           const p = bot.entity.position.floored()
           const down = p.y > targetY + 1
@@ -373,6 +396,11 @@ function install (ACTIONS, h, SHORT = {}) {
         }
       } finally { bot.clearControlStates() }
       if (h.collectNearbyDrops) await h.collectNearbyDrops(ctx, bot.entity.position, 6, 6000).catch(() => {})
+      if (ore === 'stone') {
+        const got = stoneHeld() - (stoneWanted - Math.floor(argNumber(args, 'count', { min: 1, max: 64, def: 8 })))
+        if (got <= 0) throw new ActionError('NOT_FOUND', `Dug ${dug} blocks down and still no stone${turns >= 6 ? ' (water or lava in the way)' : ''}. Try another spot.`)
+        return `Dug down to stone (y ${Math.floor(bot.entity.position.y)}): ${got} cobblestone. The way back up is the staircase behind you.`
+      }
       const oreText = Object.entries(found).map(([n, c]) => `${c} ${n}`).join(', ') || 'no ores yet'
       return `Strip-mined for ${ore} at y ${Math.floor(bot.entity.position.y)} (best around y ${targetY}): dug ${dug} blocks, ${oreText}${torches ? `, placed ${torches} torches` : ''}${turns >= 6 ? '; kept hitting lava or water, try somewhere else' : ''}.`
     }
@@ -439,4 +467,4 @@ function install (ACTIONS, h, SHORT = {}) {
   })
 }
 
-module.exports = { install, DEPTHS, NEEDS, NETHER_ORES, ORE_ALIAS }
+module.exports = { install, DEPTHS, NEEDS, NETHER_ORES, ORE_ALIAS, mineDepth }

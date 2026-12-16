@@ -35,7 +35,7 @@ const { ParkourSkill } = require('./parkour')
 const { LongTermMemory } = require('./memory')
 const { Autopilot } = require('./basics')
 const { RecipeBook } = require('./recipes')
-const { nextAcquireStep, foodTarget } = require('./acquire')
+const { nextAcquireStep, foodTarget, bedTarget, newJob, obtainMove, obtainResult } = require('./acquire')
 const F3_FACT = 'f3 coordinates debug screen' // knownFacts key (knowledge.js)
 // Actions that leave the eyes free while it stands (a glance around, a look at whoever speaks), and those that never do.
 // Actions that are already about the danger (or that it can't break off): no second look needed.
@@ -4177,9 +4177,11 @@ ${said ? `${name} just said: ${said}
    */
   startObtain (item, count = 1, { anyWood = false } = {}) {
     const s = this.agent.perception?.latest
-    const target = item === 'food' ? foodTarget(this.mobsAround(s)) : item
-    this.obtain = { item: target, count, anyWood, fails: 0, explores: 0, steps: 0, at: Date.now(), then: null, smelt: null }
-    this.agent.log.info(`Getting ${count} ${target}: planning every step myself.`)
+    this.obtain = newJob(item, count, { anyWood })
+    // "food" and "a bed" stay open (acquire.js): what exactly is decided at every step, from what's around.
+    const target = item === 'food' ? foodTarget(this.mobsAround(s), { near: s?.nearbyBlocks || {}, inv: s?.inventory?.items || {} }) : item === 'bed' ? bedTarget(s?.inventory?.items || {}) : item
+    this.obtain.item = target
+    this.agent.log.info(`Getting ${count} ${target.replace(/_/g, ' ')}: planning every step myself.`)
     this.wake()
     return target
   }
@@ -4216,36 +4218,28 @@ ${said ? `${name} just said: ${said}
     // isn't a reason to stall: tasks with their own steps already ran before this in the loop.)
     if (!o || !s || agent.dangerLevel() === 'high') return null
     const { bot, memory, log, executor, recipes } = agent
-    const inv = s.inventory.items
-    const have = o.anyWood ? Object.entries(inv).filter(([n]) => /(_log|_stem)$/.test(n) && !n.startsWith('stripped_')).reduce((a, [, c]) => a + c, 0) : inv[o.item] || 0
     // How it ended goes to the option it came from (noteOption), so a hopeless one drops off the menu.
     // A trip that waited for this (prepareFirst) goes ahead now, kit or not: players don't wait forever either.
     const stop = (text, ok = false) => { memory.addEvent('obtain', text); log.info(text); this.noteOption(o.option, ok); this.obtain = null; if (o.after) this.resume = { decision: o.after, at: Date.now() }; return null }
-    if (have >= o.count) return stop(`You got what you set out to get: ${have} ${o.item}.`, true)
-    if (o.steps >= 80 || Date.now() - o.at > 25 * 60000) return stop(`You gave up on getting ${o.item} for now: it was taking too long.`)
-    const decide = (step) => {
-      if (!executor.availableTools().includes(step.name)) return stop(`You can't get ${o.item} here (${step.name} isn't possible).`)
-      o.steps++
-      o.pending = step
-      return { source: 'obtain', thought: step.why, emotion: 'focused', emotionIntensity: 4, action: { name: step.name, args: step.args } }
-    }
-    if (o.then) { const name = o.then; o.then = null; return decide({ name, args: { radius: 10 }, why: 'picking up what dropped' }) }
-    if (o.fails >= 2) {
-      o.fails = 0
-      // Like a player: first back to where it saw some (the forest it walked past), then a look somewhere new.
-      const back = this.goBack(placesKind(o.pending?.args?.blockType) || placesKind(o.item), o)
-      if (back) return decide(back)
-      if (++o.explores > 3) return stop(`You couldn't get ${o.item}: ${o.lastError || 'nothing worked'}.`)
-      return decide({ name: 'explore', args: { distance: 40 }, why: `looking somewhere else (for ${o.item})` })
-    }
-    // Items still cooking in the furnace: go back and collect them instead of fetching more input.
-    if (o.smelt && Date.now() - o.smelt.at < 180000 && (inv[o.smelt.input] || 0) < o.count - have) {
-      return decide({ name: 'smeltItem', args: { itemName: o.smelt.input, count: o.count - have, waitSeconds: 30 }, why: `collecting ${o.item} from the furnace` })
-    }
-    const step = nextAcquireStep({ item: o.item, count: o.count, inv, near: this.agent.nearKnown?.(s) ?? s.nearbyBlocks, registry: bot.registry, knows: (n) => recipes.knows(n), mobs: this.mobsAround(s) })
-    if (!step) return stop(`You don't know how to get ${o.item} by yourself.`)
-    if (step.unknown) return { ...this.helpStep(step.unknown), source: 'obtain' }
-    return decide(step)
+    const tools = executor.availableTools()
+    // The moves themselves are worked out in acquire.js (obtainMove), so they can be played through without a server.
+    const move = obtainMove(o, {
+      inv: s.inventory.items,
+      near: this.agent.nearKnown?.(s) ?? s.nearbyBlocks,
+      registry: bot.registry,
+      knows: (n) => recipes.knows(n),
+      mobs: this.mobsAround(s),
+      can: (name) => tools.includes(name),
+      worn: ['head', 'torso', 'legs', 'feet', 'off-hand'].map((d) => safe(() => bot.inventory.slots[bot.getEquipmentDestSlot(d)]?.name)).filter(Boolean),
+      goBack: (name) => this.goBack(placesKind(name) || placesKind(o.item), o)
+    })
+    if (move.stop) return stop(move.stop, Boolean(move.ok))
+    if (move.unknown) return { ...this.helpStep(move.unknown), source: 'obtain' }
+    const step = move.step
+    if (!tools.includes(step.name)) return stop(`You can't get ${o.item} here (${step.name} isn't possible).`)
+    o.steps++
+    o.pending = step
+    return { source: 'obtain', thought: step.why, emotion: 'focused', emotionIntensity: 4, action: { name: step.name, args: step.args } }
   }
 
   /**
@@ -4347,16 +4341,8 @@ ${said ? `${name} just said: ${said}
   }
 
   onObtainResult (decision, result) {
-    const o = this.obtain
-    if (!o || decision.source !== 'obtain') return
-    if (result.ok) {
-      o.fails = 0
-      if (o.pending?.then) o.then = o.pending.then
-      if (decision.action.name === 'smeltItem') o.smelt = { input: decision.action.args.itemName, at: Date.now() }
-    } else if (result.code !== 'ABORTED') {
-      o.fails++
-      o.lastError = result.message
-    }
+    if (!this.obtain || decision.source !== 'obtain') return
+    obtainResult(this.obtain, decision.action, result)
   }
 
   /** Doesn't know a recipe: ask the players around, or try things in the crafting grid itself. */
@@ -5435,6 +5421,7 @@ class Agent {
         return farming.breedingPairs(mobs, s.inventory.items)[0]?.kind
       }) || null
     }
+    view.skip = new Set([...(this.brain?.optionFails?.keys?.() || [])].filter((id) => this.brain.optionFailedRecently(id) >= 3))
     const opts = safe(() => strategy.options(view)) || []
     // Options that keep failing (no trees around for the wooden pickaxe...) drop down the menu, and out of it after
     // three failures in five minutes, until something else has been tried.

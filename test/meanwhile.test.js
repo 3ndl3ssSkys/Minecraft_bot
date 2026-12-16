@@ -136,7 +136,7 @@ async function main () {
   }
   { // What it wants isn't here: it goes looking instead of standing, once, and two options with the same first step don't retry it.
     const near = {}
-    const options = [opt('wooden_pickaxe', 'obtainItem', { itemName: 'wooden_pickaxe', count: 1 }), opt('stone_sword', 'obtainItem', { itemName: 'crafting_table', count: 1 })]
+    const options = [opt('wooden_pickaxe', 'obtainItem', { itemName: 'wooden_pickaxe', count: 1 }), opt('stone_sword', 'obtainItem', { itemName: 'wooden_axe', count: 1 })]
     const { brain, calls } = rig({ options, near, execMs: (n) => (n === 'explore' ? 150 : 20), results: { mineBlock: { ok: false, code: 'NOT_FOUND', message: 'No log in sight.' } } })
     brain.decide = async () => { await sleep(1300); return { source: 'llm', action: { name: 'wait', args: { seconds: 1 } } } }
     await brain.thinkWhileBusy({ options })

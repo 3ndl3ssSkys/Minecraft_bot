@@ -40,6 +40,8 @@ function nextAcquireStep (o) {
   const blocks = registry.blocksArray.filter((b) => Array.isArray(b.drops) && b.drops.includes(def.id))
   // The loot tables know a few more (seeds from short grass, which the block list leaves out).
   for (const n of lootSources(registry, item)) { const b = registry.blocksByName[n]; if (b && !blocks.includes(b)) blocks.push(b) }
+  // Berries come off the bush (the data lists no drop for it): breaking a grown bush leaves them on the ground.
+  if (item === 'sweet_berries' && registry.blocksByName.sweet_berry_bush && !blocks.includes(registry.blocksByName.sweet_berry_bush)) blocks.push(registry.blocksByName.sweet_berry_bush)
   // A block that drops it but isn't just its placed form: a torch on a wall, a potted flower, a wall sign are
   // someone's things, not a source (it once planned to "mine a wall_torch for a torch").
   const placed = (b) => b.name === item || b.name.replace(/(^|_)wall_/, '$1') === item || /^potted_/.test(b.name) || /_candle_cake$|^candle_cake$/.test(b.name)
@@ -47,7 +49,8 @@ function nextAcquireStep (o) {
   // way to get it (crafting, smelting, an animal). It once planned to break a campfire for charcoal.
   const crafted = (b) => (registry.recipes[registry.itemsByName[b.name]?.id] || []).length > 0
   const otherWay = recipes.length > 0 || Boolean(SMELTING[item]) || Boolean(MOB_DROPS[item])
-  const naturalBlocks = blocks.filter((b) => !placed(b) && !(otherWay && crafted(b)))
+  // (An ender chest drops obsidian. Nobody gets obsidian that way.)
+  const naturalBlocks = blocks.filter((b) => !placed(b) && !crafted(b))
   const preferCraft = recipes.length > 0 && blocks.every((b) => placed(b) || crafted(b))
 
   // 0. An animal that drops it right here: that's how a player gets it (wool from the sheep, not from string).
@@ -59,12 +62,39 @@ function nextAcquireStep (o) {
   }
 
   // 0b. Craftable from what it carries already (sticks from its planks, not from a dead bush): craft it.
+  // Can this recipe be made from what it carries, the way craftItem does it: planks from logs of that wood, sticks
+  // from any planks or logs? Played through on a copy of the pockets, so the same wood is never counted twice and
+  // planks of two woods don't add up to one recipe (the game would mix them; the crafting code can't).
   const ingredientsHeld = (r) => {
     const flat = (r.ingredients || r.inShape.flat()).filter((x) => x != null && x !== -1)
+    const crafts = Math.ceil(need / r.result.count)
     const ing = {}
-    for (const x of flat) { const n = registry.items[x]?.name; ing[n] = (ing[n] || 0) + 1 }
-    const woodEq = Object.entries(inv).reduce((a, [k, c]) => a + (/_log$/.test(k) ? c * 4 : /_planks$/.test(k) ? c : 0), 0)
-    return Object.entries(ing).every(([n, q]) => (inv[n] || 0) >= q * Math.ceil(need / r.result.count) || ((/_planks$/.test(n) || n === 'stick') && woodEq >= q))
+    for (const x of flat) { const n = registry.items[x.id ?? x]?.name; ing[n] = (ing[n] || 0) + crafts }
+    const have = { ...inv }
+    const logOf = (planks) => [planks.replace(/_planks$/, '_log'), planks.replace(/_planks$/, '_stem')].find((n) => have[n] > 0)
+    for (const [n, q] of Object.entries(ing)) {
+      if (!/_planks$/.test(n)) continue
+      while ((have[n] || 0) < q && logOf(n)) { have[logOf(n)]--; have[n] = (have[n] || 0) + 4 }
+      if ((have[n] || 0) < q) return false
+      have[n] -= q
+    }
+    for (const [n, q] of Object.entries(ing)) {
+      if (/_planks$/.test(n)) continue
+      if (n === 'stick') {
+        while ((have.stick || 0) < q) {
+          const pl = Object.keys(have).find((k) => /_planks$/.test(k) && have[k] >= 2)
+          if (pl) { have[pl] -= 2; have.stick = (have.stick || 0) + 4; continue }
+          const log = Object.keys(have).find((k) => /(_log|_stem)$/.test(k) && !k.startsWith('stripped_') && have[k] > 0)
+          if (!log) return false
+          have[log]--
+          const k = log.replace(/(_log|_stem)$/, '_planks')
+          have[k] = (have[k] || 0) + 4
+        }
+      }
+      if ((have[n] || 0) < q) return false
+      have[n] -= q
+    }
+    return true
   }
   if (recipes.length && knows(item) && recipes.some(ingredientsHeld)) return { name: 'craftItem', args: { itemName: item, count: Math.ceil(need / (recipes.find(ingredientsHeld).result.count || 1)) }, why: `crafting ${item}` }
   // 0c. Mostly an animal's (wool, leather, feathers, meat) and none in sight: go and find one, rather than craft
@@ -110,20 +140,23 @@ function nextAcquireStep (o) {
       //   among equals, the ordinary material (cobblestone) beats the exotic variant (blackstone, deepslate...).
       const woodEq = Object.entries(inv).reduce((a, [k, c]) => a + (/_log$/.test(k) ? c * 4 : /_planks$/.test(k) ? c : 0), 0)
       const kind = (n) => (n.match(/_(bed|wool|carpet|banner|concrete_powder|concrete|terracotta|glass|glass_pane|candle|shulker_box)$/) || [])[1]
-      const weight = (n, m) => ((/_planks$/.test(n) || n === 'stick') && woodEq >= m ? 0.2 : kind(n) && kind(n) === kind(item) ? 10 : /_dye$/.test(n) ? 2 : 1)
+      // Coal with none in sight means digging for it; charcoal only needs the logs it carries and a furnace.
+      const coalSeen = Boolean(near.coal_ore || near.deepslate_coal_ore)
+      const logsHeld = Object.entries(inv).reduce((a, [k, c]) => a + (/_log$/.test(k) ? c : 0), 0)
+      const weight = (n, m) => ((/_planks$/.test(n) || n === 'stick') && woodEq >= m ? 0.2 : kind(n) && kind(n) === kind(item) ? 10 : /_dye$/.test(n) ? 2 : n === 'coal' && !coalSeen ? 1.6 : n === 'charcoal' ? (logsHeld >= m ? 1.2 : 2) : 1)
       const total = missing.reduce((a, [n, m]) => a + m * weight(n, m), 0) + (Object.keys(ing).some((n) => /deepslate|blackstone|crimson|warped|mangrove|cherry|bamboo|pale/.test(n)) ? 0.5 : 0)
       if (!best || total < best.total) best = { r, ing, crafts, missing, total }
     }
     if (!best) return null
+    let wood = 0 // planks short, in planks
     for (const [n, m] of best.missing) {
-      if (/_planks$/.test(n) || n === 'stick') {
-        // craftItem makes these from any wood: only wood is missing.
-        const woodEq = Object.entries(inv).reduce((a, [k, c]) => a + (/_log$/.test(k) ? c * 4 : /_planks$/.test(k) ? c : 0), 0)
-        if (woodEq < (n === 'stick' ? Math.ceil(m / 4) * 2 : m)) return { name: 'mineBlock', args: { blockType: 'log', count: Math.min(8, Math.ceil(m / 4) + 1), maxDistance: 48 }, why: `wood for ${item}` }
-        continue
-      }
+      if (/_planks$/.test(n)) { wood += m; continue }
+      if (n === 'stick') { wood += Math.ceil(m / 4) * 2; continue }
       return nextAcquireStep({ ...o, item: n, count: (inv[n] || 0) + m, depth: depth + 1 })
     }
+    // Only wood is short. craftItem makes planks and sticks itself, if the wood is there (of one kind for planks:
+    // a few oak and a few birch planks don't make a shield here): otherwise more logs first.
+    if (wood > 0 && !recipes.some(ingredientsHeld)) return { name: 'mineBlock', args: { blockType: 'log', count: Math.min(8, Math.ceil(wood / 4) + 1), maxDistance: 48 }, why: `wood for ${item}` }
     return { name: 'craftItem', args: { itemName: item, count: best.crafts }, why: `crafting ${item}` }
   }
 
@@ -136,7 +169,8 @@ function nextAcquireStep (o) {
     if (!input) return null
     if ((inv[input] || 0) < need) {
       const sub = nextAcquireStep({ ...o, item: input, count: need, depth: depth + 1 })
-      return sub && !sub.unknown ? { ...sub, why: `${sub.why} (to smelt into ${item})` } : sub
+      // forSmelt: more of this is wanted for the furnace (obtainMove looks in the furnace first when one is still cooking).
+      return sub && !sub.unknown ? { ...sub, why: `${sub.why} (to smelt into ${item})`, forSmelt: sub.forSmelt || input, smeltCount: sub.smeltCount || need } : sub
     }
     if (!near.furnace && !near.smoker && !near.blast_furnace && !(inv.furnace > 0)) {
       const sub = nextAcquireStep({ ...o, item: 'furnace', count: 1, depth: depth + 1 })
@@ -158,11 +192,135 @@ function nextAcquireStep (o) {
   return null
 }
 
-/** Food it could cook from what animals are around (best first), for "get food". */
-function foodTarget (mobs = []) {
-  const order = [['cooked_beef', 'cow'], ['cooked_porkchop', 'pig'], ['cooked_mutton', 'sheep'], ['cooked_chicken', 'chicken'], ['cooked_rabbit', 'rabbit']]
-  const seen = new Set(mobs.map((m) => m.name))
-  return (order.find(([, mob]) => seen.has(mob)) || order[0])[0]
+/** Meat it can cook, best first: [cooked, animal, raw]. */
+const MEATS = [['cooked_beef', 'cow', 'beef'], ['cooked_porkchop', 'pig', 'porkchop'], ['cooked_mutton', 'sheep', 'mutton'], ['cooked_chicken', 'chicken', 'chicken'], ['cooked_rabbit', 'rabbit', 'rabbit']]
+const BAD_FOOD = /^(rotten_flesh|spider_eye|poisonous_potato|pufferfish)$/
+
+/**
+ * "Get food": what to go for right now. Raw meat it already carries gets cooked first, then the best animal in
+ * sight, then berries or melons growing here. With nothing around: beef, which means a look around for cows.
+ */
+function foodTarget (mobs = [], { near = {}, inv = {} } = {}) {
+  const carried = MEATS.find(([, , raw]) => inv[raw] > 0)
+  if (carried) return carried[0]
+  const seen = new Set((mobs || []).map((m) => m.name))
+  const animal = MEATS.find(([, mob]) => seen.has(mob))
+  if (animal) return animal[0]
+  if (near.sweet_berry_bush) return 'sweet_berries'
+  if (near.melon) return 'melon_slice'
+  return MEATS[0][0]
 }
 
-module.exports = { nextAcquireStep, foodTarget, MOB_DROPS }
+/** Food that's ready to eat (raw meat isn't: it still goes through the furnace). */
+function readyFood (inv, registry) {
+  const raw = new Set(MEATS.map((m) => m[2]))
+  return Object.entries(inv).filter(([n, c]) => c > 0 && registry.foodsByName?.[n] && !raw.has(n) && !BAD_FOOD.test(n)).reduce((a, [, c]) => a + c, 0)
+}
+
+/** "A bed": a colour it has three wool of, else white (most sheep are). */
+function bedTarget (inv) {
+  const wool = Object.entries(inv).filter(([n, c]) => /_wool$/.test(n) && c >= 3).sort((a, b) => b[1] - a[1])[0]
+  return wool ? wool[0].replace(/_wool$/, '_bed') : 'white_bed'
+}
+
+/**
+ * Things that lie under the ground. With none in sight a player digs for them; walking the surface hoping to see
+ * some is how the bot used to spend its first hour.
+ */
+const DIG = [
+  [/^(stone|cobblestone|deepslate|cobbled_deepslate)$/, 'stone'],
+  [/^(deepslate_)?coal_ore$/, 'coal'], [/^(deepslate_)?iron_ore$/, 'iron'], [/^(deepslate_)?copper_ore$/, 'copper'],
+  [/^(deepslate_)?gold_ore$/, 'gold'], [/^(deepslate_)?redstone_ore$/, 'redstone'], [/^(deepslate_)?lapis_ore$/, 'lapis'],
+  [/^(deepslate_)?diamond_ore$/, 'diamond'], [/^(deepslate_)?emerald_ore$/, 'emerald']
+]
+function digFor (blockType) {
+  const hit = DIG.find(([re]) => re.test(String(blockType || '')))
+  return hit ? hit[1] : null
+}
+
+/** A new job of getting something. "food" and "bed" stay open: what exactly is decided step by step. */
+function newJob (item, count = 1, { anyWood = false, now = Date.now() } = {}) {
+  const flex = item === 'food' ? 'food' : item === 'bed' ? 'bed' : null
+  return { item, flex, count, anyWood, fails: 0, explores: 0, looks: 0, digs: 0, steps: 0, at: now, then: null, smelt: null }
+}
+
+/** How much of what the job is after it has. */
+function haveOf (o, inv, registry, worn = []) {
+  // What it has put on counts: armor and the shield leave the pockets the moment they're worn.
+  const on = worn.filter((n) => n === o.item).length
+  if (on && !o.flex && !o.anyWood) return (inv[o.item] || 0) + on
+  if (o.anyWood) return Object.entries(inv).filter(([n]) => /(_log|_stem)$/.test(n) && !n.startsWith('stripped_')).reduce((a, [, c]) => a + c, 0)
+  if (o.flex === 'food') return readyFood(inv, registry)
+  if (o.flex === 'bed') return Object.entries(inv).filter(([n]) => /_bed$/.test(n)).reduce((a, [, c]) => a + c, 0)
+  return inv[o.item] || 0
+}
+
+/**
+ * The next move of a job (Brain.obtainStep runs it; scripts/progress-sim.js plays it on a made-up world).
+ * @param {object} o  the job (newJob); onResult keeps its counters
+ * @param {{ inv: object, near: object, registry: object, knows: Function, mobs?: Array, can?: (action: string) => boolean,
+ *   goBack?: (name: string) => object|null, worn?: string[] (item names it has on), now?: number }} c
+ * @returns {{ stop: string, ok?: boolean }|{ unknown: string }|{ step: { name, args, why, then? } }}
+ */
+function obtainMove (o, c) {
+  const { inv, registry } = c
+  const now = c.now ?? Date.now()
+  const can = c.can || (() => true)
+  if (o.flex === 'food') o.item = foodTarget(c.mobs, { near: c.near, inv })
+  if (o.flex === 'bed') o.item = bedTarget(inv)
+  const what = o.flex || o.item
+  const have = haveOf(o, inv, registry, c.worn || [])
+  if (have >= o.count) return { stop: `You got what you set out to get: ${have} ${what}.`, ok: true }
+  if (o.steps >= 80 || now - o.at > 25 * 60000) return { stop: `You gave up on getting ${what} for now: it was taking too long.` }
+  if (o.then) { const name = o.then; o.then = null; return { step: { name, args: { radius: 10 }, why: 'picking up what dropped' } } }
+  const pend = o.pending
+  // None in sight, and it's something that lies under the ground: back to where it saw some, else dig for it.
+  const ore = pend?.name === 'mineBlock' && o.lastCode === 'NOT_FOUND' ? digFor(pend.args?.blockType) : null
+  if (o.fails >= 1 && ore && can('stripMine')) {
+    o.fails = 0
+    const back = c.goBack?.(pend.args.blockType)
+    if (back) return { step: back }
+    if (++o.digs > 6) return { stop: `You dug for ${ore} for a long while and found none.` }
+    const args = ore === 'stone' ? { ore, count: Math.max(4, Math.min(16, Number(pend.args.count) || 8)), minutes: 2 } : { ore, minutes: 2 }
+    return { step: { name: 'stripMine', args, why: ore === 'stone' ? 'no stone in sight: digging down to it' : `no ${ore} ore in sight: digging down for some` } }
+  }
+  if (o.fails >= 2) {
+    o.fails = 0
+    // Like a player: first back to where it saw some (the forest it walked past), then a look somewhere new.
+    const back = c.goBack?.(pend?.args?.blockType || o.item)
+    if (back) return { step: back }
+    if (++o.explores > 3) return { stop: `You couldn't get ${what}: ${o.lastError || 'nothing worked'}.` }
+    return { step: { name: 'explore', args: { distance: 40 }, why: `looking somewhere else (for ${what})` } }
+  }
+  const count = o.flex ? (inv[o.item] || 0) + (o.count - have) : o.count
+  const step = nextAcquireStep({ item: o.item, count, inv, near: c.near, registry, knows: c.knows, mobs: c.mobs })
+  if (!step) return { stop: `You don't know how to get ${what} by yourself.` }
+  if (step.unknown) return { unknown: step.unknown }
+  // About to fetch more of what it just put in a furnace: what's still cooking there comes first (one look per load).
+  // Only then: this used to fire for any job with a smelting step in it, and sent the bot back to an empty furnace.
+  if (o.smelt && !o.smelt.looked && now - o.smelt.at < 180000 && step.forSmelt === o.smelt.input) {
+    o.smelt.looked = true
+    return { step: { name: 'smeltItem', args: { itemName: o.smelt.input, count: step.smeltCount || 1, waitSeconds: 30 }, why: `collecting what's in the furnace (${o.smelt.input.replace(/_/g, ' ')})` } }
+  }
+  // A look around for an animal that isn't here can go on all day: after five in a row, leave it for later.
+  if (step.name === 'explore') {
+    if (++o.looks > 5) return { stop: `You looked all over and found nothing to get ${what} from around here.` }
+  } else o.looks = 0
+  return { step }
+}
+
+/** How a step of the job went. */
+function obtainResult (o, action, result, now = Date.now()) {
+  if (result.ok) {
+    o.fails = 0
+    o.lastCode = null
+    if (o.pending?.then) o.then = o.pending.then
+    if (action.name === 'smeltItem') o.smelt = { input: action.args.itemName, at: now }
+  } else if (result.code !== 'ABORTED') {
+    o.fails++
+    o.lastError = result.message
+    o.lastCode = result.code
+  }
+}
+
+module.exports = { nextAcquireStep, foodTarget, bedTarget, readyFood, digFor, newJob, haveOf, obtainMove, obtainResult, MOB_DROPS, MEATS }

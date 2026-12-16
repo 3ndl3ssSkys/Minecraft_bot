@@ -36,7 +36,8 @@ const RAW = /^(beef|porkchop|mutton|chicken|rabbit|cod|salmon|potato)$/
  *   exitPortalNear? (the fountain's portal is lit, in the End),
  *   mainWeapon? (the weapon it has made its own, e.g. 'spear'), spears? (this version has spears),
  *   trySpear? ({ again } when it wants to try a spear, or is practising and lost its spear),
- *   tools (Set of available action names), goalItem? ({ item, count, anyWood } from the current step)
+ *   tools (Set of available action names), goalItem? ({ item, count, anyWood } from the current step),
+ *   skip? (Set of option ids that failed three times in the last minutes: the checklist moves past them)
  * @returns {Array<{ id, why, action: { name, args }, urgent?: boolean }>} best first, at most 5
  */
 function options (v) {
@@ -153,7 +154,8 @@ function options (v) {
     [0, sword < 1, spearMain ? 'stone_spear' : 'stone_sword', spearMain ? 'a spear: your weapon' : 'a sword to defend yourself'],
     [0, foodCount < 6 && (v.food ?? 20) < 20, 'food', 'a stack of food before going far', 6],
     [1, !bedHeld && !v.bedKnown, 'bed', 'a bed: skip the nights and set your spawn'],
-    [1, pick < 2, 'iron_pickaxe', 'an iron pickaxe (mines diamonds, gold, redstone)'],
+    // The pickaxe ladder is the one thing the game itself shows every new player (its advancements screen).
+    [0, pick < 2, 'iron_pickaxe', 'an iron pickaxe (mines diamonds, gold, redstone)'],
     [1, sum(inv, /^torch$/) < 16 && pick >= 1, 'torch', 'torches for caves and the night', 16],
     [1, overworld && !farm && foodCount < 12, 'farm', 'a wheat field: bread that keeps growing back'],
     [1, sword < 2, spearMain ? 'iron_spear' : 'iron_sword', spearMain ? 'an iron spear' : 'an iron sword'],
@@ -193,6 +195,7 @@ function options (v) {
   let added = 0
   for (const [need, missing, item, why, count] of steps) {
     if (added >= 2 || tier < need || !missing) continue
+    if (v.skip?.has(item)) continue // kept failing just now (no sheep anywhere for a bed): on to the next thing meanwhile
     if (!overworld) continue // tools and armor come from Overworld ores: nothing to get for them in the Nether or the End
     if (item === 'diamonds' || item === 'more_diamonds') add(item, why, 'stripMine', { ore: 'diamond', minutes: 4 })
     else if (item === 'portal_obsidian') add(item, why, 'obtainItem', { itemName: 'obsidian', count: 10 })

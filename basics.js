@@ -45,7 +45,12 @@ function nextBasicStep (s, ctx = {}) {
   // Has a wooden pickaxe, no stone one yet.
   const cobble = inv.cobblestone || 0
   if (cobble < 3) {
-    if (!stoneNear || failedRecently('mineBlock')) return explore
+    // No stone in sight (a plain, a forest floor): it's a few blocks under the grass, so dig down to it like a player
+    // does. Somewhere new only when that failed too (water under the spot).
+    if (!stoneNear || failedRecently('mineBlock')) {
+      if (failedRecently('stripMine')) return explore
+      return { name: 'stripMine', args: { ore: 'stone', count: 6, minutes: 2 }, why: 'no stone in sight: digging down a few blocks for cobblestone' }
+    }
     return { name: 'mineBlock', args: { blockType: 'stone', count: 6, maxDistance: 32 }, why: 'cobblestone for a stone pickaxe' }
   }
   if (sticks < 2 && planks < 2 && logs === 0) {
