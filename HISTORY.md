@@ -1436,6 +1436,48 @@ No log came with it, so the causes were found by reading the code and reproducin
 
 **Next for the user:** `git pull`, `npm start`. Watch: a zombie at night with no sword (does it fight, or walk off in one direction), a skeleton, getting chased until it shuts itself in, a wall in its way with dirt in its pockets, crafting twice in the same area, zombies and villagers in the viewer. Then send the log file or the console output, and say which model and level it ran with.
 
+## 53. The viewer drawn from the game's own files, and planning that gets somewhere
+
+**The user:** "make sure the viewer is 100% accurate to base game minecraft. Make the bot as smart as possible (while keeping its knowledge/intelligence modes intact and reasonable)."
+
+**Said up front:** 100% is not reachable from here (no copy of the game to compare with, and its rules were written from memory). What was built is a renderer that draws from the game's own files for the exact version, and a list of what is still different.
+
+### The viewer
+
+The old view was prismarine-viewer: it knows blocks up to 1.21.4 (26.1 was translated block by block to look-alikes), lights every block the same, has no biome colours beyond three presets, and its mob list is wrong for many creatures. So the view got its own renderer (`viewer.engine: "game"`, the default; `"classic"` brings the old one back).
+
+- **Files:** `GameAssets` (viewworld.js) fetches the block state files, models, the texture picture, animation timings, biome and dimension files of the bot's exact version once from the public mcmeta mirror into `<save folder>/viewer-assets/java-<version>/` (`viewer.gameFiles`). Nothing of Mojang's is in the repository. Offline: the files prismarine-viewer ships, newer blocks as the nearest older one.
+- **Blocks** (viewworld.js `buildPalette`, web/view-mesher.js in workers): every block state baked to quads with the model's turns, hidden faces, the game's face shading and smooth lighting, one of several looks picked by position as the game does, plant offsets, water and lava with their heights and flow.
+- **Light** (web/view-app.js): block light and sky light per block from the chunk data, through the game's light map (warm block light, night dimming, the Nether's and End's own ambient light) by time of day.
+- **Colour:** grass, leaves and water by biome from the game's colour maps (minecraft-data's tints are 0 for modern versions), blended across borders.
+- **Drawn from code in the game, so written here:** chests, beds, signs with their text in the game's letters, banners (cloth colour), heads, shulker boxes, and in this pass hanging signs, decorated pots, the bell in its frame, end portals and gateways.
+- **Creatures:** a fork agent built `viewassets.js` + `web/view-entities.js`: every creature from Mojang's published sample models (fetched once like the block files; `web/mob-index.json` names the files), players with armour and held items, dropped items, projectiles, vehicles, item frames, paintings, name tags, shadows. The agent ran out of its usage limit just before finishing; its work was checked on screen and taken over.
+
+**Checked:** screenshots of hand-built scenes on 26.1 files (terrain in five biomes, a house, rows of awkward blocks, day and night, under water); 140 kinds of creatures drawn with none left as a box (two sheets looked at); the real viewer with the bot on flying-squid 1.16.5 and ten summoned creatures; `test/viewworld.test.js`, `test/viewassets.test.js`.
+
+**Still not like the game:** particles; block animations (the enchanting table's book, chest lids, bells, moving portal stars, banner patterns, pot sherds, hanging sign text, conduits, dragon heads, copper golem statues); creature animations beyond walking; a simpler hand; worlds below 1.13 use the old view; swamp grass has one colour. **Not looked at on screen:** rain with the new renderer, a dimension change, Nether and End light, the outline of the looked-at block close up, the panel's HUD against the game, anything from a real 26.1 server.
+
+### Smarter
+
+Nothing can be measured about "smart" without something to measure, so `npm run progress` (scripts/progress-sim.js) plays the planning code (strategy.js options, acquire.js steps, basics.js) on made-up worlds with no server and no model, and times the milestones of a survival start per knowledge level and kind of country.
+
+**What it showed, and the fixes:**
+- With no stone or ore in sight the bot walked the surface until it gave up (realistic sight only finds blocks with an open side). Now it digs: `stripMine` takes `stone`, and a job whose block isn't in sight goes back to a remembered place or digs for it. How deep is knowledge (`skills.mineDepth`): the best level per ore from tier 2, a rough guess below.
+- The furnace check fired for every job with a smelting step and sent it to an empty furnace, then exploring. Now one look per load.
+- Armour and the shield it wears count as had.
+- "food" and "bed" stay open until the moment (cook what it carries, the best animal in sight, berries; a bed in a colour it has three wool of).
+- Wood is counted once and per kind; obsidian is not "from ender chests"; charcoal when no coal is in sight.
+- Rows that failed three times are stepped over; the iron pickaxe row is tier 0.
+- The job controller moved into acquire.js (`obtainMove`, `obtainResult`, `newJob`, `haveOf`) so the benchmark and the bot run the same code.
+
+**Measured** (20 worlds each, 180 game minutes, first option always): knowledge 4 reaches a stone pickaxe in 0.4–4.4 min, an iron pickaxe in about 10–25 min, iron armour in about 58–68 min and a diamond pickaxe in about 75–88 min, in every kind of country, 100% of worlds. Before: the iron pickaxe at about 82–115 min, and a desert start never got past the sword. Knowledge 1 gets iron tools and armour but no shield, bucket or diamonds; knowledge 0 gets the iron pickaxe and food and nothing further. That is the levels kept intact: what it knows to go for is still gated by `knowledgeTier()`.
+
+**Live** (flying-squid 1.16.5 with stone under the grass, harness `dig`): `mineBlock stone` fails (buried), `stripMine stone` brings 6 cobblestone in 28.6 s.
+
+**Limits:** the benchmark has no monsters, falls, route finding or server, and no model chooses in it. Not planned yet: making obsidian (water on lava), sugar cane for an enchanting table. Nothing ran with a real model.
+
+**Next for the user:** `git pull`, `npm install`, `npm start -- --viewer` (the first start fetches the game files, a few MB). Say what in the view is off, and send the console output of a session with the model and level it ran with.
+
 ## Where it stands now
 
 **Next for the user:**
@@ -1444,7 +1486,7 @@ No log came with it, so the causes were found by reading the code and reproducin
 2. Restart Ollama so the `setx` settings apply.
 3. `npm run doctor`, to see the new real timings with the compact prompt.
 4. The local test server is the vanilla 26.1 one (START-HERE step 4: Java 25, Mojang's `server.jar`, EULA, `online-mode=false` on that fresh world only).
-5. `npm start`, then join and talk to it. For §52, watch it meet a zombie and a skeleton without a sword, get chased until it shuts itself in, get past a wall with dirt in its pockets, craft twice in one area, and look at zombies and villagers in the viewer; then send the log and say which model and level it ran with. For §49, watch it tread water, fight (does it hit, does it crit), mine a row of blocks, and say what looks off. For §48, lead it across a lake and ask it to mine something under water; watch it set off, dig and strafe. For §47, watch how it moves: walk with it, stand next to it, talk to it while it works, walk into it, and let it craft at a table (nothing should be left in the grid). Things from §45 worth trying first: put it in a boat and ask it to sail somewhere; give it a spear and spar; ask it to stay under water.
+5. `npm start`, then join and talk to it. For §52, watch it meet a zombie and a skeleton without a sword, get chased until it shuts itself in, get past a wall with dirt in its pockets, craft twice in one area, and look at zombies and villagers in the viewer (§53: the view now draws from the game's own files; say what looks off); then send the log and say which model and level it ran with. For §49, watch it tread water, fight (does it hit, does it crit), mine a row of blocks, and say what looks off. For §48, lead it across a lake and ask it to mine something under water; watch it set off, dig and strafe. For §47, watch how it moves: walk with it, stand next to it, talk to it while it works, walk into it, and let it craft at a table (nothing should be left in the grid). Things from §45 worth trying first: put it in a boat and ask it to sail somewhere; give it a spear and spar; ask it to stay under water.
 6. Measure the models you have, with Andy-4-micro for comparison: `ollama pull sweaterdog/andy-4:micro-q8_0`, then `npm run compare-models -- qwen3:4b-instruct qwen3:1.7b sweaterdog/andy-4:micro-q8_0`.
 7. For good training data: `npm run record -- --server localhost:25565 --level advanced`, join `localhost:25566`, play, say `goal: ...` in chat (TRAINING.md). Then `npm run analyze-motion`.
 8. For fights (§50): record a few with a friend on the test server the same way, or with Replay Mod on other servers and `npm run record -- --replay "<file>.mcpr"`. Then `npm run analyze-pvp`, and `npm run set -- behavior.pvpProfile data/training/motion/pvp.json`.

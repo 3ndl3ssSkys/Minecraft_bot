@@ -214,7 +214,10 @@ These ship with the project (`node_modules`) and were read as the source of trut
 | Mineflayer and mineflayer-pathfinder (source) | Everything about the client: events, physics timing, how paths are walked, the bugs worked around (dismount key, credits answer, crafting without waiting for the server). |
 | minecraft-data | Items, blocks, recipes, loot tables, food values, protocol definitions per version. Every "what is this item for" note and every recipe comes from here. |
 | prismarine-physics | The movement engine the parkour and jump tests run on. |
-| prismarine-viewer | The browser view, its camera tweens (the jitter fix) and shipped textures. |
+| prismarine-viewer | The older browser view, its camera tweens (the jitter fix) and shipped textures. |
+| [misode/mcmeta](https://github.com/misode/mcmeta) (a public mirror of the game's own files, per version) | What the browser view draws blocks from: block state files, models, the texture picture, animation timings, biome colours and colour maps, dimension settings. Fetched onto the user's PC at the first viewer start; nothing of it is in this repository. |
+| [Mojang/bedrock-samples](https://github.com/Mojang/bedrock-samples) (tag `v1.26.70.3`) | The creature models and textures the browser view draws (Mojang's published sample resource pack). Fetched onto the user's PC; `web/mob-index.json` only lists which file each creature uses. |
+| The game's rendering rules, from memory | The light map, corner shadows, how a block picks one of several looks, chest/bed/sign/hanging sign/pot/bell shapes, biome colour blending. Not checked against the game's source here; differences are possible. |
 | flying-squid | The test server, and its long list of differences from a real one (test/tools/README.md). |
 
 ## What the running bot looks up itself

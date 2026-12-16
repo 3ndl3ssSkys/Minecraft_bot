@@ -288,7 +288,10 @@ You can also pin a version with `"server": { "version": "26.1" }`. If you're kic
 | `combat.js` | The fight engine: weapons, projectiles, potions and consumables, per-mob tactics |
 | `reflexes.js` | The fast layer (every tick, no LLM): fall prediction and clutches, lava/fire/drowning/TNT escapes, flinching and drawing a weapon when hit |
 | `escape.js` / `hide.js` / `scaffold.js` | Running away in one direction; shutting itself in (dig down, box in, into a wall, up a tree); which carried blocks a route may put down |
-| `viewmodels.js` | Repairs for the browser view's mob models (stretched zombies and sheep, invisible villagers and horses) |
+| `viewmodels.js` | Repairs for the older browser view's mob models (stretched zombies and sheep, invisible villagers and horses) |
+| `viewworld.js`, `web/view-app.js`, `web/view-mesher.js` | The browser view's own renderer: the game's block files turned into ready shapes, chunk columns with their light, and the page that draws them |
+| `viewassets.js`, `web/view-entities.js` | Creatures in the browser view, from the game's own models |
+| `scripts/progress-sim.js` | `npm run progress`: plays the bot's planning on made-up worlds (no server, no model) and reports how far and how fast it gets at each knowledge level |
 | `knowledge.js` | Minecraft know-how: facts, item descriptions, "how do I get X" from recipes/loot data |
 | `building.js` | Building designer: terrain reading, site choice, pieces, unique designs, support-aware ordering |
 | `intelligence.js` | Skill levels, the skill curve, ability unlocks, learning |
@@ -785,7 +788,12 @@ Start it with `npm run viewer` (or `npm start -- --viewer`), or type `!viewer on
     - cracks on the block it's breaking;
     - the vignette, the pumpkin blur, the camera tilting when it's hit, and "You died!".
   - **View bobbing** while walking, as in the game (the **Bobbing** button), and lower eyes when sneaking.
-  - Worlds newer than 1.21.4, like 26.1, are translated block by block so they still render.
+  - **Drawn from the game's own files** (`viewer.engine: "game"`, the default): blocks, their light and their colours come from the block files of the exact version the bot is on (26.1 included), not from a look-alike:
+    - every block state with its own model, turned and chosen as the game does (random rotations and variants included);
+    - the game's light: block light and sky light per block, the light map with its warm torch tone and night dimming, soft corner shadows;
+    - grass, leaves and water coloured by biome, blended at the borders; animated water, lava, fire, portals and sea lanterns;
+    - things the game draws from code: chests, beds, signs with their text, hanging signs, banners (the cloth colour), heads, shulker boxes, decorated pots, bells, end portals;
+    - the first start fetches those files once (a few MB, into the save folder next to the bot's memory; `viewer.gameFiles: false` turns that off). Without them, or with `npm run set -- viewer.engine classic`, the older view is used, where blocks newer than 1.21.4 look like the nearest older block.
 - **The game's HUD:** hearts, food, the XP bar and the hotbar with the selected slot, drawn with Minecraft's own textures. In the corner, like F3: coordinates, facing, dimension, game mode, day and time, what it's doing and its goal. You always see the coordinates; the page says when the bot itself can't.
 - **Chat like the game's:** the last few lines fade out over the view. **T** (or the Chat button) opens the whole history to scroll through, filtered by chat, thoughts or actions, with the message box:
   - **Talk to it:** a message from you as its owner.
@@ -797,7 +805,15 @@ Start it with `npm run viewer` (or `npm start -- --viewer`), or type `!viewer on
   - **Goals & tasks:** the overall goal, long-term goals, the current goal and its steps, goals waiting for later, and players' tasks. Add, edit, finish, drop or reorder them; call off a task; or ask it to do something (it decides, like a person).
 - **Point things out:** **Point** (P) and click something in the view, or **Circle** (C) and draw around things, then add a note if you like ("mine these", "stay away from that"). It works out exactly which blocks and creatures you meant from its own copy of the world, outlines them in the view, remembers them for a few minutes, and gets your note as if you had said it while pointing.
 
-**Creatures in the view:** the viewer library draws several of them wrong (zombies and husks as a smear at head height, sheep stretched, villagers, horses and cats not at all). The bot serves it a corrected list (`viewmodels.js`), so these show whole. A creature newer than the library has no model: it borrows a relative's (a bogged looks like a skeleton) or shows as a grey box of its size.
+**Creatures in the view:** every creature of the game is drawn from its own model and texture, with babies, sheep colours, a walking swing, shadows and name tags; players with their armour and what they hold; and dropped items, arrows and thrown things, boats and minecarts, item frames, paintings, armour stands and end crystals. The models come from Mojang's published sample pack and are fetched once into the save folder like the block files; until they are there (or offline) the older models are shown (`viewmodels.js` repairs the worst of those: zombies, sheep, villagers, horses).
+
+**What is still not like the game** (the view is close, not identical):
+- no particles (smoke, flames on torches, breaking dust, rain splashes);
+- animations of things inside blocks are missing or still: the enchanting table's book, chest lids, bells, the end portal's moving stars (one still layer), banner patterns, a decorated pot's sherds, text on hanging signs, conduits, dragon heads, copper golem statues;
+- creatures walk with a simple swing: no attack, eating or special animations (a creeper doesn't swell, a chest boat's lid stays shut);
+- the hand and held item are simpler than the game's;
+- worlds older than 1.13 use the older view;
+- it has been checked against screenshots of made-up scenes and a test server, not side by side with a real 26.1 game. Tell us what you see that is off.
 
 **Always behind a key:** with no `viewer.password`, the bot makes one up the first time (kept in `data/viewer-key.txt`) and prints the full link with it, `http://127.0.0.1:3007/?key=…`. Use that link. A tunnel or port forward (playit, ngrok, a router) reaches the viewer from your own PC, so without the key anyone with the address could give the bot owner commands. Share the plain view at most, never the key.
 
