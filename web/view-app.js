@@ -709,5 +709,5 @@
   }
   requestAnimationFrame(frame)
 
-  GV.debug = { renderer, scene, camera, sections, columns, dirty, workers, state, lightColour, get palette () { return palette } }
+  GV.debug = { renderer, scene, camera, sections, columns, dirty, workers, state, lightColour, get palette () { return palette }, get entities () { return entities } }
 })()

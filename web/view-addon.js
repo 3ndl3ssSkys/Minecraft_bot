@@ -190,11 +190,15 @@
   // ------------------------------------------------------------------------------------------------------------------
   const world = {}
   const tex = {}
-  function texture (rel, repeat, own = false) {
+  function texture (rel, repeat, own = false, older = null) {
     const v = state.env?.ver || '1.21.4'
     const k = `${v}/${rel}`
     if (tex[k] && !own) return tex[k]
-    const t = new THREE.TextureLoader().load(`textures/${k}`)
+    // `older`: where the same picture lived before the game moved it (the player skins before 1.19.3)
+    const t = new THREE.TextureLoader().load(`textures/${k}`, undefined, undefined, () => {
+      if (!older) return
+      new THREE.ImageLoader().load(`textures/${v}/${older}`, (img) => { t.image = img; t.needsUpdate = true })
+    })
     t.magFilter = THREE.NearestFilter
     t.minFilter = THREE.NearestFilter
     if (repeat) { t.wrapS = t.wrapT = THREE.RepeatWrapping }
@@ -287,7 +291,7 @@
     // Front faces only for solid shapes: drawn without depth testing (so the hand never pokes into a wall), the far
     // faces of a box would otherwise paint over the near ones. Flat items show both sides.
     const handMat = (map, flat = false) => new THREE.MeshBasicMaterial({ map, transparent: true, alphaTest: 0.1, depthTest: false, depthWrite: false, fog: false, side: flat ? THREE.DoubleSide : THREE.FrontSide })
-    const arm = new THREE.Mesh(armGeo, handMat(texture('entity/player/wide/steve.png')))
+    const arm = new THREE.Mesh(armGeo, handMat(texture('entity/player/wide/steve.png', false, false, 'entity/steve.png')))
     arm.renderOrder = 1000
     hand.add(arm)
     const item = new THREE.Group()

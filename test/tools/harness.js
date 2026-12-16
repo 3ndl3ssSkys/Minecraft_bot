@@ -3,7 +3,7 @@
  * Live scenario checks against a test server (drives the real Agent by hand).
  *
  *   node test/tools/harness.js <scenario> <config.json>
- *   scenarios: typing | sight | hearing | nametags | fall | startle | place | craft | flee | hide | scaffold | stations | camera | dig
+ *   scenarios: typing | sight | hearing | nametags | fall | startle | place | craft | flee | hide | scaffold | stations | camera | dig | zoo
  *   (fall: LEVEL=mediocre|complicated|... picks the intelligence level)
  *   (flee: start test-player.js in mode `chase`; FLEE=old runs what retreat did before escape.js; POOL=ahead puts
  *    a lake in the way, POOL=in starts it in the middle of one)
@@ -348,6 +348,25 @@ const scenarios = {
     await record('corner walk (20 east, 20 south)', async () => { await agent.executor.execute('moveToBlock', { x: base.x + 20, y: base.y, z: base.z }); return agent.executor.execute('moveToBlock', { x: base.x + 20, y: base.y, z: base.z + 20 }) })
     await record('digging 6 blocks', () => agent.executor.execute('mineBlock', { blockType: 'grass_block', count: 6 }))
     await record('standing 20 s', () => agent.executor.execute('wait', { seconds: 20 }))
+  },
+
+  // A row of creatures in front of the bot, for looking at them in the viewer (viewer.enabled in the config;
+  // WAIT=seconds to keep standing there, default 60). flying-squid's summoned creatures have no AI: they stand.
+  async zoo (bot) {
+    const p = bot.entity.position.floored()
+    const mobs = (process.env.MOBS || 'zombie,skeleton,creeper,spider,cow,pig,sheep,chicken,villager,enderman').split(',')
+    for (let i = 0; i < mobs.length; i++) {
+      bot.chat(`/tp ${bot.username} ${p.x - Math.floor(mobs.length / 2) * 2 + i * 2} ${p.y} ${p.z + 7}`)
+      await wait(450)
+      bot.chat(`/summon ${mobs[i]}`)
+      await wait(450)
+    }
+    bot.chat(`/tp ${bot.username} ${p.x} ${p.y} ${p.z}`)
+    await wait(800)
+    await bot.look(0, -0.08, true) // yaw 0 faces north (−z) in Mineflayer; the row is at +z
+    await bot.lookAt(new Vec3(p.x + 0.5, p.y + 1.2, p.z + 7.5), true)
+    console.log(`summoned ${mobs.join(', ')}; it stands at ${bot.entity.position.floored()}; entities it knows: ${Object.values(bot.entities).filter((e) => e !== bot.entity).map((e) => `${e.name} ${e.position.x.toFixed(1)} ${e.position.y.toFixed(1)} ${e.position.z.toFixed(1)}`).join(', ')}`)
+    await wait(Number(process.env.WAIT || 60) * 1000)
   },
 
   // Digging for what isn't in sight (start the server with the "stone" argument): stone under the grass, reached by
