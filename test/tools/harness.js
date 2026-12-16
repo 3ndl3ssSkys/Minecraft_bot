@@ -3,7 +3,7 @@
  * Live scenario checks against a test server (drives the real Agent by hand).
  *
  *   node test/tools/harness.js <scenario> <config.json>
- *   scenarios: typing | sight | hearing | nametags | fall | startle | place | craft | flee | hide | scaffold | stations | camera
+ *   scenarios: typing | sight | hearing | nametags | fall | startle | place | craft | flee | hide | scaffold | stations | camera | dig
  *   (fall: LEVEL=mediocre|complicated|... picks the intelligence level)
  *   (flee: start test-player.js in mode `chase`; FLEE=old runs what retreat did before escape.js; POOL=ahead puts
  *    a lake in the way, POOL=in starts it in the middle of one)
@@ -348,6 +348,25 @@ const scenarios = {
     await record('corner walk (20 east, 20 south)', async () => { await agent.executor.execute('moveToBlock', { x: base.x + 20, y: base.y, z: base.z }); return agent.executor.execute('moveToBlock', { x: base.x + 20, y: base.y, z: base.z + 20 }) })
     await record('digging 6 blocks', () => agent.executor.execute('mineBlock', { blockType: 'grass_block', count: 6 }))
     await record('standing 20 s', () => agent.executor.execute('wait', { seconds: 20 }))
+  },
+
+  // Digging for what isn't in sight (start the server with the "stone" argument): stone under the grass, reached by
+  // a staircase down, and enough cobblestone brought back for a pickaxe.
+  async dig (bot) {
+    quiet.info = (m) => { if (/Getting|got what|dug|digging|couldn't/i.test(m)) console.log('  ', m) }
+    for (const item of ['wooden_pickaxe 1', 'stick 4', 'crafting_table 1']) { bot.chat(`/give ${bot.username} ${item}`); await wait(500) }
+    const count = (re) => bot.inventory.items().filter((i) => re.test(i.name)).reduce((a, i) => a + i.count, 0)
+    const y0 = Math.floor(bot.entity.position.y)
+    agent.senses.perceivedCache.at = 0
+    const near = Object.keys(agent.perception.snapshot?.().nearbyBlocks || agent.perception.latest?.nearbyBlocks || {})
+    console.log(`stands at y ${y0}; blocks it sees: ${near.join(', ') || '(none yet)'}`)
+    const seen = await agent.executor.execute('mineBlock', { blockType: 'stone', count: 3 })
+    console.log(`mineBlock stone → ${seen.ok ? 'ok' : `[${seen.code}] ${seen.message}`}`)
+    const t0 = Date.now()
+    const r = await agent.executor.execute('stripMine', { ore: 'stone', count: 6, minutes: 2 })
+    console.log(`stripMine stone → ${r.ok ? r.message : `[${r.code}] ${r.message}`} | ${((Date.now() - t0) / 1000).toFixed(1)}s | cobblestone ${count(/^cobblestone$/)} | y ${y0} → ${Math.floor(bot.entity.position.y)}`)
+    const c = await agent.executor.execute('craftItem', { itemName: 'stone_pickaxe' })
+    console.log(`stone pickaxe from it → ${c.ok ? 'ok' : `[${c.code}] ${c.message}`} | pickaxes: ${bot.inventory.items().filter((i) => /_pickaxe$/.test(i.name)).map((i) => i.name).join(', ')}`)
   },
 
   // Stations: it knows where it put its table, notes a furnace it walks past, and goes back to them from out of
