@@ -126,12 +126,12 @@ async function main () {
     await sleep(500)
     assert.equal(calls.length, 1, 'and nothing new starts once the decision is made')
   }
-  { // A step that fails is not hammered on: the small things once, then it waits.
+  { // A step that fails is not hammered on: the small things once, then a wander rather than standing there.
     const options = [opt('torch', 'placeTorch')]
     const { brain, calls } = rig({ options, execMs: 20, results: { placeTorch: { ok: false, code: 'NO_SPOT', message: 'nowhere to put it' } } })
     brain.decide = async () => { await sleep(1500); return { source: 'llm', action: { name: 'explore', args: {} } } }
     await brain.thinkWhileBusy({ options })
-    assert.deepEqual(calls.map((c) => c.name), ['placeTorch', 'wait'], 'tried once, then looked around')
+    assert.deepEqual(calls.map((c) => c.name), ['placeTorch', 'wait', 'explore'], 'tried once, looked around, went for a wander')
     assert.equal(brain.failed.torch, 1, 'and the option is marked as failing')
   }
   { // What it wants isn't here: it goes looking instead of standing, once, and two options with the same first step don't retry it.

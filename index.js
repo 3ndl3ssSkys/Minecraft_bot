@@ -40,6 +40,7 @@ const F3_FACT = 'f3 coordinates debug screen' // knownFacts key (knowledge.js)
 // Actions that leave the eyes free while it stands (a glance around, a look at whoever speaks), and those that never do.
 // Actions that are already about the danger (or that it can't break off): no second look needed.
 const BUSY_WITH_DANGER = new Set(['hide', 'stayHidden', 'comeOut', 'attackTarget', 'retreat', 'eatFood', 'respawn', 'pillarUp', 'shelter', 'climbOut', 'fightDragon', 'enterPortal', 'enterEndPortal', 'sleep'])
+const ASKED_TO_STAY = /\b(wait|stay|stop|hold on|don'?t move|stand still|afk)\b/i
 const HEAD_FREE = new Set(['wait', 'followPlayer', 'moveToPlayer', 'moveToBlock', 'explore', 'smeltItem', 'guidePlayer', 'collectDrops'])
 const EYES_BUSY = new Set(['hide', 'comeOut', 'attackTarget', 'retreat', 'parkour', 'fish', 'build', 'placeBlock', 'buildCircuit', 'fightDragon', 'rideTo', 'pillarUp', 'bridge'])
 const SPEAR_FACT = 'spear tricks reach swap lunge swap mounted charge' // knownFacts key: someone explained what a spear is good for
@@ -238,6 +239,7 @@ const DEFAULT_CONFIG = {
     unaddressedReplyChance: 0.15, // respondTo=everyone: chance to chime in on chatter not aimed at us
     conversationWindowSec: 45, // after we talk to someone, their follow-ups count as addressed
     replyDelayMs: [1000, 2500], // human "reading" delay; also batches rapid messages
+    urgent: true, // "stop!", "behind you!", "run", "help im dying", "come here now": acts within a reaction time, then answers
     typingCharsPerSecond: 9, // simulated typing speed; 0 = instant
     publicChat: 'auto', // talk in public chat? auto = not on public networks (it talks to its owner privately or by voice there) | true | false
     stopToType: true, // stand still while typing, like a player with the chat box open
@@ -293,7 +295,7 @@ const DEFAULT_CONFIG = {
       lostFight: { enabled: true, chance: 0.5, cooldownSec: 60, style: 'template', templates: ['nope, not today', 'gotta heal'] },
       taskDone: { enabled: true, chance: 1, cooldownSec: 0, style: 'llm', templates: ['there you go {player}', 'done!'] },
       taskPartial: { enabled: true, chance: 1, cooldownSec: 0, style: 'llm', templates: ["that's all i got time for {player}", 'got you some, not all of it'] },
-      taskAbandoned: { enabled: true, chance: 0.8, cooldownSec: 0, style: 'llm', templates: ["sorry {player}, couldn't do it", 'gonna pass on that one after all'] },
+      taskAbandoned: { enabled: true, chance: 1, cooldownSec: 0, style: 'llm', templates: ["sorry {player}, couldn't do it", 'gonna pass on that one after all'] },
       buildDone: { enabled: true, chance: 1, cooldownSec: 0, style: 'llm', templates: ['finally finished my {name}', 'done building!'] },
       clutch: { enabled: true, chance: 0.6, cooldownSec: 60, style: 'template', templates: ['that was close', 'clutch', 'phew', 'not today'] },
       truce: { enabled: true, chance: 1, cooldownSec: 10, perTarget: true, style: 'llm', templates: ['fine. truce', 'ok ok, we good'] }
@@ -1207,7 +1209,7 @@ class OllamaClient {
       // fast: a split-second choice (Brain.quickChoice) goes to the small model whatever its priority.
       const lane = fast && this.chatModel() && !this.fastOff ? 'fast' : this.laneFor(priority)
       const q = this.lanes[lane].queue
-      const job = { messages, schema, priority, temperature, label, lane, maxTokens, resolve, reject, at: Date.now() }
+      const job = { messages, schema, priority, temperature, label, lane, maxTokens, signal, resolve, reject, at: Date.now() }
       if (signal) {
         // Given up on (its deadline passed): out of the queue, or cut off mid-answer.
         if (signal.aborted) return reject(Object.assign(new Error('gave up'), { name: 'AbortError' }))
@@ -1250,7 +1252,7 @@ class OllamaClient {
     try {
       job.resolve(await this.request(job))
     } catch (err) {
-      if (err.preempted) {
+      if (err.preempted && !job.signal?.aborted) {
         job.ctrl = null
         lane.queue.push(job) // run again after the chat reply, with its original place in line
         lane.queue.sort((a, b) => a.priority - b.priority || a.at - b.at)
@@ -2049,6 +2051,7 @@ function parsePluginChat (text, extra = []) {
   return m ? { user: m[1], msg: m[2], whisper: false } : null
 }
 
+const WHERE_ASK = ['where are you?', 'where u at', 'cant see you, where are you?']
 const URGENT = /\b(help|run|behind you|watch out|look out|creeper|danger|stop|wait|duck)\b/i
 
 class ChatResponder {
@@ -2155,6 +2158,7 @@ class ChatResponder {
       default: respond = addressed
     }
     if (!respond) return
+    if (addressed && this.urgent(username, message, whisper)) return // "stop!", "behind you!": the body first (urgent.js)
 
     // A real person sometimes just ignores someone who's been attacking them.
     const social = this.agent.social
@@ -2169,6 +2173,161 @@ class ChatResponder {
     clearTimeout(this.timer)
     const [min, max] = this.cfg.replyDelayMs
     this.timer = setTimeout(() => this.flush().catch((err) => log.warn(`Reply failed: ${err.message}`)), randomBetween(min, max))
+  }
+
+  /**
+   * Chat that can't wait (urgent.js): the body acts within a reaction time and the words come after. True when that is
+   * all there is to it; "stop mining here" stops at once too, but whether it is a rule is for the normal reading.
+   */
+  urgent (username, message, whisper = false) {
+    const agent = this.agent
+    if (this.cfg.urgent === false || agent.dead || this.isEnemy(username)) return false
+    const u = urgent.read(message, { names: [agent.bot.username, agent.personality.name, ...(agent.personality.nicknames || [])] })
+    if (!u) return false
+    // Someone it doesn't answer to can stop it once; keeping at it is just chat.
+    if ((u.kind === 'stop' || u.kind === 'wait') && this.roleRank(username) <= 0) {
+      this.heldUpBy ||= new Map()
+      if (Date.now() - (this.heldUpBy.get(username) || 0) < 45000) return false
+      this.heldUpBy.set(username, Date.now())
+    }
+    const delay = (agent.reflexes?.reactionMs?.() ?? 250) + 150 + Math.random() * 250 // noticing the line, and reading it
+    agent.log.info(`Urgent from ${username}: ${u.kind}${u.mob ? ` (${u.mob})` : ''}`)
+    setTimeout(() => this.actOnUrgent(username, u, message, whisper).catch((err) => agent.log.warn(`Urgent message failed: ${err.message}`)), delay)
+    return !u.about
+  }
+
+  async actOnUrgent (username, u, message, whisper) {
+    const agent = this.agent
+    const { bot, brain, executor, social, tasks, memory } = agent
+    if (agent.dead || !bot?.entity) return
+    const boss = this.roleRank(username) > 0
+    const cur = executor.current
+    const doing = cur ? cur.name.replace(/([A-Z])/g, ' $1').toLowerCase() : ''
+    const target = cur?.name === 'attackTarget' ? bot.entities[cur.args?.entityId] : null
+    memory.lastTalkedWith.set(username, Date.now())
+    // In real danger the hands are busy: it did what they said, and that's the answer.
+    const say = (situation, fallback) => agent.dangerLevel() === 'high' ? null : this.sayNaturally(username, situation, whisper, fallback)
+
+    if (u.kind === 'stop' || u.kind === 'wait') {
+      const duel = target?.type === 'player' && boss
+      // Halfway out of lava, or with a monster on it, is no moment to stand still.
+      if (agent.reflexes?.busy || (cur && BUSY_WITH_DANGER.has(cur.name) && !duel)) return say(`${username} said "${message}", but you can't stop right now: you're in the middle of something dangerous (${doing || 'saving yourself'}). Tell them, in a few words.`, ['one sec', 'cant right now'])
+      if (duel) { brain.truces.set(target.username, Date.now()); brain.reflexCooldowns.set(`pvp:${target.username}`, Date.now() + 60000) }
+      const task = tasks.active()
+      const theirs = Boolean(task && task.from.toLowerCase() === username.toLowerCase())
+      if (u.kind === 'stop' && (boss || theirs)) brain.dropWork(username)
+      executor.abort(`${username} said ${u.kind}`)
+      brain.forced = brain.forced.filter((d) => !d.heldUp) // "stop" five times is one stop
+      brain.queueAction({ name: 'wait', args: { seconds: u.stay ? 30 : u.kind === 'wait' ? 8 : 5 } }, `${username} said "${message}"`, { heldUp: true })
+      memory.addEvent('urgent', `${username} said "${message}": you stopped right there${doing ? ` (you were busy with: ${doing})` : ''}.`)
+      if (u.about) return
+      return say(`${username} said "${message}". You ${u.kind === 'wait' ? 'are waiting' : 'stopped right away'}${doing ? ` (you were busy with: ${doing})` : ''}. Say so in a word or two, or ask what's up.`, ['ok', 'whats up', 'ok whats wrong'])
+    }
+
+    if (u.kind === 'run') {
+      const from = target?.isValid ? target : brain.hostilesNear(24)[0]
+      if (from) {
+        executor.abort(`${username} said run`)
+        brain.queueAction({ name: 'retreat', args: { entityId: from.id, distance: 20 } }, `${username} told me to run`)
+        memory.addEvent('urgent', `${username} shouted "${message}", so you ran from the ${from.username || from.name}.`)
+        return
+      }
+    }
+    if (u.kind === 'warn' || u.kind === 'run') {
+      const seen = await brain.lookOut({ behind: u.behind || u.kind === 'run', mob: u.mob })
+      memory.addEvent('urgent', `${username} warned you ("${message}"). You looked: ${seen ? `there was a ${seen}` : 'nothing there'}.`)
+      return say(`${username} warned you: "${message}". You looked round at once and ${seen ? `there's a ${seen.replace(/_/g, ' ')} there. Thank them` : `didn't see anything. Say so, or ask what they mean`}, in a few words.`, seen ? ['oh thanks', 'ty'] : ['where?', 'dont see anything'])
+    }
+
+    if (u.kind === 'help') {
+      const them = bot.players[username]?.entity
+      if (!boss && social.profile(username).affinity < 35) return say(`${username} is calling for help ("${message}"), but you don't like them enough to risk anything. Turn them down in a few words.`, ['ur on ur own', 'nah'])
+      if (bot.health <= 7) return say(`${username} is calling for help ("${message}"), but you're nearly dead yourself. Tell them.`, ['cant, im almost dead', 'im low too'])
+      const foe = them && brain.hostilesNear(10, them.position).find((e) => !u.mob || e.name.includes(u.mob))
+      if (foe && foe.name !== 'creeper' && brain.wouldTake(foe)) {
+        executor.abort(`${username} needs help`)
+        brain.queueAction({ name: 'attackTarget', args: { entityId: foe.id, maxSeconds: 25 } }, `${username} is calling for help against a ${foe.name}`)
+        memory.addEvent('urgent', `${username} called for help, so you went for the ${foe.name} on them.`)
+        return say(`${username} called for help and you're already on your way to the ${foe.name.replace(/_/g, ' ')} on them. Say so in a few words.`, ['on it', 'coming!'])
+      }
+      if (foe) return say(`${username} is calling for help against a ${foe.name.replace(/_/g, ' ')}, and you can't take it either. Tell them to get out of there, in a few words.`, ['run!', 'get away from it'])
+    }
+    // "come here now", "follow me quick", and help when it can't see what's wrong: on its way at once.
+    const kind = u.kind === 'follow' ? 'follow' : 'come'
+    return this.handleRequest(username, { kind, description: u.kind === 'help' ? `come and help ${username}` : kind === 'come' ? 'come over right away' : `follow ${username}`, target: username, item: '', count: 0, effort: 'trivial', risk: 'none' }, { whisper, message, dangerNote: this.dangerNote() })
+  }
+
+  /** It can't find the one whose request it's on (tasks.js, code WHERE): ask them. */
+  askWhere (t) {
+    const agent = this.agent
+    this.expectWhere(t)
+    if (!agent.bot.players[t.from] || !agent.chat.allows('reply')) return
+    this.sayNaturally(t.from, `You want to do what ${t.from} asked (${t.description}), but they're out of sight and you don't know where they are. Ask them where they are, briefly: coordinates, or what's near them.`, false, WHERE_ASK)
+      .catch((err) => agent.log.debug(`asking where failed: ${err.message}`))
+  }
+
+  /** The next thing they say may be where they are. */
+  expectWhere (t) {
+    this.clarify ||= new Map()
+    this.clarify.set(t.from, { missing: 'where', taskId: t.id, message: t.description, at: Date.now() })
+  }
+
+  /** Their answer to "where are you?". True when it was one (and has been answered). */
+  async whereAnswered (speaker, waiting, text, whisper) {
+    const agent = this.agent
+    const { bot, places, tasks } = agent
+    const dim = String(bot.game?.dimension)
+    const t = tasks.active()
+    const a = whereAnswer(text, { resolve: (q) => places?.resolve?.(q, bot.entity.position, dim), coords: agent.coordsKnown() })
+    if (!a) return false
+    if (a.cancel) {
+      this.clarify.delete(speaker)
+      tasks.cancel(waiting.taskId, speaker)
+      await this.sayNaturally(speaker, `${speaker} said never mind about "${waiting.message}". Say ok briefly, in character.`, whisper, ['ok', 'alright', 'np'])
+      return true
+    }
+    if (a.unknownCoords) {
+      await this.sayNaturally(speaker, `${speaker} gave you coordinates ("${text}"), but you don't know how to see coordinates in the game. Say so, and ask what's near them instead.`, whisper, ['idk how to see coords, whats near you?'])
+      return true
+    }
+    this.clarify.delete(speaker)
+    const spot = agent.whereabouts.note(speaker, a.pos, dim, { how: 'told', label: a.label || '' })
+    agent.log.info(`${speaker} says they're at ${spot.x} ${spot.y ?? '~'} ${spot.z}${a.label ? ` (${a.label})` : ''}.`)
+    if (t?.lost) agent.brain?.onNewGoal()
+    await this.sayNaturally(speaker, `${speaker} told you where they are ("${text}") and you're on your way (${this.directionsTo(spot)}). Say so in a few words.`, whisper, ['ok omw', 'coming'])
+    return true
+  }
+
+  /** "im at 120 64 -30" from someone it's on its way to: noted, whether or not it had asked. */
+  saysWhere (speaker, text) {
+    const agent = this.agent
+    const t = agent.tasks.active?.()
+    if (!t || t.from.toLowerCase() !== speaker.toLowerCase() || agent.bot.players[speaker]?.entity || !agent.whereabouts) return false
+    if (!/\b(?:i'?m|i am|im|its|it'?s|at|coords?|over|by|near|in)\b|^\s*-?\d/i.test(text)) return false
+    const dim = String(agent.bot.game?.dimension)
+    const a = whereAnswer(text, { resolve: (q) => agent.places?.resolve?.(q, agent.bot.entity.position, dim), coords: agent.coordsKnown() })
+    if (!a?.pos) return false
+    agent.whereabouts.note(speaker, a.pos, dim, { how: 'told', label: a.label || '' })
+    return true
+  }
+
+  directionsTo (spot) {
+    const from = this.agent.bot.entity.position
+    return this.agent.places?.directions?.({ x: spot.x, y: spot.y ?? Math.floor(from.y), z: spot.z }, from) || 'not far'
+  }
+
+  /**
+   * Someone it can't see asked it to come or follow. What it says about that: it's heading for where it last saw them,
+   * or it needs to know where they are (then the task waits for the answer). Empty when they're right there.
+   */
+  wayTo (speaker, t) {
+    const agent = this.agent
+    if (!t || !['come', 'follow'].includes(t.kind) || t.status !== 'active' || agent.bot.players[speaker]?.entity) return ''
+    const spot = agent.whereIs?.(speaker)
+    if (spot) return `You can't see them from here, so you're heading for where you last ${spot.how === 'told' ? 'heard they were' : 'saw them'} (${this.directionsTo(spot)}). Mention that briefly.`
+    t.lost = { since: Date.now() }
+    this.expectWhere(t)
+    return "But you can't see them and have no idea where they are, so you can't set off yet: ask where they are (coordinates, or what's near them)."
   }
 
   lookAtSpeaker (username) {
@@ -2201,7 +2360,12 @@ class ChatResponder {
     if (agent.recipes?.listening && !agent.social.isHostile(speaker)) this.recipeAnswer(speaker, said.join(' ')).catch(() => {}) // it asked how to craft something: maybe this is the answer
     // It asked them a question about their request ("what do you need?"): this is the answer.
     const waiting = this.clarify?.get(speaker)
-    if (waiting) {
+    if (waiting?.missing === 'where') {
+      if (Date.now() - waiting.at > 5 * 60000 || agent.bot.players[speaker]?.entity) this.clarify.delete(speaker)
+      else if (await this.whereAnswered(speaker, waiting, said.join(' '), whisper)) return
+    } else if (this.saysWhere(speaker, said.join(' '))) {
+      // Told without being asked, while it's on its way to them: the walk there corrects itself (actions.reachSight).
+    } else if (waiting) {
       this.clarify.delete(speaker)
       if (Date.now() - waiting.at < 90000) {
         const findItem = (t) => chatcontext.mentioned(bot.registry, t).find((m) => m.kind === 'thing')?.name || null
@@ -2428,17 +2592,18 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
     const decision = tasks.appraise(speaker, rawReq)
     const req = decision.req
     log.info(`Request from ${speaker}: ${req.kind} "${req.description}" (effort ${req.effort}, risk ${req.risk}) → ${decision.outcome} (chance ${decision.chance}${decision.reason ? `, ${decision.reason}` : ''})`)
-    tasks.accept(speaker, decision)
+    const task = tasks.accept(speaker, decision)
+    const way = this.wayTo(speaker, task)
 
     const what = `${req.description}${req.count > 1 ? ` (${req.count} ${req.item})` : ''}`
     const directive = {
-      comply: "You'll do it. Agree casually — no need to repeat the details.",
+      comply: `You'll do it. Agree casually — no need to repeat the details.${way ? ` ${way}` : ''}`,
       partial: `You'll only do part of it: ${decision.commitCount} of the ${req.count} ${req.item} (${decision.reason}). Say it naturally, like "i can grab you ${decision.commitCount} or so".`,
       defer: `You'll do it, but later, not now (${decision.reason}). Say so naturally.`,
       refuse: `You're NOT doing it (${decision.reason}). Turn it down the way a real person would, given your mood and how you feel about them — ${personality.refusalStyle}. Don't mention rules, settings or chances.`
     }[decision.outcome]
     const fallback = {
-      comply: ['sure', 'ok', 'yeah one sec'],
+      comply: task?.lost ? WHERE_ASK : ['sure', 'ok', 'yeah one sec'],
       partial: ['i can get you some', 'ill grab a few'],
       defer: ['maybe later', 'after this'],
       refuse: personality.fallbackRefusals
@@ -2453,6 +2618,15 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
       }
     ], { schema: MESSAGE_SCHEMA, priority: PRIORITY.reply, label: 'request-reply' }).catch(() => ({ message: pick(fallback) }))
     emotions.fromLabel(out.emotion, out.emotionIntensity)
+    // It came to nothing while it was still typing: "sure" would be a lie by now. Giving up says so itself
+    // (the taskAbandoned reaction); with reactions off, it is said here.
+    if (['abandoned', 'failed', 'cancelled'].includes(task?.status)) {
+      const gone = agent.config.reactions
+      if (task.status !== 'cancelled' && !(gone?.enabled && gone.events?.taskAbandoned?.enabled !== false)) {
+        await this.sayNaturally(speaker, `${speaker} asked: "${message || req.description}". You tried, and it didn't work out (${task.partialReason || 'no luck'}). Tell them, briefly.`, whisper, ["sorry couldn't do it", "didn't work out sorry"])
+      }
+      return decision
+    }
     if (out.message) await agent.chat.send(out.message, 'reply', { whisperTo: whisper && this.cfg.whisperReplies ? speaker : undefined, fallback })
     return decision
   }
@@ -2882,6 +3056,7 @@ const SETTABLE = {
   'obedience.whoCanInstruct': oneOf('everyone', 'trusted', 'admins', 'owners', 'nobody'),
   'obedience.overrideConscience': BOOL,
   'chat.stopToType': BOOL,
+  'chat.urgent': BOOL,
   'intelligence.level': oneOf(...IQ_LEVELS),
   'intelligence.learn': BOOL,
   'intelligence.learnRate': num(0, 5),
@@ -3207,6 +3382,10 @@ class EventReactor {
       if (attacker) social.onEntityHarmed(entity, attacker)
     })
     bot.on('entitySwingArm', (entity) => social.onSwing(entity))
+    // Out of range: the last place is where they went out of it.
+    bot.on('entityGone', (entity) => {
+      if (entity?.type === 'player' && entity.username && agent.whereIs?.(entity.username)) agent.whereabouts.note(entity.username, entity.position, String(bot.game?.dimension))
+    })
     bot.on('entityUncrouch', (entity) => social.onCrouch(entity))
 
     // Remember where each dropped item came from: tossed to us (a gift), dropped by a player for themselves,
@@ -3284,13 +3463,14 @@ class EventReactor {
     safe(() => agent.mind?.onHurt()) // whatever just bit it, it understands now (understand.js)
     const before = this.healthBefore(bot)
     const attacker = source?.type === 'player' ? source : source ? null : social.guessAttacker(bot)
+    const delay = agent.brain?.feelHit?.() || 0 // one reaction time per hit, for the flinch and for what it does about it
 
     if (attacker) {
       agent.lastAttacker = { name: attacker.username, id: attacker.id, at: Date.now() }
       social.onHurtBy(attacker, { botHealthBefore: before })
       // One punch is a flinch; a weapon, repeated hits or a known enemy is a real attack.
       const serious = social.isHostile(attacker.username) || social.t(attacker.username).hits.length >= 2 || Boolean(attacker.heldItem && WEAPON.test(attacker.heldItem.name))
-      agent.reflexes?.onHurt({ attacker, serious })
+      agent.reflexes?.onHurt({ attacker, serious, delay })
     } else {
       const mob = source || Object.values(bot.entities)
         .filter((e) => e !== bot.entity && e.kind === 'Hostile mobs' && e.position.distanceTo(bot.entity.position) < 6)
@@ -3298,12 +3478,12 @@ class EventReactor {
       if (mob) {
         agent.lastMobHit = { id: mob.id, at: Date.now() }
         emotions.stimulate({ fear: 0.1, anger: 0.05 }, `a ${mob.name} is attacking you`)
-        agent.reflexes?.onHurt({ attacker: mob, serious: true })
+        agent.reflexes?.onHurt({ attacker: mob, serious: true, delay })
       } else if (agent.recentFallSpeed < -0.6) {
         // Fell while moving: probably bad parkour. Enough of these and parkour gets switched off for a while.
         if (learning.movement.recordFall()) agent.memory.addEvent('learning', 'You keep hurting yourself jumping around, so you stop doing risky parkour jumps for a while.')
       } else if (!combat.isOnFire(bot.entity) && !bot.entity.isInLava && bot.oxygenLevel > 0 && bot.food > 0) {
-        agent.reflexes?.onHurt({ attacker: null, serious: false }) // hit by something we can't see
+        agent.reflexes?.onHurt({ attacker: null, serious: false, delay }) // hit by something we can't see
       }
       this.trigger('hurt', { attacker: mob ? mob.name : 'something', health: Math.round(bot.health) })
     }
@@ -3528,6 +3708,8 @@ const farming = require('./farming')
 const itemsense = require('./itemsense')
 const prep = require('./prep')
 const requests = require('./requests')
+const urgent = require('./urgent')
+const { Whereabouts, answer: whereAnswer } = require('./whereabouts')
 const chatcontext = require('./chatcontext')
 const { Activity, describe: describeActivity, helpPlan } = require('./activity')
 const { Experience } = require('./experience')
@@ -3611,12 +3793,67 @@ class Brain {
 
   wake () { this.wakeFn?.() }
 
-  queueAction (action, reason) {
-    this.forced.push({ source: 'command', thought: reason, emotion: 'focused', action })
+  queueAction (action, reason, extra = {}) {
+    this.forced.push({ source: 'command', thought: reason, emotion: 'focused', action, ...extra })
+    this.dropThought() // not after the thought it was having
     this.wake()
   }
 
   clearForced () { this.forced = [] }
+
+  /** Someone who may say so called it off: the job it was on, and everything lined up behind it. */
+  dropWork (by) {
+    const t = this.agent.tasks.active()
+    if (t) this.agent.tasks.cancel(t.id, by)
+    this.clearForced()
+    this.obtain = this.seek = this.resume = this.plan = this.prethought = null
+  }
+
+  /** Monsters within range of a spot (its own by default), nearest first. */
+  hostilesNear (range, at = this.agent.bot.entity.position) {
+    return Object.values(this.agent.bot.entities).filter((e) => e.kind === 'Hostile mobs' && e.isValid !== false && e.position.distanceTo(at) <= range)
+      .sort((a, b) => a.position.distanceTo(at) - b.position.distanceTo(at))
+  }
+
+  /** Would it go up against this creature for someone else? Not when its own reading says to run from it. */
+  wouldTake (mob) {
+    const v = safe(() => this.agent.threat(mob).list[0])
+    return v ? !['flee', 'leave'].includes(v.verdict) && !(this.agent.oneLife?.() && v.verdict !== 'fight') : true
+  }
+
+  /**
+   * Told that something is on it: turn round and look, now. What it sees is up to the reflexes. A creeper someone
+   * names is run from without looking for it first. Returns the name of what's there, or null.
+   */
+  async lookOut ({ behind = true, mob = '' } = {}) {
+    const { bot, senses, executor } = this.agent
+    const near = this.hostilesNear(8).filter((e) => !mob || e.name.includes(mob))
+    if (/creeper/.test(mob) && near[0]) this.agent.creeperAlert = { pos: near[0].position.clone(), at: Date.now(), id: near[0].id }
+    const act = () => {
+      if (senses?.perceivedCache) senses.perceivedCache.at = 0
+      const now = this.reflex()
+      if (!now) return false
+      this.forced.unshift(now)
+      executor.abort('warned')
+      this.dropThought()
+      this.wake()
+      return true
+    }
+    let acted = act()
+    if (!acted) {
+      executor.pauseFor?.(900)?.catch?.(() => {})
+      const yaw = bot.entity.yaw
+      for (const turn of behind ? [Math.PI] : [Math.PI, Math.PI / 2, -Math.PI / 2]) {
+        await Promise.race([bot.look(yaw + turn, 0, true), new Promise((resolve) => setTimeout(resolve, 400))])
+        await new Promise((resolve) => setTimeout(resolve, 150))
+        if (!bot.entity || this.agent.dead) return null
+        acted = act()
+        if (acted) break
+      }
+    }
+    const seen = (safe(() => senses.perceive(bot, 12)) || []).map((p) => p.entity).filter((e) => e.kind === 'Hostile mobs').sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position))[0]
+    return seen?.name || (acted ? near[0]?.name : null) || null
+  }
 
   /** A player gave us a new goal: optionally interrupt and re-plan right away. */
   onNewGoal () {
@@ -3625,7 +3862,15 @@ class Brain {
     if (config.chat.goalChangeInterrupts && current && !['attackTarget', 'retreat', 'eatFood'].includes(current)) {
       executor.abort('new goal from chat')
     }
+    if (config.chat.goalChangeInterrupts) this.dropThought()
     this.wake()
+  }
+
+  /** What it was still thinking over doesn't matter any more: no waiting for that answer, and none of what it says. */
+  dropThought () {
+    if (!this.interruptFn) return
+    this.interruptFn(null)
+    this.asking?.abort()
   }
 
   /**
@@ -3645,12 +3890,31 @@ class Brain {
     return true
   }
 
+  /**
+   * A hit landed. Nobody answers one in the same instant: how long it takes is this level's reaction time (about 0.4 s
+   * for a beginner, 0.18 s for the best, 0.07 s for Impossible). Until then the reflexes hold still (see reflex).
+   * One reaction per exchange: hits that keep coming don't start it over. Returns the ms left.
+   */
+  feelHit (now = Date.now()) {
+    if (now > (this.reactAt || 0) + 1500) this.reactAt = now + (this.agent.reflexes?.reactionMs?.() ?? 250)
+    return Math.max(0, this.reactAt - now)
+  }
+
+  /** Something hurt it: act on it once it has registered. */
   onDamage () {
+    const left = this.feelHit()
+    if (left <= 0) return this.answerHit()
+    if (this.reactTimer) return
+    this.reactTimer = setTimeout(() => { this.reactTimer = null; safe(() => this.answerHit()) }, left)
+  }
+
+  answerHit () {
     const { executor, config } = this.agent
+    if (this.agent.dead || !this.agent.bot?.entity) return
     const current = executor.current?.name
     if (config.behavior.interruptOnDamage && current && !['attackTarget', 'retreat', 'eatFood', 'respawn'].includes(current)) {
       // Only interrupt if a reflex would actually do something about it.
-      if (this.reflex(true)) executor.abort('took damage')
+      if (this.reflex(true)) { executor.abort('took damage'); this.hurry = true } // no pause between actions on top of the reaction
     }
     // Waiting on the LLM? Don't: act on instinct now and forget that decision.
     if (this.interruptFn) {
@@ -3842,7 +4106,8 @@ ${said ? `${name} just said: ${said}
         if (codeExample && result.ok) this.recordCodeExample(codeExample, decision, result)
 
         this.backoff = config.loop.errorBackoffMs
-        await this.idle(config.loop.postActionDelayMs)
+        if (this.hurry) this.hurry = false
+        else await this.idle(config.loop.postActionDelayMs)
       } catch (err) {
         log.error(`Brain loop error: ${err.message}`)
         await this.idle(this.backoff)
@@ -4400,7 +4665,7 @@ ${said ? `${name} just said: ${said}
     const agent = this.agent
     const seconds = Number(decision.action.args?.seconds) || 5
     if (seconds <= 3 || agent.dangerLevel() !== 'none' || agent.tasks.active() || this.obtain || this.seek) return decision
-    const asked = agent.memory.chat.slice(-6).some((c) => !c.self && Date.now() - c.at < 120000 && /\b(wait|stay|stop|hold on|don'?t move|stand still|afk)\b/i.test(c.text))
+    const asked = agent.memory.chat.slice(-6).some((c) => !c.self && Date.now() - c.at < 120000 && ASKED_TO_STAY.test(c.text))
     const t = agent.bot.time?.timeOfDay ?? 6000
     const sheltering = t > 12900 && t < 23000 && !/^outdoors/.test(agent.perception?.latest?.layout || '')
     if (asked || sheltering) return decision
@@ -4763,6 +5028,11 @@ ${said ? `${name} just said: ${said}
         pick = { name: 'explore', args: { distance: 24 }, label: `looked around for ${h.lost}`, optionId: h.lostOption, sig: 'explore' }
       }
       if (!pick && fallback && !h.idled) pick = this.pickBusyWork()
+      // Had its look around, still no answer: off for a wander rather than standing there (a beginner without a plan).
+      if (!pick && fallback && h.idled && !h.looked && this.mayWander()) {
+        h.looked = true
+        pick = { name: 'explore', args: { distance: 24 }, label: 'wandered off to see what there is' }
+      }
       if (!pick) return
       if (!pick.optionId) h.idled = true
       this.lastBusyName = pick.name
@@ -4827,6 +5097,17 @@ ${said ? `${name} just said: ${said}
     return decision
   }
 
+  /** Free to stroll about: nobody asked it to stay, it isn't sitting out the night somewhere, and nothing is after it. */
+  mayWander () {
+    const agent = this.agent
+    if (!agent.executor.availableTools().includes('explore') || agent.dangerLevel() !== 'none' || agent.bot._hidden) return false
+    const task = agent.tasks.active()
+    if (task && !task.lost) return false // (lost: it asked where they are, and hears the answer walking or standing)
+    const asked = agent.memory.chat.slice(-6).some((c) => !c.self && Date.now() - c.at < 120000 && ASKED_TO_STAY.test(c.text))
+    const t = agent.bot.time?.timeOfDay ?? 6000
+    return !asked && !(t > 12900 && t < 23000 && !/^outdoors/.test(agent.perception?.latest?.layout || ''))
+  }
+
   /** Something small, safe and interruptible to do right now. */
   pickBusyWork () {
     const agent = this.agent
@@ -4859,7 +5140,7 @@ ${said ? `${name} just said: ${said}
       } catch { /* world not loaded yet */ }
     }
     // Standing and looking around is the last resort, for when there is truly nothing to get on with.
-    if (!options.length) add(1, 'wait', { seconds: 4 }, 'looked around')
+    if (!options.length) add(1, 'wait', this.mayWander() ? { seconds: 3, look: true } : { seconds: 4 }, 'looked around')
 
     let r = Math.random() * options.reduce((a, o) => a + o.w, 0)
     for (const o of options) { r -= o.w; if (r <= 0) return o }
@@ -4913,6 +5194,8 @@ ${said ? `${name} just said: ${said}
     const { bot, config } = this.agent
     const b = config.behavior
     if (!bot.entity || bot.isSleeping) return null
+    // Just hit, and it hasn't registered yet (feelHit). A creeper's hiss is heard all the same.
+    if (Date.now() < (this.reactAt || 0) && !(Date.now() - (this.agent.creeperAlert?.at || 0) < 2500)) return null
     const ready = (key, ms = 30000) => Date.now() - (this.reflexCooldowns.get(key) || 0) > ms
     const me = bot.entity.position
     // Only what it actually perceives (or what is right on top of it): a zombie behind a wall isn't a reason to swing.
@@ -5047,7 +5330,10 @@ ${said ? `${name} just said: ${said}
     const { log, executor, config, emotions } = agent
     agent.goals.maybePlan() // step back and plan in the background when it's time
     const { messages, tools, options, compact } = this.decisionMessages({ upcoming })
-    const out = await agent.llm.chat(messages, { schema: config.llm.decisionSchema ? decisionSchema(tools) : undefined, priority: PRIORITY.decision, label: 'decision', temperature: config.mind.decisionTemperature ?? undefined })
+    // One decision at a time: the older question is no use any more, and it would hold this one up in the queue.
+    this.asking?.abort()
+    this.asking = new AbortController()
+    const out = await agent.llm.chat(messages, { schema: config.llm.decisionSchema ? decisionSchema(tools) : undefined, priority: PRIORITY.decision, signal: this.asking.signal, label: 'decision', temperature: config.mind.decisionTemperature ?? undefined })
     // The short system prompt and state a fine-tuned model would get instead (TRAINING.md): kept with each example.
     this.lastExchange = { messages, out, at: Date.now(), short: safe(() => buildTrainedPrompt(agent, executor.describeTools('names'))), compact }
     return this.finishDecision(out, tools, options)
@@ -5216,6 +5502,7 @@ class Agent {
     this.experience = new Experience(saved.experience) // what worked where, and requests it learned to do (experience.js)
     this.spearPractice = new (require('./spear').Practice)(saved.spear) // trying a spear out, and how that's going (spear.js)
     this.activity = new Activity() // what the players around it are doing (activity.js)
+    this.whereabouts = new Whereabouts() // where the other players were last (whereabouts.js)
     this.places = new Places(saved.places, () => Math.min(0.98, 0.35 + 0.1 * (this.intelligence?.level('survival') ?? 3)))
     this.knownFacts = new Set(saved.knownFacts || []) // facts above its level it has learned
     // Reading the world while it plays (understand.js): rules it learned the hard way stay learned.
@@ -5377,6 +5664,17 @@ class Agent {
       void me
     }
   }
+
+  /** Remember where it sees the others. Only ones it recognises: a shape it can't name could be anyone. */
+  notePlayers () {
+    const dim = String(this.bot.game?.dimension)
+    for (const p of this.senses.perceive(this.bot, 128)) {
+      if (p.entity?.type === 'player' && p.entity.username && p.identified && p.how !== 'memory') this.whereabouts.note(p.entity.username, p.entity.position, dim)
+    }
+  }
+
+  /** Where to go looking for a player who is out of range (seen or told in the last minutes), or null. */
+  whereIs (name) { return this.whereabouts.of(name, String(this.bot?.game?.dimension)) }
 
   /** What it sees right now goes on its mental map: only what's really in sight, not remembered or heard. */
   noteSightings (state) {
@@ -5851,10 +6149,10 @@ class Agent {
     return p
   }
 
-  threat () {
+  threat (only = null) { // only: size up this one creature, seen or not (someone else pointed it out)
     const bot = this.bot
     if (!bot?.entity) return { list: [], danger: 0, verdict: 'safe' }
-    if (this._threat && Date.now() - this._threat.at < 500) return this._threat.value
+    if (!only && this._threat && Date.now() - this._threat.at < 500) return this._threat.value
     const me = bot.entity.position
     const kit = safe(() => combat.readKit(bot)) || {}
     const slots = ['head', 'torso', 'legs', 'feet'].map((d) => safe(() => bot.inventory.slots[bot.getEquipmentDestSlot(d)]?.name) || '')
@@ -5867,7 +6165,7 @@ class Agent {
     const friends = Object.values(bot.players).filter((p) => p.entity && p.username !== bot.username && ['owner', 'admin', 'trusted'].includes(this.social.role(p.username)))
     const hit = this.lastMobHit && Date.now() - this.lastMobHit.at < 15000 ? this.lastMobHit.id : null
     const mobs = []
-    for (const p of safe(() => this.senses.perceive(bot, 24)) || []) {
+    for (const p of only ? [{ entity: only }] : safe(() => this.senses.perceive(bot, 24)) || []) {
       const e = p.entity
       if (!e?.position || e.type === 'player' || e.type === 'object' || e.type === 'orb' || !e.name || e.name === 'item') continue
       if (!threat.MOBS[e.name] && e.kind !== 'Hostile mobs') continue
@@ -5890,7 +6188,7 @@ class Agent {
       wants, risk: this.risk(), oneLife: this.oneLife(), fear: this.emotions.values?.fear || 0, aggression: this.emotions.modifiers().aggression,
       day: tod < 12500 || tod > 23500, wearingGold: slots.some((n) => /^golden_/.test(n))
     })
-    this._threat = { at: Date.now(), value }
+    if (!only) this._threat = { at: Date.now(), value }
     return value
   }
 
@@ -6220,6 +6518,8 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
     this.executor.careful = () => this.careful()
     this.executor.foresee = { dig: (pos, o) => safe(() => this.foreseeDig(pos, o)) || null, learn: (list) => safe(() => this.mind.surprise(list)) }
     // A clear line to it, whichever way it faces: something on its heels doesn't stop existing behind its back.
+    this.executor.whereIs = (name) => this.whereIs(name)
+    this.executor.notThere = (name) => this.whereabouts.forget(name)
     this.executor.canSee = (e) => (safe(() => this.senses.visibleShare(bot, e)) ?? 1) > 0
     this.reactor = new EventReactor(this)
     this.responder = new ChatResponder(this)
@@ -6570,6 +6870,7 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
       if (!bot.entity || this.dead) return
       try {
         const state = this.perception.snapshot()
+        safe(() => this.notePlayers()) // where the others are, for when they're out of sight (whereabouts.js)
         safe(() => this.noteSightings(state)) // trees, ores, water, animals, villages: where they were (places.js)
         safe(() => this.learnFromWatching(state)) // seeing others play teaches a little
         safe(() => this.noteSpear(state)) // curiosity about the spear, and a spear it now carries

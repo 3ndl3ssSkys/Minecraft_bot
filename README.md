@@ -1046,7 +1046,7 @@ The LLM is far too slow for danger: even a fast model takes most of a second, an
 | Option | Default | |
 | --- | --- | --- |
 | `reflexes.enabled` / `falls` / `hazards` / `hitReactions` / `truce` | `true` | switch parts off (all settable in game with `!set`) |
-| `reflexes.reactionMs` | `null` | a fixed reaction time instead of the skill-based one |
+| `reflexes.reactionMs` | `null` | a fixed reaction time instead of the skill-based one (about 0.4 s for a beginner, 0.18 s for a master, 0.07 s for Impossible). It holds for the flinch and for fighting back or running |
 | `reflexes.learnSaves` | `true` | learn saves from experience and chat |
 
 ## Combat and learning (`pvp`, `learning`)
@@ -1307,9 +1307,13 @@ Food that keeps coming, like a player's first farm:
   - When the answer is what it is already doing, it just carries on and nothing runs twice. When the answer is something else, it drops the work and does that.
   - When what it needs isn't around, it goes looking once instead of standing. A step that fails isn't hammered on.
   - The pause between two model calls (`loop.minLlmIntervalMs`) is spent the same way: the body never waits for it.
-  - It never starts a fight, a build or a trade this way, and not in danger (then the reflexes have the body). With nothing at all to do it looks around; that's the last resort.
+  - It never starts a fight, a build or a trade this way, and not in danger (then the reflexes have the body). With nothing at all to do it takes a look around, then wanders off a little (not when asked to stay, or sheltering at night).
   - Measured with a model that takes 5 s per decision: moving within the same second it joined, and no idle gaps between actions.
 - **Typing:** it stops moving while it types, like a player with the chat box open (`chat.typingCharsPerSecond`, default 9; `chat.stopToType`). In testing, a walking bot stood still for the ~6 seconds a long message took, then carried on.
+- **Urgent messages first** (`chat.urgent`, on by default): "stop!", "wait", "behind you!", "creeper!", "run", "help im dying" and "come here now" don't wait for the model. It acts within about half a second (its level's reaction time plus a glance at the line) and types afterwards.
+  - "Stop" from an owner, or from whoever it is doing a job for, also drops the job. It doesn't stop halfway out of danger.
+  - Everything else, "come here" without any hurry included, gets a person's normal second or two.
+- **Out of sight:** asked to come, follow or bring something by someone it can't see, it goes to where it last saw them. If it doesn't know, it asks, and takes "im at 120 64 -30" or "at the village" as the answer (coordinates only if it knows about F3). "nvm" calls it off; after five minutes without an answer it lets it go and says so.
 - **In danger** (fighting, almost dead, just hit, something hostile right next to it):
   - Messages are cut to a few words and typed in under a second ("hey whats up").
   - Replies are often **postponed** until it's safe, then answered with a short "sorry, was fighting" (`chat.danger.postponeChance`). Urgent messages like "help" or "behind you" are answered right away.
@@ -1409,6 +1413,7 @@ Other options:
 - `minSecondsBetweenMessages` and `maxMessagesPerMinute`: anti-spam limits.
 - `unprompted.*`: the small-talk timer. It is scaled by mood, so a happy bot chats more.
 - `goalChangeInterrupts`: an accepted request interrupts the current action.
+- `urgent`: act on "stop!", "behind you!", "help" and the like at once, before answering (default `true`; `!set chat.urgent false` turns it off).
 
 ### Event reactions (`reactions.events`)
 

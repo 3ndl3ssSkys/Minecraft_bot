@@ -1603,6 +1603,55 @@ A way of playing at any knowledge level, not a level. `auto` is on in hardcore w
 
 **Next for the user:** `git pull`, `npm install`, `npm start`. For one life: `npm run set -- mind.hardcore on`, or `!hardcore on` in game. Watch the `~` lines in the console, ask "what do you make of this place" in chat, try `!thoughts`. Send the console output with the model and level.
 
+## 56. Quicker where it matters: urgent chat, honest answers, a human reaction to hits
+
+**The user asked:** "is there anything you could still improve? Also how responsive is it". It was measured on flying-squid with a stand-in model (4.5 s a decision, 1.2 s a chat reply), and four things were offered. The answer: "fix 2 and 3, 1 might be ok unless its urgent, and 4 is probably ok but you could change it to look around first".
+
+**So:**
+
+1. **Only urgent chat is quicker** (`urgent.js`, `chat.urgent`). "stop!", "wait", "behind you!", "creeper!", "run", "help im dying", "come here now" are read by rule: the body acts after a reaction time plus a glance at the line, the words come after. Ordinary chat keeps its pace.
+   - *stop / wait*: stops what it does and stands. "Stop" from an owner, or from the one whose job it is on, drops the job too. Not halfway out of danger. Someone it doesn't answer to can hold it up once in 45 s.
+   - *a warning*: turns round and looks; what is there is up to the reflexes. A creeper that is named and really there is run from without looking first.
+   - *run*: away from the nearest monster. *help*: goes for what is on them if it can win, says so if it can't, otherwise comes over.
+   - "stop mining here" stops at once and is still read as a possible rule.
+2. **No "yes" after giving up** (`whereabouts.js`, tasks.js, `actions.reachSight`). "Come here" from someone out of sight used to fail twice, get dropped, and then the "you'll do it" arrived. Now it goes to where it last saw them, and says so. When it doesn't know, it asks where they are, gets on with its own things, and takes "im at 120 64 -30" or "at the village" as the answer. "nvm" calls it off. After five minutes without an answer it lets it go and says it couldn't find them. If a request comes to nothing while the reply is still being thought up, the "sure" is never sent.
+3. **A hit is answered after this level's reaction time** (`Brain.feelHit`). The flinch had one; fighting back or running came after 8-155 ms at every level. Both share one delay now.
+4. **It looks around first**, then wanders off, when it has nothing to do while the model thinks. It used to stand on a "wait 4 s".
+
+**Found on the way, and fixed:**
+
+- `throwIfAborted(ctx)` never fired: the function wanted a signal, and 23 calls in farming, brewing, trading, guiding, the Nether and the End passed the ctx. Those loops could not be interrupted between steps.
+- **Dropped decisions kept running.** Each question the bot stopped caring about stayed in the model's queue; up to four of them (18 s) stood in front of the next real one. A new decision now drops the older one (`Brain.asking`).
+- **An accepted request waited for the thought it was having, and then for the action that thought came up with.** `onNewGoal` ends the thought now (`dropThought`).
+
+**Measured on flying-squid 1.16.5, stand-in model:**
+
+| | Before | Now |
+| --- | --- | --- |
+| Hit from behind → runs or fights, Beginner | 153 ms | 355-474 ms |
+| the same, Complicated | 155 ms | 196-358 ms |
+| the same, Impossible | 1 ms | 64-76 ms |
+| "Typer stop!" → stops | about 3 s, through the model | 0.44-0.81 s |
+| "Typer come here now" → sets off | 2.9 s ("come here") | 0.58-0.83 s |
+| "Typer come here" → sets off | 2.9 s | 2.5-3.8 s (left as it was) |
+| "im at x y z" after it asked → sets off | not possible | 1.6 s |
+| Beginner, first 4 s after joining | stood still, first step 5.3 s | looks around (about 300°), first step 3.3-3.7 s |
+
+The hits were played into the bot (flying-squid has no PvP damage). "Stop" was not measured before; the 3 s is what any request took.
+
+### Tests
+
+- `npm test` (63 files). New `test/responsive.test.js`: which lines are urgent and which are not, whereabouts, the reaction to hits (never early, never starved by hits that keep coming), look first then wander, the whole "come here" flow, urgent actions, one decision at a time.
+- Changed on purpose: `test/meanwhile.test.js` expected it to stop after its look around; it wanders now.
+
+### Not checked
+
+- Anything on the vanilla 26.1 server or with a real model. Real reading and model times will differ.
+- "help" and "run" with real monsters around (only with made-up ones in the unit test).
+- The new reaction time in a real fight: low levels will take a little more damage than before.
+
+**Next for the user:** `git pull`, `npm start`. Try "stop!", "behind you!", "come here now", and "come here" from far away. Send the console output with the model and the level.
+
 ## Where it stands now
 
 **Next for the user:**
@@ -1611,7 +1660,7 @@ A way of playing at any knowledge level, not a level. `auto` is on in hardcore w
 2. Restart Ollama so the `setx` settings apply.
 3. `npm run doctor`, to see the new real timings with the compact prompt.
 4. The local test server is the vanilla 26.1 one (START-HERE step 4: Java 25, Mojang's `server.jar`, EULA, `online-mode=false` on that fresh world only).
-5. `npm start`, then join and talk to it. For §55, watch the `~` lines (what it makes of where it is) and try `!hardcore on`. For §54, watch the first ten minutes (from Advanced up it should go for iron right after the stone pickaxe), and ask it to "dig a 2x1 shaft", "dig a spiral staircase" or "branch mine for diamonds". For §52, watch it meet a zombie and a skeleton without a sword, get chased until it shuts itself in, get past a wall with dirt in its pockets, craft twice in one area, and look at zombies and villagers in the viewer (§53: the view now draws from the game's own files; say what looks off); then send the log and say which model and level it ran with. For §49, watch it tread water, fight (does it hit, does it crit), mine a row of blocks, and say what looks off. For §48, lead it across a lake and ask it to mine something under water; watch it set off, dig and strafe. For §47, watch how it moves: walk with it, stand next to it, talk to it while it works, walk into it, and let it craft at a table (nothing should be left in the grid). Things from §45 worth trying first: put it in a boat and ask it to sail somewhere; give it a spear and spar; ask it to stay under water.
+5. `npm start`, then join and talk to it. For §56, say "stop!", "behind you!", "come here now", and "come here" from out of sight. For §55, watch the `~` lines (what it makes of where it is) and try `!hardcore on`. For §54, watch the first ten minutes (from Advanced up it should go for iron right after the stone pickaxe), and ask it to "dig a 2x1 shaft", "dig a spiral staircase" or "branch mine for diamonds". For §52, watch it meet a zombie and a skeleton without a sword, get chased until it shuts itself in, get past a wall with dirt in its pockets, craft twice in one area, and look at zombies and villagers in the viewer (§53: the view now draws from the game's own files; say what looks off); then send the log and say which model and level it ran with. For §49, watch it tread water, fight (does it hit, does it crit), mine a row of blocks, and say what looks off. For §48, lead it across a lake and ask it to mine something under water; watch it set off, dig and strafe. For §47, watch how it moves: walk with it, stand next to it, talk to it while it works, walk into it, and let it craft at a table (nothing should be left in the grid). Things from §45 worth trying first: put it in a boat and ask it to sail somewhere; give it a spear and spar; ask it to stay under water.
 6. Measure the models you have, with Andy-4-micro for comparison: `ollama pull sweaterdog/andy-4:micro-q8_0`, then `npm run compare-models -- qwen3:4b-instruct qwen3:1.7b sweaterdog/andy-4:micro-q8_0`.
 7. For good training data: `npm run record -- --server localhost:25565 --level advanced`, join `localhost:25566`, play, say `goal: ...` in chat (TRAINING.md). Then `npm run analyze-motion`.
 8. For fights (§50): record a few with a friend on the test server the same way, or with Replay Mod on other servers and `npm run record -- --replay "<file>.mcpr"`. Then `npm run analyze-pvp`, and `npm run set -- behavior.pvpProfile data/training/motion/pvp.json`.

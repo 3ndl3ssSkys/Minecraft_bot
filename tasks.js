@@ -48,6 +48,8 @@ const ITEM_MINUTES = [
 ]
 const VALUABLE_ITEMS = /diamond|netherite|emerald|golden_apple|totem|elytra|enchanted|ender_pearl|beacon|nether_star/
 
+const LOST_MS = 5 * 60000 // how long it waits to hear where someone is before it lets their request go
+
 const clamp = (v, min, max) => Math.max(min, Math.min(max, v))
 const now = () => Date.now()
 const normItem = (s) => String(s || '').trim().toLowerCase().replace(/^minecraft:/, '').replace(/[\s-]+/g, '_')
@@ -630,7 +632,8 @@ class TaskManager {
     if (!t) return null
     const { bot } = this.agent
     const online = Boolean(bot.players[t.from])
-    if (t.attempts >= 3) { this.wrapUp(t, 'it kept not working'); return null }
+    if (t.lost && !this.foundAgain(t)) return null // it asked them where they are: its own things until it knows
+    if (t.attempts >= 3) { this.wrapUp(t, t.lastFail || 'it kept not working'); return null }
 
     if (['gather', 'craft'].includes(t.kind) && t.status === 'active' && this.progress(t) >= t.commitCount) t.status = 'delivering'
     // Made for its own use (a crafting table, a furnace...): nothing to hand over, so it is simply done.
@@ -669,6 +672,25 @@ class TaskManager {
     return null
   }
 
+  /**
+   * It couldn't find the one who asked (t.lost). True once there is something to go on again: they're in sight, or
+   * it saw or heard where they are since. After five minutes of neither it lets the task go, and says why.
+   */
+  foundAgain (t) {
+    const { bot } = this.agent
+    const seen = Object.values(bot.players).some((p) => p.entity && p.username.toLowerCase() === t.from.toLowerCase())
+    if (seen || (this.agent.whereIs?.(t.from)?.at || 0) > t.lost.since) {
+      delete t.lost
+      t.attempts = 0
+      return true
+    }
+    if (now() - t.lost.since > LOST_MS) {
+      t.partialReason = `you couldn't find ${t.from}`
+      this.finish(t, t.delivered > 0 ? 'partial' : 'abandoned')
+    }
+    return false
+  }
+
   forced (t, thought, action, counts = true) {
     if (counts) t.attempts++
     return { source: 'task', taskId: t.id, thought, emotion: 'focused', action }
@@ -679,6 +701,20 @@ class TaskManager {
     const t = this.active()
     if (!t) return
     if (result.ok) t.lastProgressAt = now()
+    const toThem = String(args?.playerName || '').toLowerCase() === t.from.toLowerCase()
+    // Doesn't know where they are: that's a question for them, not a reason to give up.
+    if (!result.ok && result.code === 'WHERE' && toThem) {
+      if (!t.lost) {
+        t.lost = { since: now() }
+        t.attempts = 0
+        this.agent.responder?.askWhere?.(t)
+      }
+      return
+    }
+    if (toThem && !result.ok) {
+      if (result.code === 'ABORTED') t.attempts = Math.max(0, t.attempts - 1) // something came up on the way: not a failed try
+      else t.lastFail = result.message
+    }
     if (t.plan?.first && !t.firstDone && name === t.plan.first.name) { if (result.ok) t.firstDone = true; else if (result.code !== 'ABORTED' && ++t.attempts >= 3) { this.wrapUp(t, result.message || 'it kept not working'); return } }
     if (t.plan && name === t.plan.name) {
       if (result.ok) {
@@ -766,7 +802,8 @@ class TaskManager {
         ...(['gather', 'craft'].includes(t.kind) ? { progress: `${this.progress(t)}/${t.commitCount}` } : {}),
         ...(t.commitCount < t.count ? { note: `they asked for ${t.count}, you only agreed to ${t.commitCount}` } : {}),
         patienceLeftMinutes: Math.max(0, Math.round((t.budgetMs - (now() - t.startedAt)) / 60000)),
-        ...(t.status === 'delivering' ? { delivering: true } : {})
+        ...(t.status === 'delivering' ? { delivering: true } : {}),
+        ...(t.lost ? { waiting: `you can't find ${t.from} and asked where they are: get on with your own things until they say` } : {})
       }
     }
     return out

@@ -324,6 +324,7 @@ You can also put the whole object inline: `"personality": { "name": "...", ... }
 | `respondTo` | `mentions` (when its name is said or it's whispered to) · `everyone` (also joins in sometimes, `unaddressedReplyChance`) · `whitelist` (only `whitelist` players). |
 | `ignore` | Players it never answers. |
 | `typingCharsPerSecond`, `stopToType` | It stands still and "types" at this speed; in danger it types 1-3 words or answers later. |
+| `urgent` | `true`: "stop!", "wait", "behind you!", "run", "help im dying" and "come here now" are acted on at once and answered after. `false`: they are read like any other message. |
 | `unprompted.intervalSeconds` / `chance` | How often it starts small talk. |
 
 **No emojis:** it types like a player. The prompts forbid emojis, and anything a model slips in is removed before sending (text faces like `:)` stay).

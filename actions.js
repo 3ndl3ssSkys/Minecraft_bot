@@ -23,6 +23,7 @@ const { isWater } = require('./swim')
 const { once } = require('events')
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)]
 
+const { nextLeg } = require('./guide')
 const { ActionError, sleep, abortError, throwIfAborted, abortableSleep, normalizeName, fmtPos } = require('./util')
 const combat = require('./combat')
 const { COMBAT_STYLES } = require('./learning')
@@ -336,6 +337,51 @@ function findPlayerEntity (bot, rawName) {
   const wanted = String(rawName ?? '').trim().toLowerCase()
   const player = Object.values(bot.players).find((p) => p.username.toLowerCase() === wanted)
   return player?.entity ?? null
+}
+
+/**
+ * The player's entity, for walking up to them. When they're out of range it goes where it last knew them to be (seen
+ * or told, whereabouts.js) in legs, until they come into view. WHERE when it doesn't know, or they aren't there.
+ */
+async function reachSight (ctx, name) {
+  const { bot } = ctx
+  let entity = findPlayerEntity(bot, name)
+  if (entity) return entity
+  let spot = ctx.whereIs?.(name)
+  if (!spot) throw new ActionError('WHERE', `${name} is out of sight, and you don't know where they are.`)
+  const label = () => `where you last ${spot.how === 'told' ? 'heard' : 'saw'} ${name}`
+  const away = () => Math.hypot(spot.x - bot.entity.position.x, spot.z - bot.entity.position.z)
+  if (away() > 1500) throw new ActionError('TOO_FAR', `${name} is ${Math.round(away())} blocks away: too far to walk.`)
+  let change = new AbortController() // the leg ends the moment they come into view, or it hears they're somewhere else
+  const look = setInterval(() => {
+    const news = ctx.whereIs(name)
+    if (findPlayerEntity(bot, name) || (news && (news.x !== spot.x || news.z !== spot.z))) change.abort('there they are')
+  }, 250)
+  try {
+    for (let leg = 0; leg < 60 && !entity; leg++) {
+      throwIfAborted(ctx)
+      const left = away()
+      const next = nextLeg(bot.entity.position, spot, 40)
+      const goal = next.last && spot.y !== null ? new goals.GoalNear(spot.x, spot.y, spot.z, 3) : new goals.GoalNearXZ(next.x, next.z, 3)
+      const failed = await gotoGoal({ ...ctx, signal: AbortSignal.any([ctx.signal, change.signal].filter(Boolean)) }, goal, { timeoutMs: travelTimeout(ctx, Math.min(left, 40)), label: label() })
+        .then(() => null, (err) => err)
+      throwIfAborted(ctx)
+      entity = findPlayerEntity(bot, name)
+      if (entity) break
+      if (change.signal.aborted) {
+        spot = ctx.whereIs(name) || spot
+        change = new AbortController()
+        continue
+      }
+      if (next.last && !failed) break
+      if (failed && left - away() < 4) throw failed // no way on, and no closer than before
+    }
+  } finally {
+    clearInterval(look)
+  }
+  if (entity) return entity
+  ctx.notThere?.(name)
+  throw new ActionError('WHERE', `${name} isn't ${label()} any more, and you don't know where they went.`)
 }
 
 function inventorySummary (bot) {
@@ -854,8 +900,7 @@ const ACTIONS = {
       const { bot } = ctx
       const name = argString(args, 'playerName')
       const range = argNumber(args, 'range', { min: 1, max: 16, def: 2 })
-      const entity = findPlayerEntity(bot, name)
-      if (!entity) throw new ActionError('NOT_FOUND', `Player "${name}" is not within render distance.`)
+      const entity = await reachSight(ctx, name)
       const distance = bot.entity.position.distanceTo(entity.position)
       assertTravelDistance(ctx, distance)
       await gotoGoal(ctx, new goals.GoalFollow(entity, range), { timeoutMs: travelTimeout(ctx, distance), label: name })
@@ -872,16 +917,21 @@ const ACTIONS = {
       const { bot, signal } = ctx
       const name = argString(args, 'playerName')
       const duration = argNumber(args, 'durationSeconds', { min: 3, max: 120, def: 30 })
-      const entity = findPlayerEntity(bot, name)
-      if (!entity) throw new ActionError('NOT_FOUND', `Player "${name}" is not within render distance.`)
-      const goal = new goals.GoalFollow(entity, 2)
+      let entity = await reachSight(ctx, name)
+      let goal = new goals.GoalFollow(entity, 2)
       bot.pathfinder.setGoal(goal, true)
       try {
         const end = Date.now() + duration * 1000
         let facedAt = 0
         while (Date.now() < end) {
           await abortableSleep(500, signal)
-          if (!entity.isValid) return `Lost track of ${name}.`
+          // Left behind: on to where they were last, and after them again from there.
+          if (!entity.isValid) {
+            bot.pathfinder.setGoal(null)
+            entity = await reachSight(ctx, name)
+            goal = new goals.GoalFollow(entity, 2)
+            bot.pathfinder.setGoal(goal, true)
+          }
           // Caught up and standing: it turns to the person it is with, instead of staring the way it came.
           if (!bot.pathfinder.isMoving() && Date.now() - facedAt > 2500 && entity.position.distanceTo(bot.entity.position) < 6) {
             facedAt = Date.now()
@@ -1461,10 +1511,9 @@ const ACTIONS = {
       const name = argString(args, 'playerName')
       const itemName = argString(args, 'itemName')
       const count = Math.floor(argNumber(args, 'count', { min: 1, max: 64 * 9, def: 1 }))
-      const entity = findPlayerEntity(bot, name)
-      if (!entity) throw new ActionError('NOT_FOUND', `Player "${name}" is not within render distance.`)
       const item = findInventoryItem(bot, itemName)
       if (!item) throw new ActionError('MISSING_ITEM', `No "${itemName}" in inventory.`)
+      const entity = await reachSight(ctx, name)
       const have = inventorySummary(bot)[item.name] || 0
       const distance = bot.entity.position.distanceTo(entity.position)
       assertTravelDistance(ctx, distance)
@@ -1979,6 +2028,7 @@ const ACTIONS = {
     async run (ctx, args) {
       const seconds = argNumber(args, 'seconds', { min: 1, max: 30, def: 5 })
       const end = Date.now() + seconds * 1000
+      if (args.look) return lookRound(ctx, end) // the code's own way of saying "take a proper look around first"
       while (Date.now() < end) {
         if (Math.random() < 0.3) await performGesture(ctx.bot, 'look_around', ctx.signal).catch(() => {})
         await abortableSleep(Math.min(1500, Math.max(0, end - Date.now())), ctx.signal)
@@ -2183,6 +2233,20 @@ async function collectNearbyDrops (ctx, center, radius, budgetMs, filter = () =>
 }
 
 /** Small, safe body-language animations. */
+/** Taking in where it is, like anyone who just arrived: one side, the other, behind, and back. Ends when it has. */
+async function lookRound (ctx, end) {
+  const { bot, signal } = ctx
+  const yaw = bot.entity.yaw
+  const side = Math.random() < 0.5 ? 1 : -1
+  const jitter = () => (Math.random() - 0.5) * 0.5
+  for (const turn of [side * 1.2, -side * 1.3, side * 2.8, 0]) {
+    if (Date.now() >= end) break
+    await Promise.race([bot.look(yaw + turn + jitter(), -0.05 + jitter() * 0.4, false), sleep(900)])
+    await abortableSleep(Math.max(0, Math.min(250 + Math.random() * 350, end - Date.now())), signal)
+  }
+  return 'Had a look around.'
+}
+
 async function performGesture (bot, gesture, signal) {
   const yaw = bot.entity.yaw
   const pitch = bot.entity.pitch
@@ -2414,6 +2478,8 @@ class ActionExecutor {
       tools: () => this.availableTools(),
       dimension: () => String(this.bot.game?.dimension),
       scaffold: this.scaffold, // (opts) => sets which blocks a route may place (scaffold.js)
+      whereIs: this.whereIs, // (name) => where it last knew a player to be (whereabouts.js), or null
+      notThere: this.notThere, // (name) => it went there and they weren't
       risk: this.risk, // () => how much it will risk (mind.riskTolerance; next to nothing on one life)
       oneLife: this.oneLife, // () => playing on one life (mind.hardcore)
       careful: this.careful, // () => one life, or a careful nature

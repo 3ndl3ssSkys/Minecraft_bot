@@ -1098,7 +1098,7 @@ class Reflexes {
    * Called the moment we take damage from something.
    * @param {object} hit { attacker (entity or null), serious (a real attack, not one punch) }
    */
-  onHurt ({ attacker, serious }) {
+  onHurt ({ attacker, serious, delay = 0 }) { // delay: this hit's reaction time, shared with the Brain's own answer to it
     const { bot, agent } = this
     if (!this.cfg.enabled || !this.cfg.hitReactions || !bot?.entity || this.busy || agent.dead || Date.now() < (this.standDownUntil || 0)) return
     const kb = bot.entity.velocity.clone()
@@ -1109,7 +1109,7 @@ class Reflexes {
     const current = agent.executor?.current?.name
     if (current === 'attackTarget' || current === 'retreat') return // already dealing with it
     if (!serious && !this.ready('startle', 1500)) return
-    setTimeout(() => this.startle(attacker, kb, serious).catch(() => {}), this.reactionMs())
+    setTimeout(() => this.startle(attacker, kb, serious).catch(() => {}), delay || this.reactionMs())
   }
 
   edgeSneak (kb) {

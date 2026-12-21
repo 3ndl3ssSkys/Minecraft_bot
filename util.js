@@ -18,7 +18,9 @@ function abortError (signal) {
   return new ActionError('ABORTED', `Action was interrupted (${reason}).`)
 }
 
-function throwIfAborted (signal) {
+/** Takes the signal, or the action's ctx that carries it. */
+function throwIfAborted (from) {
+  const signal = from?.signal ?? from
   if (signal?.aborted) throw abortError(signal)
 }
 
