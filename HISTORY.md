@@ -1652,6 +1652,47 @@ The hits were played into the bot (flying-squid has no PvP damage). "Stop" was n
 
 **Next for the user:** `git pull`, `npm start`. Try "stop!", "behind you!", "come here now", and "come here" from far away. Send the console output with the model and the level.
 
+## 57. Playing with (and against) people: modes, manhunts, duels, living together
+
+**The user asked:** what more could make it the best Minecraft bot "socially, reactively, competitively, logically, best as a companion or as an enemy if you want to compete (or neutral)". It should understand intent and slang, answer fast or take its time depending on the question, and act properly on a server. Settings to choose before it joins: a manhunt after a set time in the world, server PvP ("use things like mcpvp") with them or friends, helping on a server while keeping its own agenda (food and resources, labelled things to borrow or take, its own house or a room at theirs, its own base unless the group builds one together). It should remember the landscape, its table and base, what it placed, and where it or someone else died by landmarks or coordinates; keep long-term requests and do them when it likes the person or the job is easy; and answer someone it hates intelligently.
+
+**So:**
+
+1. **Modes** (`modes.js`, `npm run play`, setup, start flags, `!play`): own, companion, server, neutral, rival, manhunt, pvp. A mode is a few settings plus a few prompt lines. What the user set stays.
+2. **Manhunt** (`manhunt.js`): head start that only counts while the target is online, gearing up, tracking from what a player could know, lives, time limit, dragon, a break or an end by chat.
+3. **Duels** (`duel.js`): challenge by chat, countdown, rounds and a score, healing between rounds, rematch, record per player, duel plugins (`/duel`, accept links, kit menus).
+4. **Living with others** (`household.js`): FREE and BORROW chests with signs, stocked with what is over; moving in, a base with the group, moving out.
+5. **Landmarks** (`landmarks.js`): named places, who lives where, deaths (its own and others'), placed things, all in words with coordinates when it knows F3.
+6. **Requests for later** (`standing.js`): at a time, at night, when it has something, sees something, someone joins, keep a chest stocked; kept over a restart. A cold, specific answer for people it can't stand.
+7. **Slang and pace** (`slang.js`): shorthand and contractions as whole words, joking and trash talk recognised, real questions get more time and the main model.
+
+**MCPVP:** its rules forbid macros, autoclickers and external programs, and its anticheat bans by itself. So the bot warns and refuses to fight there. Duels are for their own server or a friend's, with a plugin in that style if they like.
+
+**Found in the live runs, and fixed:**
+
+- The countdown came out in one burst behind "bet, first to 2", and the first hit landed with it. It now waits for the line before it and counts by the second.
+- "Defeated Tester" when Tester had only logged off. A player counts as beaten only when they died.
+- The hunt went on searching for someone who had left the server.
+- "bring me 5 dirt" on grassland looked for farmland. Fields and paths are never a source of dirt now.
+- "nvm" didn't take back a job it was already doing.
+- "don't" with its apostrophe was not read as "do not" (only "dont" was), and "it's over here" was not an answer to "where's your place?".
+- Two countdown calls right after each other; places "0 blocks south".
+
+**Live on flying-squid 1.16.5 with the stand-in model:** head start, "10 seconds", "times up", tracking and attack, "stop" → break or off, called off; a duel with the countdown on the second, a round won, the score asked; "you can live with me" → "its over here" → moves in; "when u get some dirt can u bring me 5" → kept → done when it had dirt; a job stopped by "nvm"; `!play rival` in game.
+
+### Tests
+
+- `npm test` (71 files). New: `modes`, `manhunt`, `duel`, `household`, `landmarks`, `standing`, `slang` and `together` (the glue, with a stand-in agent). `basics` checks where dirt comes from.
+- `test/tools/test-player.js` has a `say` mode (LINES, GAP, `@walk`, `@wait`, commands).
+
+### Not checked
+
+- Anything on the vanilla 26.1 server or with a real model: all wording here came from fallback lines or the stand-in.
+- Chests and signs (flying-squid opens no containers), the bed at someone's place, a real group base.
+- The locator bar and a plugin's tracking compass against a real server; a real duels plugin; losing a duel; the dragon ending; a rival picking a fight.
+
+**Next for the user:** `git pull`, `npm run play`, pick a mode, and send the console output with the model and the level.
+
 ## Where it stands now
 
 **Next for the user:**
@@ -1660,7 +1701,7 @@ The hits were played into the bot (flying-squid has no PvP damage). "Stop" was n
 2. Restart Ollama so the `setx` settings apply.
 3. `npm run doctor`, to see the new real timings with the compact prompt.
 4. The local test server is the vanilla 26.1 one (START-HERE step 4: Java 25, Mojang's `server.jar`, EULA, `online-mode=false` on that fresh world only).
-5. `npm start`, then join and talk to it. For §56, say "stop!", "behind you!", "come here now", and "come here" from out of sight. For §55, watch the `~` lines (what it makes of where it is) and try `!hardcore on`. For §54, watch the first ten minutes (from Advanced up it should go for iron right after the stone pickaxe), and ask it to "dig a 2x1 shaft", "dig a spiral staircase" or "branch mine for diamonds". For §52, watch it meet a zombie and a skeleton without a sword, get chased until it shuts itself in, get past a wall with dirt in its pockets, craft twice in one area, and look at zombies and villagers in the viewer (§53: the view now draws from the game's own files; say what looks off); then send the log and say which model and level it ran with. For §49, watch it tread water, fight (does it hit, does it crit), mine a row of blocks, and say what looks off. For §48, lead it across a lake and ask it to mine something under water; watch it set off, dig and strafe. For §47, watch how it moves: walk with it, stand next to it, talk to it while it works, walk into it, and let it craft at a table (nothing should be left in the grid). Things from §45 worth trying first: put it in a boat and ask it to sail somewhere; give it a spear and spar; ask it to stay under water.
+5. `npm start`, then join and talk to it. For §57, start with `npm run play` instead and pick a mode. For §56, say "stop!", "behind you!", "come here now", and "come here" from out of sight. For §55, watch the `~` lines (what it makes of where it is) and try `!hardcore on`. For §54, watch the first ten minutes (from Advanced up it should go for iron right after the stone pickaxe), and ask it to "dig a 2x1 shaft", "dig a spiral staircase" or "branch mine for diamonds". For §52, watch it meet a zombie and a skeleton without a sword, get chased until it shuts itself in, get past a wall with dirt in its pockets, craft twice in one area, and look at zombies and villagers in the viewer (§53: the view now draws from the game's own files; say what looks off); then send the log and say which model and level it ran with. For §49, watch it tread water, fight (does it hit, does it crit), mine a row of blocks, and say what looks off. For §48, lead it across a lake and ask it to mine something under water; watch it set off, dig and strafe. For §47, watch how it moves: walk with it, stand next to it, talk to it while it works, walk into it, and let it craft at a table (nothing should be left in the grid). Things from §45 worth trying first: put it in a boat and ask it to sail somewhere; give it a spear and spar; ask it to stay under water.
 6. Measure the models you have, with Andy-4-micro for comparison: `ollama pull sweaterdog/andy-4:micro-q8_0`, then `npm run compare-models -- qwen3:4b-instruct qwen3:1.7b sweaterdog/andy-4:micro-q8_0`.
 7. For good training data: `npm run record -- --server localhost:25565 --level advanced`, join `localhost:25566`, play, say `goal: ...` in chat (TRAINING.md). Then `npm run analyze-motion`.
 8. For fights (§50): record a few with a friend on the test server the same way, or with Replay Mod on other servers and `npm run record -- --replay "<file>.mcpr"`. Then `npm run analyze-pvp`, and `npm run set -- behavior.pvpProfile data/training/motion/pvp.json`.

@@ -33,6 +33,15 @@ Every outside source this project has drawn on, with a short note on what was ta
 | [Attribute Swap Fixer (Modrinth)](https://modrinth.com/plugin/attribute-swap-fixer?version=1.21.11) and [Attribute Swap Unpatched (Modrinth)](https://modrinth.com/mod/attribute-swap-unpatched) | That servers patch the trick out, and that others restore it: the "check the rules first" part of the note. |
 | [Revert attribute swapping changes](https://feedback.minecraft.net/hc/en-us/community/posts/46289008937357-Revert-attribute-swapping-changes) and [Fix attribute swapping](https://feedback.minecraft.net/hc/en-us/community/posts/44911670831629-Fix-Attribute-Swapping) (Mojang feedback site) | Players' own descriptions of why they use spears: lunge swaps, reach, speed-based damage. Opinion, not documentation. |
 
+## Play modes, manhunts and duel servers
+
+| Source | What was used |
+| --- | --- |
+| [MCPVP rules](https://mcpvp.club/rules), [privacy](https://mcpvp.club/privacy) and [terms of the older mcpvp.com](https://www.mcpvp.com/terms) | Macros, autoclickers and external programs are forbidden and the anticheat bans by itself: why the bot refuses to fight there. |
+| [MCPVP on Discord](https://discord.com/servers/mcpvpclub-1477487779498692722) and [its topic page](https://discord.com/topics/1498592223451807824) | What the network offers: duels, queues, tiers, kits. |
+| [PvP+ (mod)](https://modrinth.com/mod/pvp-plus-mcpvp-style), [PvP+ (plugin)](https://modrinth.com/plugin/pvp-plus-plugin), [MCRPVP](https://modrinth.com/plugin/mcrpvp), [PVP Tiers](https://modrinth.com/plugin/pvp-tiers), [ZonePractice Pro](https://modrinth.com/plugin/zonepractice-pro) | How duel plugins in that style work: `/duel <player>`, accept or deny, a kit menu, queues. |
+| [MinecraftManhunt (GitHub)](https://github.com/ericyoondotcom/MinecraftManhunt), [Hunters vs Runners](https://modrinth.com/mod/hunters-vs-runners), [Manhunt, Vanilla](https://www.curseforge.com/minecraft/data-packs/manhunt-vanilla), [Speedrunner vs Hunter](https://www.curseforge.com/minecraft-bedrock/addons/speedrunner-vs-hunter), [Manhunt rules](https://dev.curseforge.com/projects/manhunt/pages/rules) | The usual rules: hunters respawn and carry a tracking compass, the runner has one life and wins by killing the dragon, a head start. |
+
 ## Spears
 
 | Source | What was used |

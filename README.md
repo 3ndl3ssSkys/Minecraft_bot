@@ -30,6 +30,9 @@ A Minecraft Java Edition player that plays on its own and talks like a real pers
 **Gets along with people**
 - **A good guest:** no griefing of player builds, it respects private chests, and it follows reasonable server rules ("don't kill the villagers", "no building near spawn"). It leaves iron-farm zombies, pets and farms alone. The `anarchist` personality ignores rules.
 - **Public networks:** reads scoreboards and menus, uses lobby items and menus, accepts your party invites, joins you, and stays quiet in public chat.
+- **Plays the role you pick before it joins:** companion, helpful server member with its own life, neutral, rival, manhunt hunter or duel partner ([more](#how-it-plays-with-you-play)).
+- **Lives with others:** labelled chests to take or borrow from, its own house or a room at yours, a base with the group. It remembers who lives where, who died where, and what it promised you for later.
+- **Reads slang** and answers fast or takes its time, depending on the question.
 - **Voice:** talk to it while you play and it answers out loud, through a browser page or **in game with Simple Voice Chat**. It can explain things while showing them ("show me how to make a furnace"). Speech can be fully local (Whisper + Kokoro).
 - **A browser viewer:** see what it sees, its inventory and feelings; change its goals and tasks; circle things on screen to point them out.
 - **Never** emojis, robot-speak or "As an AI…".
@@ -45,6 +48,7 @@ On Windows, in Command Prompt, inside the bot folder:
    | Command | What it does |
    | --- | --- |
    | `npm start` | the bot on its own |
+   | `npm run play` | asks how it should play this time (companion, server, manhunt, pvp...), then starts it |
    | `npm run viewer` | the bot plus the browser page at http://localhost:3007: its view, inventory, feelings, goals, chat, pointing. The voice page is at http://localhost:3007/voice. |
    | `npm run voice-server` | optional, in a second window: local speech recognition and voice (Whisper + Kokoro, needs Python) |
    | `scripts\start-bot.bat` | keeps it running and restarts it if it crashes |
@@ -315,6 +319,11 @@ You can also pin a version with `"server": { "version": "26.1" }`. If you're kic
 | `hands.js` | Changing what it holds takes a hotbar key or the wheel, or opening the inventory for things in the backpack; armour and the off hand take time too; now and then the wrong thing is picked first |
 | `swim.js` | Swimming: head under and sprinting across water, coming up for air, treading water, diving to mine on the bottom, climbing out at a bank |
 | `crafting.js` | Crafting by hand: ingredients clicked into the grid one by one, taking only what the server shows |
+| `modes.js` / `scripts/play.js` | The play modes, what each sets, start flags, `npm run play` |
+| `manhunt.js` / `duel.js` | The hunt (head start, leads, lives, endings); duels with rounds and a score, duel plugins |
+| `household.js` / `landmarks.js` / `standing.js` | Shared chests and living together; places and deaths in words; requests for later |
+| `slang.js` | Player shorthand as plain English, joking or not, how long an answer may take |
+| `together.js` | Wires those six to the bot |
 | `trading.js` | Villager trading (read offers, buy, sell) and enchanting at a table |
 | `prep.js` | What a player of its level brings on a trip (food, torches, a fresh pickaxe, blocks) |
 | `farming.js` | Crop fields (seeds from grass, tilling by water, planting), harvesting and replanting its own fields, breeding animals |
@@ -927,6 +936,54 @@ On servers with the Simple Voice Chat mod or plugin, the bot joins voice chat by
   - **Bedrock networks:** The Hive is Bedrock-only and would go through the Bedrock route. That route can't break blocks or use inventories, and its menu support is early.
   - **Minigames:** the model is slow for fast PvP minigames; its reflexes fight, but it won't play like a skilled player.
 
+## How it plays with you (`play`)
+
+Choose before it joins: `npm run play` asks a few questions, saves the answers and starts the bot. `npm run setup` asks the same.
+
+| Mode | What it is |
+| --- | --- |
+| `own` (default) | Its own life, as before. |
+| `companion` | Plays with you: stays around, helps you first, its own things second. |
+| `server` | Part of the group: helps out and shares, and keeps its own base, gear and goals. |
+| `neutral` | On nobody's side. Owner orders are requests like anyone's. |
+| `rival` | Competes with you, and fights you when it is geared and likes its chances. |
+| `manhunt` | Hunts one player after a head start. |
+| `pvp` | Duels you or your friends, with rounds and a score. |
+
+- **For one session:** `npm start -- --mode manhunt --target <player> --after 10` (also `--lives`, `--opponents a,b`, `--first-to`).
+- **In game:** `!play <mode>`, `!hunt <player> [minutes]`, `!duel <player> [first to]`, `!share`, `!requests`.
+- A mode changes a handful of settings (how it treats its owner, its playstyle). A setting you chose yourself is never changed. Details: [CONFIGURING.md](CONFIGURING.md#how-it-plays-with-you).
+
+### Manhunt (`manhunt.js`)
+
+- **Head start:** starts when the target is in the world and only counts while they are online. The bot uses it to gear up and says when time is running out. It does not touch the target before that, unless it is attacked.
+- **Finding them:** from what a player could know. Where it last saw them and which way they ran, what they said in chat, the locator bar (a direction and roughly how far), a tracking compass from a plugin, their base, where they died. It never uses the exact position the server's locator data carries.
+- **After a death** it gears up again first (a weapon and food, five minutes at most) and comes back, unless its lives are used up.
+- **It ends** when the target dies, when they beat the dragon, at the time limit, when the bot's lives run out, or when the target or an owner calls it off.
+- **"stop" pauses it at once** and it asks whether you want the hunt off or a break. "i give up" ends it.
+- A player can also ask: "lets do a manhunt, 5 min head start". Only the one who wants to be hunted can start one that way.
+
+### Duels (`duel.js`)
+
+- "1v1 me", "wanna 1s", "fight me first to 5", "bo3" start one. It lines up, counts down 3 2 1 go, fights the round, keeps the score, and heals up between rounds. "rematch" plays the same rules again.
+- **Rounds stop at 3 hearts** unless `play.pvp.until` (or the challenge) says to the death.
+- Hits in a duel or a hunt cost no trust and leave no grudge.
+- **Servers with a duels plugin** (`/duel <player>`, accept links, a kit menu): it uses the plugin's own command, accepts requests and picks the kit in `play.pvp.kit`.
+- **Not on mcpvp.club or networks like it.** Their rules forbid automated clients and their anticheat bans by itself, so the bot warns you and refuses to fight there. Use your own server or a friend's, with a plugin in that style if you like.
+
+### Living with others (`household.js`, `landmarks.js`, `standing.js`)
+
+- **Labelled chests:** a FREE chest with what it has too much of, and a BORROW chest with spare tools. Each gets a sign. It never puts in its best tools, diamonds or what it needs itself, and it never treats someone taking from them as theft.
+- **Where it lives:** its own base by default. "you can live with me" and "lets make a base together" make it move in (it brings a bed) or join the group's base, when it likes you well enough. "move out" and it does.
+- **It remembers places in words:** named places ("lets call this rocky point"), who lives where, where it or someone else died ("right by the village", "about 60 blocks north of your base"), where it put its chest or table. With F3 knowledge it adds coordinates.
+- **Requests for later:** "when you get iron make me a sword", "remind me in 20 min", "let me know if you see a village", "keep the chest stocked with bread", "every night close the door". It keeps them over a restart and does them when the moment comes. Whether it says yes depends on how it feels about you and how big the job is. "nvm" takes the last one back, also when it is already on it.
+- **Someone it can't stand** gets a short no that fits what they did, sometimes with what would put it right ("give my stuff back first"). It calls out what smells like a trap, and doesn't say where it is or what it carries.
+
+### Slang and pace (`slang.js`, `chat.pace`)
+
+- Player shorthand ("wya", "tryna", "ngl", "kys lol jk") is read as plain English by the rules, and explained to the model. It recognises joking and trash talk, so they don't cost trust.
+- A quick question gets a quick answer. A real question ("should we build by the mountain or the river first") gets more time, the main model instead of the fast one, and a "hm let me think" if it takes a while.
+
 ## PvP for fun
 
 - **Friendly spars:** "1v1 me", "let's pvp". It always takes its owner up on it (others depending on how it likes them).
@@ -1458,6 +1515,11 @@ When anyone else types `!stop`, it's treated as normal chat, so the bot just ans
 | `!iq [level\|learn on/off]` | owner | show or set the intelligence level (per-area levels shown) |
 | `!mind [like\|style\|risk\|curious\|add\|clear …]` | owner | how it thinks |
 | `!hardcore [on\|off\|auto]` | owner | play on one life; without a word: the run so far and how earlier ones ended |
+| `!play [mode]` | owner | how it plays with you: own, companion, server, neutral, rival, manhunt, pvp |
+| `!hunt [player] [minutes] \| off` | owner | start or end a manhunt; without a word: how it stands |
+| `!duel [player] [first to] \| off` | admin | challenge someone; without a word: the score |
+| `!share [borrow]` | admin | put out (or restock) the FREE or BORROW chest |
+| `!requests [drop <id> \| clear]` | admin | what it promised for later |
 | `!thoughts` | admin | what it makes of where it is right now |
 | `!chests`, `!senses` | admin | what it knows about nearby chests; what it heard and noticed |
 | `!obey` | admin | `!obey` (show) · `!obey player 0.2` · `!obey trusted 0.4` · `!obey Steve 0.8` / `!obey Steve reset` · owner-only: `!obey owner …`, `!obey admin …`, `!obey who <everyone\|trusted\|admins\|owners\|nobody>`, `!obey conscience on\|off` |

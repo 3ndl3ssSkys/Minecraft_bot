@@ -10,9 +10,10 @@ How to set **goals, feelings, personality, how it thinks, chat, reactions, reque
 5. [Skill level and how it thinks](#skill-level-and-how-it-thinks)
 6. [Chat and reactions](#chat-and-reactions)
 7. [Requests, obedience, trust and liking](#requests-obedience-trust-and-liking)
-8. [Fighting](#fighting)
-9. [Reflexes and dying on purpose](#reflexes-and-dying-on-purpose)
-10. [Example config](#example-config)
+8. [How it plays with you](#how-it-plays-with-you) (companion, server, manhunt, pvp...)
+9. [Fighting](#fighting)
+10. [Reflexes and dying on purpose](#reflexes-and-dying-on-purpose)
+11. [Example config](#example-config)
 
 ---
 
@@ -387,6 +388,41 @@ In game: `!obey`, `!obey Steve 0.8`, `!obey player 0.2`, `!obey who trusted`, `!
 - **In game:** `!trust` lists everyone; `!trust Steve` shows the relationship; `!trust Steve 60` or `!trust Steve reset` sets it; `!forget Steve` starts over.
 
 ---
+
+## How it plays with you
+
+Set it with `npm run play` (asks, saves, starts), or by hand:
+
+```json
+"play": {
+  "mode": "server",
+  "manhunt": { "target": "YourName", "headStartMinutes": 10, "lives": 0, "timeLimitMinutes": 0 },
+  "pvp": { "opponents": [], "firstTo": 3, "until": "low", "countdown": 3, "kit": "" },
+  "rival": { "players": [], "attack": "ready" },
+  "server": { "base": "auto", "shareChests": true }
+}
+```
+
+- **`mode`:** `own`, `companion`, `server`, `neutral`, `rival`, `manhunt` or `pvp`. What each does: [README](README.md#how-it-plays-with-you-play).
+- **`manhunt`:** `target` empty means the first owner. `lives` 0 means the bot may die as often as it takes. `timeLimitMinutes` 0 means no limit; otherwise the target wins by lasting that long after the head start.
+- **`pvp`:** `opponents` empty means anyone may duel it in this mode. `until` is `low` (a round stops at 3 hearts, nobody loses their things) or `death`. `kit` is the kit to pick in a duels plugin's menu.
+- **`rival`:** `attack` is `ready` (when it is geared and likes its chances), `sight` (whenever it sees them) or `never`.
+- **`server`:** `base` is `own`, `join` (with you or the group) or `auto` (its own, unless asked to live with someone). `shareChests` turns the labelled chests on or off.
+
+| Mode | Sets, unless you chose it yourself |
+| --- | --- |
+| `companion` | likes its owner more (85), follows owner requests more (0.6), talks a bit more |
+| `server` | playstyle helper, likes everyone a little more (55) |
+| `neutral` | everyone starts at 50, no owner obedience or loyalty, pvp defensive |
+| `rival` | owner starts at 45, no owner obedience or loyalty, playstyle fighter |
+| `manhunt` | no owner obedience or loyalty while it lasts, playstyle fighter |
+| `pvp` | playstyle fighter, sparring on |
+
+- **One session only:** `npm start -- --mode pvp --opponents Sam,Alex --first-to 5`.
+- **In game:** `!play rival`. That holds over a restart, until you change `play.mode` in your settings or run `npm run play` again.
+- `behavior.protectedPlayers` and `pvp.mode: "never"` still win: no hunt, duel or rivalry gets past them.
+- With `mind.hardcore` on, a hunt gives the bot one life and duels always stop at low health.
+- **Answer pace:** `chat.pace: false` makes every answer take the usual time.
 
 ## Fighting
 
