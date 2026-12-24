@@ -80,6 +80,13 @@ const cobbleIds = resolveBlockIds({ registry: mcData }, 'cobblestone')
 assert.ok(cobbleIds.includes(mcData.blocksByName.cobblestone.id) && cobbleIds.includes(mcData.blocksByName.stone.id), 'asking for cobblestone also finds the stone you mine to get it')
 assert.ok(resolveBlockIds({ registry: mcData }, 'coal').includes(mcData.blocksByName.coal_ore.id), 'coal means coal ore')
 console.log('ok')
+{ // asked for dirt on grassland it once went looking for farmland: nobody's field or path is a source of dirt
+  const { nextAcquireStep } = require('../acquire')
+  for (const v of ['1.16.5', '26.1']) {
+    const registry = require('prismarine-registry')(v)
+    for (const near of [{}, { farmland: 9 }]) assert.equal(nextAcquireStep({ registry, item: 'dirt', count: 5, inv: {}, near, knows: () => true, tier: 4 }).args.blockType, 'grass_block', v)
+  }
+}
 console.log('\nALL BASICS CHECKS PASSED')
 
 })().catch((e) => { console.error(e); process.exit(1) })

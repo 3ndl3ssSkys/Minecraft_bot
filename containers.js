@@ -145,7 +145,8 @@ class ContainerIntel {
         changes = [taken.length ? `missing since you last looked: ${taken.join(', ')}` : '', added.length ? `new: ${added.join(', ')}` : ''].filter(Boolean).join('; ')
       }
       // Someone raided OUR chest.
-      if (taken.length && rec.placedByMe && !rec.selfTookAt) {
+      // (What it put out for others to take or borrow is meant to go.)
+      if (taken.length && rec.placedByMe && !rec.selfTookAt && !['share', 'borrow'].includes(rec.use)) {
         const suspect = rec.lastOpener && rec.lastOpener.at > prevSeen ? rec.lastOpener.player : null
         this.agent.memory.addEvent('stolen', `Things went missing from your ${block.name} at (${pos.x}, ${pos.y}, ${pos.z}): ${taken.join(', ')}${suspect ? ` — you heard ${suspect} opening it` : ''}.`)
         if (suspect) this.agent.social?.adjustTrust(suspect, -6, `took things from your chest (${taken.slice(0, 2).join(', ')})`)
@@ -166,6 +167,7 @@ class ContainerIntel {
     let owner = null
 
     if (rec.placedByMe) { score.mine += 10; reasons.push('you placed it') }
+    if (rec.placedByMe && rec.use && rec.use !== 'mine') return { kind: 'community', label: rec.use === 'borrow' ? 'your BORROW chest' : 'your FREE chest', owner: null, confidence: 1, reasons: ['you put it there for the others'] }
 
     // Signs.
     const signs = this.signsNear(bot, block.position, 5)
@@ -241,7 +243,7 @@ class ContainerIntel {
    */
   storeScore (pos, { atHome = false } = {}) {
     const rec = this.records[key(pos)]
-    if (rec?.placedByMe) return 2
+    if (rec?.placedByMe) return ['share', 'borrow'].includes(rec.use) ? -1 : 2 // its own things don't go into what it gives away
     const kind = rec?.classification?.kind
     if (kind === 'mine') return 2
     if (kind === 'community') return 1

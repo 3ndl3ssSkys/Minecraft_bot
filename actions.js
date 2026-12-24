@@ -563,6 +563,8 @@ function assertMayFightPlayer (ctx, name, sparring, game = false) {
   if (config.behavior.protectedPlayers.some((p) => p.toLowerCase() === lower)) {
     throw new ActionError('NOT_ALLOWED', `${name} is protected; you won't attack them.`)
   }
+  // A manhunt, a duel you both agreed to, a rival: part of the game (together.js).
+  if (ctx.fairGame?.(name)) return
   if (pvp.neverAttackOwners && ctx.social?.role(name) === 'owner' && !sparring) {
     throw new ActionError('NOT_ALLOWED', `${name} is your owner; you won't fight them unless it's a friendly spar.`)
   }
@@ -736,7 +738,7 @@ function insideOwnBuild (bot, pos) {
 const { HIDDEN_OK } = require('./hide')
 const ADVENTURE_BLOCKED = new Set(['hide', 'buildNetherPortal', 'plantCrops', 'harvestCrops', 'mineBlock', 'placeBlock', 'planBuilding', 'build', 'cancelBuilding', 'stripMine', 'shelter', 'pillarUp', 'bridge', 'climbOut', 'placeTorch', 'obtainItem', 'parkour'])
 const SPECTATOR_OK = new Set(['moveToPlayer', 'followPlayer', 'chatMessage', 'wait', 'emote', 'knowledge', 'readSigns'])
-const BEDROCK_UNSUPPORTED = new Set(['hide', 'buildNetherPortal', 'brewPotion', 'useAnvil', 'tradeWithVillager', 'enchantItem', 'plantCrops', 'harvestCrops', 'stripMine', 'climbOut', 'shelter', 'dropItems', 'obtainItem', 'mineBlock', 'craftItem', 'smeltItem', 'storeItems', 'takeItems', 'inspectContainer', 'planBuilding', 'build', 'cancelBuilding'])
+const BEDROCK_UNSUPPORTED = new Set(['setUpChest', 'stockChest', 'writeSign', 'settleIn', 'hide', 'buildNetherPortal', 'brewPotion', 'useAnvil', 'tradeWithVillager', 'enchantItem', 'plantCrops', 'harvestCrops', 'stripMine', 'climbOut', 'shelter', 'dropItems', 'obtainItem', 'mineBlock', 'craftItem', 'smeltItem', 'storeItems', 'takeItems', 'inspectContainer', 'planBuilding', 'build', 'cancelBuilding'])
 
 // Wall-mounted things: place them against the side of a block, not on the floor.
 const WALL_MOUNTED = /^(torch|soul_torch|ladder|\w+_wall_sign|lever|\w+_button|tripwire_hook)$/
@@ -1189,7 +1191,9 @@ const ACTIONS = {
       style: 'optional: aggressive|balanced|cautious|hitAndRun|comboAxe|ranged|mace',
       sparring: 'optional boolean — a friendly duel the player asked for',
       game: 'optional boolean — a PvP minigame opponent',
-      until: 'optional: "death" for a spar to the end (default: stop at 3 hearts outside arenas)'
+      until: 'optional: "death" for a spar to the end (default: stop at 3 hearts outside arenas)',
+      duel: 'internal: a round of a duel with a score (together.js speaks for it)',
+      hunt: 'internal: the player you hunt in a manhunt'
     },
     async run (ctx, args) {
       const { bot, config } = ctx
@@ -1232,6 +1236,7 @@ const ACTIONS = {
       // One life: out of a fight with health to spare, whatever the style says.
       if (ctx.oneLife?.()) style.retreatHealth = Math.min(14, style.retreatHealth + 4)
       if (sparStop) style.sparStop = sparStop
+      if (args?.duel) style.over = () => ctx.duel?.()?.state !== 'round' // someone died, or they called it: hands down
       ctx.log.info(`Fighting ${label} with style "${style.name}" (retreat at ${style.retreatHealth} hp${sparStop ? `, friendly: stops at ${sparStop / 2} hearts` : ''}) — kit: ${combat.describeKit(bot)}`)
 
       let result
@@ -1256,14 +1261,16 @@ const ACTIONS = {
 
       switch (result.outcome) {
         case 'spar_won':
-          ctx.chat?.send(pick(['gg', 'gg, good fight', 'gg! again?', 'ggs']), 'reaction').catch(() => {})
+          if (!args?.duel) ctx.chat?.send(pick(['gg', 'gg, good fight', 'gg! again?', 'ggs']), 'reaction').catch(() => {})
           return `Won the friendly spar against ${label} (${stats}). Stopped before anyone died.`
         case 'spar_lost':
-          ctx.chat?.send(pick(['gg you got me', 'gg, nice', 'ok ok gg', 'gg, rematch?']), 'reaction').catch(() => {})
+          if (!args?.duel) ctx.chat?.send(pick(['gg you got me', 'gg, nice', 'ok ok gg', 'gg, rematch?']), 'reaction').catch(() => {})
           return `Lost the friendly spar against ${label} (${stats}). Called it at low health.`
         case 'win':
           if (entity.type !== 'player') ctx.notify?.('killedMob', { mob: label })
           return `Defeated ${label} (${stats}).${broke}`
+        case 'over':
+          return `The round against ${label} is over (${stats}).`
         case 'escaped':
           return `${label} got away (${stats}).${broke}`
         case 'fled': {
@@ -2395,6 +2402,10 @@ class ActionExecutor {
     return Object.keys(ACTIONS).filter((name) => {
       // Through ViaProxy → Geyser, block breaking and inventory windows aren't translated (yet).
       if (bedrock && BEDROCK_UNSUPPORTED.has(name)) return false
+      // Only on offer where they mean something (together.js decides when): the model's list stays short.
+      if (name === 'faceOff' && !this.duel?.()?.current) return false
+      if (name === 'settleIn' && (!this.household?.room || this.household.room.settled)) return false
+      if (name === 'stockChest' && !this.household?.chests?.length) return false
       // Game modes: adventure can't break or place blocks; spectator can only look around and talk.
       const mode = this.bot?.game?.gameMode
       if (mode === 'adventure' && ADVENTURE_BLOCKED.has(name)) return false
@@ -2480,6 +2491,10 @@ class ActionExecutor {
       scaffold: this.scaffold, // (opts) => sets which blocks a route may place (scaffold.js)
       whereIs: this.whereIs, // (name) => where it last knew a player to be (whereabouts.js), or null
       notThere: this.notThere, // (name) => it went there and they weren't
+      trail: this.trail, // (name) => what it has to go on about someone out of sight (together.js, manhunt.js)
+      duel: this.duel, // () => the duel (duel.js)
+      fairGame: this.fairGame, // (name) => fighting them is part of a game right now
+      household: this.household, // shared chests, a room, a group base (household.js)
       risk: this.risk, // () => how much it will risk (mind.riskTolerance; next to nothing on one life)
       oneLife: this.oneLife, // () => playing on one life (mind.hardcore)
       careful: this.careful, // () => one life, or a careful nature
@@ -2565,6 +2580,10 @@ require('./trading').install(ACTIONS, { argNumber, argString, ActionError, sleep
 require('./research').install(ACTIONS, { argString, ActionError }, SHORT)
 require('./explain').install(ACTIONS, { argString, ActionError, sleep }, SHORT)
 require('./network').install(ACTIONS, { argNumber, argString, ActionError, sleep, gotoGoal, goals }, SHORT)
+// Playing with others: hunting someone down, duels, shared chests and moving in (manhunt.js, duel.js, household.js).
+require('./manhunt').install(ACTIONS, { argString, ActionError, sleep, gotoGoal, goals, throwIfAborted }, SHORT)
+require('./duel').install(ACTIONS, { argString, ActionError, sleep, gotoGoal, goals, throwIfAborted, equipBestWeapon }, SHORT)
+require('./household').install(ACTIONS, { argString, ActionError, sleep, gotoGoal, goals, placeAt, placeNearby, goNextTo, throwIfAborted, Vec3 }, SHORT)
 require('./tech').install(ACTIONS, { argNumber, argString, ActionError, sleep, gotoGoal, goals, placeAt, digWithAbort, findInventoryItem, throwIfAborted }, SHORT)
 
 module.exports = {

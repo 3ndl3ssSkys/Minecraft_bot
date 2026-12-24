@@ -101,6 +101,7 @@
     "unaddressedReplyChance": 0.15,
     "conversationWindowSec": 45,
     "replyDelayMs": [1000, 2500],
+    "pace": true,
     "urgent": true,
     "typingCharsPerSecond": 9,
     "publicChat": "auto",
@@ -294,6 +295,13 @@
     "sparStopHealth": 6,
     "neverAttackOwners": true
   },
+  "play": {
+    "mode": "own",
+    "manhunt": { "target": "", "headStartMinutes": 10, "lives": 0, "timeLimitMinutes": 0 },
+    "pvp": { "opponents": [], "firstTo": 3, "until": "low", "countdown": 3, "kit": "" },
+    "rival": { "players": [], "attack": "ready" },
+    "server": { "base": "auto", "shareChests": true }
+  },
   "memory": {
     "enabled": true,
     "max": 120,
@@ -342,11 +350,18 @@
       "chests": "admin",
       "senses": "admin",
       "thoughts": "admin",
-      "hardcore": "owner"
+      "hardcore": "owner",
+      "play": "owner",
+      "hunt": "owner",
+      "duel": "admin",
+      "share": "admin",
+      "requests": "admin",
+      "promises": "admin"
     },
     "ownerOnlySettings": [
       "trust.",
       "pvp.",
+      "play.",
       "learning.",
       "intelligence.",
       "mind.",

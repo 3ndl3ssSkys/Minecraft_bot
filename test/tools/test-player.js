@@ -4,6 +4,8 @@
  *
  *   node test/tools/test-player.js <port> <version> <mode> [delayMs]
  *   modes: idle | sneak | dig | chat | chase (walks after the nearest other player, like a zombie)
+ *          say (LINES="yo|this is my base|...": one line every GAP ms, default 7000; "@walk 20" walks away first,
+ *          "@die" uses /kill, "@wait 5000" waits)
  *
  * On flying-squid it must join AFTER the bot, or the bot won't see it.
  */
@@ -30,6 +32,14 @@ bot.once('spawn', async () => {
   if (mode === 'chat') {
     for (const m of ['hey bot', 'can you get me some dirt', 'come here']) { bot.chat(m); await wait(6000) }
   }
+  if (mode === 'say') {
+    for (const m of (process.env.LINES || 'yo').split('|')) {
+      const [cmd, n] = m.trim().split(' ')
+      if (cmd === '@walk') { bot.look(Number(process.env.YAW || 0), 0, true); bot.setControlState('sprint', true); bot.setControlState('forward', true); await wait(Number(n || 20) / 5.6 * 1000); bot.clearControlStates(); console.log('walked to', bot.entity.position.floored().toString()) } else if (cmd === '@wait') await wait(Number(n)); else if (cmd === '@die') bot.chat('/kill @p')
+      else if (m.trim().startsWith('/')) { bot.chat(m.trim()); await wait(600) }
+      else { console.log(`[Tester says] ${m.trim()}`); bot.chat(m.trim()); await wait(Number(process.env.GAP || 7000)) }
+    }
+  }
   if (mode === 'dig') {
     for (let i = 0; i < 5; i++) {
       const b = bot.blockAt(bot.entity.position.offset(1, -1, i - 2))
@@ -37,7 +47,7 @@ bot.once('spawn', async () => {
       await wait(1200)
     }
   }
-  await wait(60000)
+  await wait(Number(process.env.STAY || 60000))
   process.exit(0)
 })
 bot.on('error', (e) => console.log('error', e.message))

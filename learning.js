@@ -351,7 +351,8 @@ class Learning {
       lessons: this.lessons.toJSON(),
       stats: this.stats,
       admins: a.runtimeAdmins || [],
-      settings: a.settingOverrides || {}
+      settings: a.settingOverrides || {},
+      ...(a.together?.toJSON() || {}) // play, hunt, duels, household, standing (together.js)
     })
     this.dirty = false
   }

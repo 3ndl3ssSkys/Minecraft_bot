@@ -60,7 +60,8 @@ const ABILITY = [
   [['mineBlock', 'stripMine'], 'mine (and go strip mining for ores)'], [['craftItem', 'obtainItem'], 'craft and get almost any item'],
   [['smeltItem'], 'smelt and cook'], [['planBuilding', 'build'], 'build houses and bases'], [['plantCrops', 'harvestCrops'], 'farm crops'],
   [['breedAnimals'], 'breed animals'], [['attackTarget'], 'fight'], [['followPlayer', 'moveToPlayer'], 'come over and follow people'],
-  [['giveItem'], 'give items'], [['storeItems', 'takeItems'], 'use chests'], [['fish'], 'fish'], [['sleepInBed'], 'sleep in a bed'],
+  [['giveItem'], 'give items'], [['storeItems', 'takeItems'], 'use chests'], [['setUpChest'], 'put out chests with signs for others to take or borrow from'],
+  [['trackPlayer'], 'track someone down'], [['fish'], 'fish'], [['sleepInBed'], 'sleep in a bed'],
   [['bridge', 'pillarUp'], 'bridge and pillar up'], [['explainAndShow'], 'show people how to do things'], [['parkour'], 'parkour'],
   [['explore'], 'explore'], [['buildCircuit'], 'build redstone circuits'], [['research'], 'look things up online']
 ]
@@ -119,11 +120,11 @@ function whereLines (text, places, ctx = {}) {
   const asked = t.replace(/\b(where|wheres|is|are|the|your|a|an|any|some|which way|how far|to|do|i|get|find|seen|you|have|closest|nearest|know|of|there|around|here|whats|s)\b/g, ' ')
   const tried = new Set()
   for (const chunk of [asked, ...asked.split(/\s+/)]) {
-    const place = chunk.trim() && places.resolve(chunk, ctx.me, ctx.dim)
+    const place = chunk.trim() && places.resolve(chunk, ctx.me, ctx.dim, { speaker: ctx.speaker })
     if (!place || tried.has(place.label)) continue
     tried.add(place.label)
     const fromMe = places.directions(place, ctx.me, { coords: Boolean(ctx.coords) })
-    out.push(`${place.label}: ${fromMe} from you${ctx.speakerPos ? `; from where they stand, ${places.directions(place, ctx.speakerPos)}` : ''}`)
+    out.push(`${place.label}: ${fromMe}${/^right here/.test(fromMe) ? '' : ' from you'}${ctx.speakerPos ? `; from where they stand, ${places.directions(place, ctx.speakerPos)}` : ''}`)
     if (out.length >= 2) break
   }
   return out

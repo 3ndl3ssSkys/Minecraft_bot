@@ -13,6 +13,7 @@ const readline = require('readline')
 const { execFileSync, spawnSync } = require('child_process')
 const { DEFAULT_CONFIG } = require('./index.js')
 const { LEVELS, LABELS, levelName } = require('./intelligence')
+const modes = require('./modes')
 
 const FILE = path.join(__dirname, 'config.local.json')
 
@@ -67,6 +68,10 @@ async function main () {
   let level = levelName(levelAnswer) || LEVELS.find((l) => levelAnswer.startsWith(l.slice(0, 4)) || LABELS[l].toLowerCase() === levelAnswer)
   if (!level) { console.log(`  (unknown level "${levelAnswer}", using mediocre)`); level = 'mediocre' }
 
+  // What kind of player it is there (npm run play asks this again any time, without the rest).
+  console.log('')
+  const play = await modes.questions(ask, (l) => console.log(l), { owner, current: old.play || {} })
+
   // Which model.
   const llm = { ...DEFAULT_CONFIG.llm, ...(old.llm || {}) }
   let models = []
@@ -119,6 +124,7 @@ async function main () {
     personality,
     intelligence: { ...(old.intelligence || {}), level },
     mind: { ...(old.mind || {}), ...mind },
+    play: modes.merge(old.play, play),
     llm: { ...(old.llm || {}), model, fastModel, ...(/qwen3|deepseek-r1|think/.test(model + fastModel) ? { think: false } : {}) },
     behavior: { ...(old.behavior || {}), owners: owner ? [owner] : (old.behavior?.owners || []) }
   }
@@ -126,7 +132,8 @@ async function main () {
   rl.close()
   console.log(`\nSaved to ${FILE}`)
   if (restart) console.log('Remember: restart Ollama now (llama icon by the clock → Quit Ollama, then start Ollama again), and open a new Command Prompt.')
-  console.log('Next: npm run doctor   (checks everything)   then   npm start   (starts the bot)\n')
+  console.log('Next: npm run doctor   (checks everything)   then   npm start   (starts the bot)')
+  console.log('To play differently another time (a manhunt, PvP, help on a server): npm run play\n')
 }
 
 const yes = (a) => /^y(es)?$/i.test(String(a).trim())

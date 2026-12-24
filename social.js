@@ -235,6 +235,8 @@ class SocialModel {
   onHurtBy (attacker, { botHealthBefore }) {
     if (!attacker?.username || attacker.username === this.agent.bot.username) return
     const name = attacker.username
+    // A duel or a manhunt: being hit is the game, not an attack.
+    if (this.agent.together?.inGame?.(name)) return
     const p = this.profile(name)
     const t = this.t(name)
     const pen = this.cfg.penalties

@@ -1,0 +1,884 @@
+'use strict'
+
+/**
+ * together.js — playing with (or against) the other people on the server: the parts, wired to the bot.
+ *
+ *   modes.js      what kind of player it is here (companion, server, neutral, rival, manhunt, pvp)
+ *   manhunt.js    the hunt: head start, finding them, lives, how it ends
+ *   duel.js       duels: rounds and a score, or a server's duels plugin
+ *   household.js  shared chests with signs, living with someone, a base with a group
+ *   standing.js   requests for later, and the answer to someone it can't stand
+ *   landmarks.js  who lives where and who died where, in words a player would use
+ *
+ * Everything that decides is in those files; this one feeds them what the bot sees and hears, and turns what they say
+ * into chat and actions. The Agent makes one, the Brain asks it for a step (gameStep), the ChatResponder shows it every
+ * line first (overhear, onChat, hear).
+ */
+
+const modes = require('./modes')
+const manhunt = require('./manhunt')
+const duels = require('./duel')
+const household = require('./household')
+const standing = require('./standing')
+const { placeFromText } = require('./landmarks')
+const { answer: whereAnswer } = require('./whereabouts')
+const combat = require('./combat')
+
+const MIN = 60000
+const safe = (fn) => { try { return fn() } catch { return null } }
+const pick = (arr) => arr[Math.floor(Math.random() * arr.length)]
+const low = (s) => String(s || '').toLowerCase().replace(/^[.*]/, '')
+const nice = (s) => String(s || '').replace(/_/g, ' ')
+
+const HUNT_OFF = /\b(?:stop|end|call off|cancel|quit|no more|turn off|leave)\s+(?:the |this |with the )?(?:man ?)?hunt(?:ing)?\b|\b(?:man ?)?hunt is (?:over|off)\b|\bcall (?:it|the (?:man ?)?hunt) off\b/
+const GIVE_UP = /\b(?:i (?:give up|surrender|forfeit|quit|am done)|you win|you got me)\b/
+const BREAK = /^(?:stop|wait|pause|time ?out|hold on|truce|be right back|one sec|please stop)\b.{0,24}$/
+const YES = /^(?:yes|yeah|yep|sure|ok|okay|please|of course|go ahead|alright|absolutely|why not)\b/
+const NO = /^(?:no|nah|not now|go|keep going|continue|carry on|i am (?:back|ready)|ready|back)\b/
+const HUNT_ME = /\b(?:man ?hunt|hunt me|come hunt me|try to hunt me)\b/
+const TAUNTS = ['well well', 'wrong place to be', 'been waiting for this', 'fight me', 'thats my spot', 'hey. nice gear, ill take it']
+// Busy with something a sighting doesn't interrupt.
+const HANDS_FULL = new Set(['attackTarget', 'retreat', 'trackPlayer', 'faceOff', 'eatFood', 'respawn', 'hide', 'stayHidden', 'comeOut'])
+
+class Together {
+  constructor (agent, saved = {}) {
+    this.agent = agent
+    const { config, log } = agent
+    config.play ||= { mode: 'own' }
+    const start = config._mode || {}
+    this.flagged = Boolean(start.flagged)
+    this.baseMode = config.play.mode || 'own'
+    this.play = new modes.Play(config, { before: start.before || {}, log, chosen: (k) => Boolean(start.chosen?.(k) || (agent.settingOverrides && k in agent.settingOverrides)) })
+    // A mode changed in game holds over a restart, until the settings file (or npm run play) says something else.
+    const same = saved.play?.base === this.baseMode && !this.flagged
+    if (same && saved.play.mode && saved.play.mode !== this.baseMode) this.play.set(saved.play.mode)
+    this.hunt = new manhunt.Hunt(same || (!this.flagged && !saved.play) ? saved.hunt : { history: saved.hunt?.history })
+    this.duel = new duels.Duel(saved.duels)
+    this.home = new household.Household(saved.household)
+    this.standing = new standing.Standing(saved.standing)
+    this.locator = new manhunt.Locator()
+    this.joined = new Map() // name (lower) -> when they came online
+    this.claims = new Map() // name (lower) -> where they said they were
+    this.tracks = new Map() // name (lower) -> { last, searched, spin } for looking for someone outside a hunt
+    this.fell = new Map() // name (lower) -> when they last died
+    this.spawnMoves = []
+    this.pausedUntil = 0
+    this.pendingRoom = null // someone offered it a place, and it asked where that is
+    this.pendingAt = 0
+    this.huntSet = this.hunt.active
+  }
+
+  get cfg () { return this.agent.config.play || {} }
+  get bot () { return this.agent.bot }
+  get dim () { return String(this.bot?.game?.dimension) }
+  owners () { return this.agent.config.behavior?.owners || [] }
+
+  // --------------------------------------------------------------------------------------------------------------
+  // What it can tell about people
+  // --------------------------------------------------------------------------------------------------------------
+
+  /** A player's name as the server spells it, when they're online. */
+  online (name) { return name ? Object.keys(this.bot?.players || {}).find((n) => low(n) === low(name)) || null : null }
+
+  /** Someone it can see (or hear, or make out by their name tag) right now: the entity, else null. */
+  visible (name) {
+    const { bot } = this
+    const n = this.online(name)
+    const e = n && bot.players[n]?.entity
+    if (!e?.position || e.isValid === false) return null
+    if (!this.agent.senses) return e
+    return (safe(() => this.agent.senses.perceive(bot, 64)) || []).some((p) => p.entity === e && p.how !== 'memory') ? e : null
+  }
+
+  rivals () { const r = this.cfg.rival?.players || []; return r.length ? r : this.owners().slice(0, 1) }
+  isRival (name) { return this.play.is('rival') && this.rivals().some((r) => low(r) === low(name)) }
+  isProtected (name) { return (this.agent.config.behavior?.protectedPlayers || []).some((p) => low(p) === low(name)) }
+
+  /** May it fight this player right now, as part of the game being played? 'hunt' | 'duel' | 'rival' | null. */
+  fairGame (name, now = Date.now()) {
+    if (!name || this.isProtected(name)) return null
+    if (this.hunt.isTarget(name)) {
+      if (this.hunt.phase === 'hunting') return now < this.pausedUntil ? null : 'hunt'
+      const hit = this.agent.lastAttacker // in the head start it only defends itself
+      return hit && low(hit.name) === low(name) && now - hit.at < 15000 ? 'hunt' : null
+    }
+    if (this.duel.fair(name)) return 'duel'
+    if (this.isRival(name) && this.cfg.rival?.attack !== 'never') return 'rival'
+    return null
+  }
+
+  /** Are hits between them part of a game (no hard feelings: no trust lost, no grudge)? */
+  inGame (name) { return Boolean(this.hunt.isTarget(name) || (this.duel.isOpponent(name) && !['asked'].includes(this.duel.state)) || this.isRival(name)) }
+
+  /** Nothing to lose by dying: a duel round, or a hunt with lives to spare. */
+  allIn (name) {
+    if (this.duel.fair(name)) return !this.agent.oneLife?.()
+    return this.hunt.isTarget(name) && !this.hunt.current.lives && !this.agent.oneLife?.()
+  }
+
+  // --------------------------------------------------------------------------------------------------------------
+  // Events
+  // --------------------------------------------------------------------------------------------------------------
+
+  attach (bot) {
+    this.locator = new manhunt.Locator(bot)
+    this.spawnMoves = []
+    this.joined.clear()
+    const host = this.agent.config.server?.host
+    this.noBots = duels.noBots(host)
+    if (this.noBots) this.agent.log.warn(`${host} doesn't allow automated clients, and its anticheat bans by itself: the bot won't fight there. Use your own server or a friend's.`)
+    // A hunter's compass from a plugin points at "spawn", which the plugin keeps moving.
+    bot._client?.on?.('spawn_position', (p) => safe(() => {
+      const at = p.location || p.globalPos?.location || p.globalPos?.position || p.globalPos
+      if (!Number.isFinite(at?.x)) return
+      const last = this.spawnMoves.at(-1)
+      if (last && last.x === at.x && last.z === at.z) return
+      this.spawnMoves.push({ x: at.x, z: at.z, at: Date.now() })
+      if (this.spawnMoves.length > 40) this.spawnMoves.shift()
+    }))
+    bot.on('playerJoined', (p) => { if (p?.username && p.username !== bot.username) this.joined.set(low(p.username), Date.now()) })
+    bot.on('entityDead', (e) => { if (e?.type === 'player' && e.username && e !== bot.entity) this.onPlayerDeath(e.username) })
+    bot.on('message', (msg, position) => { if (position !== 'chat') safe(() => this.onServerLine(msg)) })
+    bot.on('windowOpen', (w) => { if (this.duel.state === 'plugin') this.pickKit(w) })
+  }
+
+  /** What the server says: the dragon is dead, a duels plugin's requests, starts and results. */
+  onServerLine (msg) {
+    const text = msg.toString()
+    if (/^chat\.type\.advancement/.test(msg.translate || '') && /Free the End/i.test(text)) {
+      const by = Object.keys(this.bot.players).find((n) => text.includes(n))
+      this.say(this.hunt.onDragonKilled(by))
+      return
+    }
+    if (this.noBots) return
+    const line = duels.pluginLine(text, Object.keys(this.bot.players))
+    if (!line) return
+    if (line.kind === 'request' && !this.duel.active && !this.hunt.active) {
+      if (this.duelAnswer(line.from).no) return
+      this.duel.accept(line.from, { firstTo: 1, plugin: true })
+      const net = this.agent.network
+      if (Date.now() - (net?.lastInviteAt || 0) < 500) return // its owner's invite: already accepted (network.js)
+      const cmd = clickCommand(safe(() => msg.json) || msg) || `/duel accept ${line.from}`
+      setTimeout(() => safe(() => this.bot.chat(cmd)), 700 + Math.random() * 900)
+      this.agent.log.info(`${line.from} wants a duel (the server's plugin): ${cmd}`)
+    } else if (line.kind === 'start' && this.duel.state === 'plugin') this.duel.go()
+    else if (line.kind === 'end' && this.duel.current?.plugin && this.duel.state === 'round') this.say(this.duel.roundOver(line.winner === this.bot.username ? 'me' : 'them'))
+  }
+
+  /** A duels plugin's kit menu: the kit from the settings, else the first one. */
+  pickKit (w) {
+    const net = this.agent.network
+    const kit = this.cfg.pvp?.kit
+    const first = () => { const l = net?.describeWindow?.(w)?.items?.[0]; return l ? Number(l.split(':')[0]) : null }
+    const slot = safe(() => (kit ? net?.findSlot(kit, w) : null)) ?? safe(first)
+    if (!Number.isFinite(slot)) return
+    setTimeout(() => { if (this.bot.currentWindow === w) Promise.resolve(this.bot.clickWindow(slot, 0, 0)).catch(() => {}) }, 500 + Math.random() * 600)
+  }
+
+  /** Someone died (the death message, or it saw them drop). */
+  onPlayerDeath (name, { cause = '', killer = null } = {}) {
+    const now = Date.now()
+    if (now - (this.fell.get(low(name)) || 0) < 5000) {
+      const f = cause && this.agent.places?.landmarks.lastFallen(name)
+      if (f && !f.cause) f.cause = cause
+      return
+    }
+    this.fell.set(low(name), now)
+    // Where: right in front of it, or not far from where it last saw them. Else it just doesn't know.
+    const seen = this.visible(name)
+    const last = safe(() => this.agent.whereabouts?.of(name, this.dim, { maxAge: MIN }))
+    const pos = seen?.position || (last && Number.isFinite(last.y) ? last : null)
+    if (pos) this.agent.places?.landmarks.onFallen(name, pos, this.dim, cause, { how: seen ? 'seen' : 'near' })
+    if (this.duel.isOpponent(name)) this.say(this.duel.onDeath(name, this.bot.username))
+    if (this.hunt.isTarget(name)) {
+      const by = killer && low(killer) === low(this.bot.username)
+      if (this.hunt.phase === 'hunting') this.agent.memory?.addEvent('hunt', `The manhunt is over: ${name} died${by ? ', and you got them' : ''}.`)
+      this.say(this.hunt.onTargetDeath())
+    }
+  }
+
+  onOwnDeath () {
+    this.say(this.duel.onDeath(this.bot.username, this.bot.username))
+    this.say(this.hunt.onOwnDeath())
+  }
+
+  /** A fight ended (attackTarget). */
+  onFight (d) { if (d?.isPlayer) this.say(this.duel.onFight(d.label, d.outcome)) }
+
+  say (lines, { to = null, now = false } = {}) {
+    for (const l of [].concat(lines || []).filter(Boolean)) this.agent.chat?.send(l, 'reply', { exact: true, now, ...(to ? { whisperTo: to } : {}) })?.catch?.(() => {})
+  }
+
+  /** Something in character about a situation, with plain words to fall back on. */
+  tell (to, situation, whisper, fallback) {
+    return Promise.resolve(this.agent.responder?.sayNaturally(to, situation, whisper, fallback)).catch(() => {})
+  }
+
+  // --------------------------------------------------------------------------------------------------------------
+  // Time passing
+  // --------------------------------------------------------------------------------------------------------------
+
+  /** Twice a second. */
+  tick (now = Date.now()) {
+    const { agent, hunt } = this
+    if (!this.bot?.entity || agent.dead) return
+    this.startSetHunt()
+    if (hunt.active) {
+      const lines = hunt.tick({ now, online: Boolean(this.online(hunt.current.target)) })
+      this.say(lines, { now: true }) // "time's up" is worth nothing after the first hit
+      const e = hunt.active && this.visible(hunt.current.target)
+      if (e) hunt.sighted(e.position, now)
+    }
+    // A plugin's countdown ends in a title ("FIGHT!").
+    const t = this.duel.state === 'plugin' && agent.network?.title
+    if (t && now - t.at < 1500 && /^\s*(?:fight|go|start)!*\s*$/i.test(`${t.text}`)) this.duel.go()
+    // They came into view while it was busy with something else.
+    const cur = agent.executor?.current?.name
+    if (!HANDS_FULL.has(cur) && now - (this.jumpedAt || 0) > 2000 && !agent.reflexes?.busy) {
+      const step = this.huntStep(now) || (this.duel.state === 'round' ? this.duelStep(now) : null)
+      if (step?.action.name === 'attackTarget') {
+        this.jumpedAt = now
+        if (cur) agent.executor.abort('they are right here', { quiet: true })
+        agent.brain?.dropThought?.()
+        agent.brain?.wake?.()
+      }
+    }
+  }
+
+  /** Every couple of seconds, with what it sees. */
+  slowTick (state, now = Date.now()) {
+    if (!this.bot?.entity || this.agent.dead) return
+    const lm = this.agent.places?.landmarks
+    if (lm && !lm.spawn) lm.spawn = { x: Math.floor(this.bot.entity.position.x), y: Math.floor(this.bot.entity.position.y), z: Math.floor(this.bot.entity.position.z), dim: this.dim } // where it started out
+    safe(() => lm.onBiome(state?.world?.biome, this.bot.entity.position, this.dim))
+    safe(() => this.checkStanding(state, now))
+    safe(() => this.askForRoom(now))
+  }
+
+  /** The hunt chosen before it joined starts when the one it hunts is in the world. */
+  startSetHunt () {
+    if (!this.play.is('manhunt') || this.huntSet) return
+    const m = this.cfg.manhunt || {}
+    const want = m.target || this.owners()[0]
+    if (!want) { this.huntSet = true; this.agent.log.warn('Manhunt: nobody to hunt. Set play.manhunt.target (npm run play asks for it).'); return }
+    const target = this.online(want)
+    if (target) this.beginHunt(target, { minutes: m.headStartMinutes, lives: m.lives, limit: m.timeLimitMinutes })
+  }
+
+  beginHunt (target, { minutes, lives, limit, by = '' } = {}) {
+    this.huntSet = true
+    if (this.isProtected(target)) { this.agent.log.warn(`${target} is in behavior.protectedPlayers: no hunt.`); return { ok: false, error: `${target} is protected` } }
+    if (this.agent.config.pvp?.mode === 'never') { this.agent.log.warn('pvp.mode is "never": it can\'t hunt anyone.'); return { ok: false, error: 'pvp.mode is never' } }
+    const m = this.cfg.manhunt || {}
+    const say = this.hunt.start(target, { minutes: minutes ?? m.headStartMinutes ?? 10, lives: this.agent.oneLife?.() ? 1 : lives ?? m.lives ?? 0, limit: limit ?? m.timeLimitMinutes ?? 0, by })
+    this.pausedUntil = 0
+    this.agent.log.info(this.hunt.line())
+    this.agent.memory?.addEvent('hunt', `A manhunt started: you hunt ${target} after a head start of ${minutes ?? m.headStartMinutes ?? 10} minutes.`)
+    this.say(say)
+    return { ok: true }
+  }
+
+  endHunt (result) {
+    this.say(this.hunt.end(result))
+    this.huntSet = true
+    this.askedOff = 0
+    if (['attackTarget', 'trackPlayer'].includes(this.agent.executor?.current?.name)) this.agent.executor.abort('the hunt is over')
+  }
+
+  // --------------------------------------------------------------------------------------------------------------
+  // What to do next (Brain.gameStep)
+  // --------------------------------------------------------------------------------------------------------------
+
+  kit () {
+    const { bot } = this
+    const inv = {}
+    for (const i of bot.inventory?.items?.() || []) inv[i.name] = (inv[i.name] || 0) + i.count
+    const worn = [5, 6, 7, 8].map((s) => bot.inventory?.slots?.[s]?.name).filter(Boolean)
+    const foods = bot.registry?.foodsByName || {}
+    const food = Object.entries(inv).filter(([n]) => foods[n] && !/rotten|spider_eye|poisonous|pufferfish/.test(n)).reduce((a, [, c]) => a + c, 0)
+    return { inv, worn, food }
+  }
+
+  seen (name) { const e = this.visible(name); return e ? { id: e.id, distance: e.position.distanceTo(this.bot.entity.position) } : null }
+
+  step (now = Date.now()) {
+    const s = this.huntStep(now) || this.duelStep(now) || this.rivalStep(now)
+    if (!s) return null
+    // The same thing failed a moment ago: a breath before the next try, not ten tries a second.
+    const a = this.agent.memory?.actions?.at(-1)
+    if (a && !a.ok && a.action === s.action.name && now - a.at < 1500) return this.make({ name: 'wait', args: { seconds: 1 } }, s.thought)
+    return s
+  }
+
+  make (action, thought, emotion = 'determined') { return { source: 'game', thought, emotion, emotionIntensity: 7, action } }
+
+  huntStep (now = Date.now()) {
+    const h = this.hunt
+    if (h.phase !== 'hunting' || now < this.pausedUntil || !this.online(h.current.target)) return null
+    const m = h.move({ now, visible: this.seen(h.current.target), health: this.bot.health, hunger: this.bot.food, ...this.kit() })
+    return m ? this.make({ name: m.name, args: m.args }, m.why) : null
+  }
+
+  duelStep (now = Date.now()) {
+    const d = this.duel
+    if (!d.active) { this.offerDuel(now); return null }
+    const { food } = this.kit()
+    const m = d.move({ now, visible: this.seen(d.current.opp), online: Boolean(this.online(d.current.opp)), known: this.agent.whereIs ? Boolean(safe(() => this.agent.whereIs(d.current.opp))) : true, health: this.bot.health, food: this.bot.food, hasFood: food > 0 })
+    if (!m) return null
+    this.say(m.say)
+    return m.action ? this.make(m.action, m.why) : null
+  }
+
+  /** In PvP mode it asks for a fight too, when one of them is about and it's ready. */
+  offerDuel (now) {
+    if (!this.play.is('pvp') || this.noBots || this.hunt.active || now - (this.offeredAt || this.agent.sessionStart || 0) < 12 * MIN || now - (this.duel.lastOver?.at || 0) < 4 * MIN) return
+    const who = (this.cfg.pvp?.opponents?.length ? this.cfg.pvp.opponents : this.owners()).map((n) => this.online(n)).find((n) => n && this.visible(n))
+    if (!who || this.bot.health < 18 || this.agent.dangerLevel?.() !== 'none' || !manhunt.geared(this.kit().inv, this.kit().worn).ok) return
+    this.offeredAt = now
+    this.say(this.duel.offer(who, { firstTo: this.cfg.pvp?.firstTo || 3, until: this.untilFor(this.cfg.pvp?.until) }))
+  }
+
+  /** Rival mode: goes for them when it likes its chances (attack "ready"), or on sight. */
+  rivalStep (now = Date.now()) {
+    const how = this.cfg.rival?.attack || 'ready'
+    if (!this.play.is('rival') || how === 'never' || this.agent.config.pvp?.mode === 'never') return null
+    const { bot } = this
+    const foe = this.rivals().map((n) => this.visible(n)).filter((e) => e && !this.isProtected(e.username)).sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position))[0]
+    if (!foe || foe.position.distanceTo(bot.entity.position) > 24) return null
+    const fight = () => this.make({ name: 'attackTarget', args: { entityId: foe.id, maxSeconds: 60, rival: true, until: 'death' } }, `${foe.username} and I have a score to settle.`)
+    const truce = this.agent.brain?.truces?.get(foe.username)
+    if (truce && now - truce < 10 * MIN) return null
+    if (this.rivalFight && this.rivalFight.name === foe.username && now < this.rivalFight.until) return bot.health >= 8 ? fight() : null
+    if (now < (this.rivalRest || 0)) return null
+    const { inv, worn } = this.kit()
+    if (how === 'ready') {
+      const g = manhunt.geared(inv, worn)
+      const prof = this.agent.intelligence.combatProfile()
+      const bold = combat.boldness({ own: combat.ownPower(bot), opp: combat.opponentPower(foe), skill: prof.skill, level: prof.level, health: bot.health })
+      // No sport in someone with nothing on them.
+      const bare = !(foe.equipment || []).some((i) => i?.name)
+      if (!g.ok || g.armour < 2 || bot.health < 16 || bold < 0 || bare) return null
+      if (Math.random() > 0.5 + bold * 0.5) { this.rivalRest = now + 3 * MIN; return null } // not today
+    } else if (bot.health < 10) return null
+    this.rivalRest = now + 8 * MIN
+    this.rivalFight = { name: foe.username, until: now + 2 * MIN }
+    if (Math.random() < 0.6) this.say(pick(TAUNTS))
+    return fight()
+  }
+
+  /** What trackPlayer has to go on (manhunt.leads): what a player at the keyboard could know, nothing more. */
+  trail (name) {
+    const { agent } = this
+    const key = low(name)
+    const t = this.hunt.isTarget(name) ? this.hunt : (this.tracks.has(key) ? this.tracks : this.tracks.set(key, { last: null, searched: [], spin: 0 })).get(key)
+    const me = () => this.bot.entity.position
+    const marks = agent.places?.landmarks
+    const inDim = (p) => (p && (!p.dim || p.dim === this.dim) ? p : null)
+    const view = () => {
+      const w = safe(() => agent.whereabouts?.of(name, this.dim, { maxAge: 10 * MIN }))
+      const seen = this.visible(name)
+      if (seen && t !== this.hunt) t.last = { pos: { x: seen.position.x, y: seen.position.y, z: seen.position.z }, at: Date.now(), vel: null }
+      const uuid = this.bot.players[this.online(name)]?.uuid
+      const f = inDim(marks?.lastFallen(name))
+      const said = this.claims.get(key)
+      return {
+        me: me(), seen: t.last || (w ? { pos: { x: w.x, y: w.y ?? me().y, z: w.z }, at: w.at } : null),
+        locator: this.locator.read(uuid, me()), compass: manhunt.compassHeading({ items: this.bot.inventory.slots.filter(Boolean), spawnMoves: this.spawnMoves, me: me(), dim: this.dim }),
+        said: inDim(said), died: f ? { x: f.x, y: f.y, z: f.z, at: f.at } : null,
+        base: inDim(marks?.marks?.find((m) => m.kind === 'base' && low(m.by) === key)), spawn: inDim(marks?.spawn), searched: t.searched
+      }
+    }
+    return {
+      visible: () => this.visible(name),
+      online: () => Boolean(this.online(name)),
+      leads: () => manhunt.leads(view()),
+      spiral: () => manhunt.searchPoint(t.searched.at(-1) || t.last?.pos || inDim(marks?.spawn) || me(), t.spin++),
+      nothing: (pos) => { t.searched.push({ x: pos.x, z: pos.z, at: Date.now() }); if (t.searched.length > 24) t.searched.shift() }
+    }
+  }
+
+  // --------------------------------------------------------------------------------------------------------------
+  // Chat. Text here is plain English already (slang.plain).
+  // --------------------------------------------------------------------------------------------------------------
+
+  /** Every line anyone says, meant for it or not: where people live, where they say they are. */
+  overhear (name, text) {
+    const { agent } = this
+    const marks = agent.places?.landmarks
+    if (!marks || !this.bot?.entity) return
+    const here = this.bot.entity.position
+    const resolve = (q) => agent.places.resolve(q, here, this.dim, { speaker: name })
+    const p = placeFromText(text)
+    if (p) {
+      const pos = this.spotOf(p.where, name, resolve)
+      if (pos) {
+        const mine = p.owner === 'speaker'
+        marks.mark(p.name, p.kind, pos, this.dim, { by: mine || p.kind === 'named' ? name : null })
+        agent.memory?.addEvent('place', `${name} told you ${p.kind === 'named' ? `this place is called ${p.name}` : `where ${mine ? 'their' : 'the shared'} ${p.name} is`}. You'll remember.`)
+        agent.learning?.markDirty?.()
+        if (p.kind === 'base' && this.pendingRoom && low(this.pendingRoom) === low(name)) { this.pendingRoom = null; this.home.moveIn(name, pos, this.dim) }
+        if (p.kind === 'base' && !mine && this.home.group && this.home.group.x === null) this.settleGroup(pos)
+      }
+    }
+    if (this.hunt.isTarget(name) || this.tracks.has(low(name)) || this.duel.isOpponent(name)) {
+      const w = /\b(?:i am|at|near|by|over|in|coords?|come)\b/.test(text) && safe(() => whereAnswer(text, { resolve, coords: agent.coordsKnown() }))
+      if (w?.pos) {
+        this.claims.set(low(name), { ...w.pos, dim: this.dim, label: w.label, at: Date.now() })
+        if (this.duel.isOpponent(name)) agent.whereabouts?.note(name, w.pos, this.dim, { how: 'told', label: w.label || '' })
+      }
+    }
+  }
+
+  /** "here" / coordinates / "by the village" → a position, when it can tell. */
+  spotOf (where, name, resolve) {
+    if (where === 'here') return this.visible(name)?.position || null
+    if (typeof where === 'object' && where) return this.agent.coordsKnown() ? { x: where.x, y: where.y ?? 64, z: where.z } : null
+    return resolve(String(where || ''))
+  }
+
+  /**
+   * A line meant for it that belongs to the game going on, or starts one. Answered on the spot, before the model.
+   * @returns {boolean} true when that was all there is to it
+   */
+  onChat (name, text, { whisper = false, addressed = true } = {}) {
+    const { agent, hunt, duel } = this
+    const now = Date.now()
+    const boss = agent.social?.role(name) === 'owner'
+    const to = whisper ? name : null
+    // --- The manhunt
+    if (hunt.active && (boss || hunt.isTarget(name))) {
+      if (HUNT_OFF.test(text)) { this.endHunt('off'); return true }
+      if (hunt.isTarget(name)) {
+        if (this.askedOff && now - this.askedOff < 45000) {
+          if (YES.test(text) || /\boff\b/.test(text)) { this.endHunt('off'); return true }
+          if (NO.test(text) || /\bbreak\b/.test(text)) {
+            const rest = /\bbreak\b/.test(text)
+            this.askedOff = 0
+            this.pausedUntil = rest ? now + 2 * MIN : 0
+            this.say(rest ? 'ok 2 min break' : pick(['ok, run', 'then run']), { to })
+            return true
+          }
+        }
+        if (hunt.phase === 'hunting' && GIVE_UP.test(text)) { this.endHunt('caught'); return true }
+        if (BREAK.test(text)) {
+          this.pausedUntil = now + 45000
+          this.askedOff = now
+          if (['attackTarget', 'trackPlayer'].includes(agent.executor?.current?.name)) agent.executor.abort(`${name} called a break`)
+          this.say(pick(['ok holding. want the hunt off, or just a break?', 'pausing. call it off or just a break?']), { to })
+          return true
+        }
+      }
+    }
+    // --- Duels
+    const cue = duels.read(text)
+    if (duel.isOpponent(name) || (cue?.kind === 'rematch' && addressed)) {
+      const r = duel.onChat(name, cue || (duel.active && /^(?:stop|enough|truce|okay stop|please stop)\b/.test(text) ? { kind: 'stop' } : null))
+      if (r.handled) {
+        if (r.stopFight && ['attackTarget', 'faceOff'].includes(agent.executor?.current?.name)) agent.executor.abort('the duel is over')
+        this.say(r.say, { to })
+        agent.brain?.dropThought?.()
+        agent.brain?.wake?.()
+        return true
+      }
+    }
+    if (cue?.kind === 'challenge' && addressed) return this.challenged(name, cue, whisper)
+    // "again" right after a manhunt.
+    const was = hunt.history.at(-1)
+    if (!hunt.active && was && low(was.target) === low(name) && now - was.at < 3 * MIN && /^(?:again|rematch|one more|another (?:round|one)|run it back)\b/.test(text)) {
+      this.beginHunt(this.online(name) || name, { by: name })
+      return true
+    }
+    // --- "hunt me", "lets do a manhunt, 5 min head start": only the one who wants to be hunted can start one here
+    if (addressed && !hunt.active && !this.noBots && HUNT_ME.test(text) && /\b(?:hunt me|let'?s|want to|wanna|play|do|start|down for|up for|try)\b/.test(text) && !/\b(?:how|was|were|did|yesterday|last|video|not|never)\b/.test(text)) {
+      if (!boss && (agent.social.isHostile(name) || agent.social.profile(name).affinity < 35)) return false
+      const m = text.match(/\b(\d{1,3}) ?(?:m|min|mins|minutes?)\b/)
+      const l = text.match(/\b(\d{1,2}|one|two|three|five) (?:lives|life)\b/)
+      const n = l ? Number(l[1]) || { one: 1, two: 2, three: 3, five: 5 }[l[1]] : undefined
+      this.beginHunt(this.online(name) || name, { minutes: m ? Number(m[1]) : undefined, lives: n, by: name })
+      return true
+    }
+    return false
+  }
+
+  untilFor (want) { return this.agent.oneLife?.() ? 'low' : want === 'death' ? 'death' : 'low' }
+
+  /** Would it duel this player? { no: reason } or {}. */
+  duelAnswer (name) {
+    const { agent } = this
+    const list = this.cfg.pvp?.opponents || []
+    if (this.noBots) return { no: 'the server does not allow it' }
+    if (agent.config.pvp?.allowSparring === false || agent.config.pvp?.mode === 'never') return { no: "you don't do duels" }
+    if (this.isProtected(name)) return { no: 'you would never raise a hand against them' }
+    if (this.play.is('pvp')) return !list.length || list.some((n) => low(n) === low(name)) || agent.social.role(name) === 'owner' ? {} : { no: "you're only fighting the people you came to fight" }
+    if (agent.social.role(name) === 'owner') return {}
+    if (agent.social.isHostile(name)) return { no: "you don't trust them to stop when it's over" }
+    return agent.social.profile(name).affinity >= 38 ? {} : { no: "you don't like them enough to give them the fun" }
+  }
+
+  challenged (name, cue, whisper) {
+    const { agent, duel, hunt } = this
+    const who = this.online(name) || name
+    if (duel.active || hunt.phase === 'hunting') { this.tell(name, `${name} wants a duel, but you're busy with ${duel.active ? `a duel with ${duel.current.opp}` : 'the manhunt'}. Say after this one, in a few words.`, whisper, ['after this one', 'one sec, busy']); return true }
+    const a = this.duelAnswer(name)
+    if (a.no) { this.tell(name, `${name} wants to duel you. You're not going to: ${a.no}. Turn them down in a few words, in character.`, whisper, ['nah not today', 'im good']); return true }
+    if (agent.dangerLevel?.() === 'high') { this.tell(name, `${name} wants a duel, but you're in danger right now. Say in a sec.`, whisper, ['gimme a sec, busy']); return true }
+    const p = this.cfg.pvp || {}
+    const firstTo = cue.firstTo || (this.play.is('pvp') ? p.firstTo || 3 : 1)
+    const until = this.untilFor(cue.until || p.until)
+    const plugin = Boolean(agent.network?.commands?.includes('duel'))
+    this.say(duel.accept(who, { firstTo: plugin ? 1 : firstTo, until, plugin }), { to: whisper ? name : null })
+    agent.memory?.addEvent('duel', `${who} challenged you to a duel and you said yes (first to ${plugin ? 1 : firstTo}).`)
+    if (plugin) { const c = `/duel ${who}`; agent.log.info(`Duel through the server's plugin: ${c}`); setTimeout(() => safe(() => this.bot.chat(c)), 800) } else {
+      const cur = agent.executor?.current?.name
+      if (cur && !HANDS_FULL.has(cur)) agent.executor.abort('a duel', { quiet: true })
+      agent.brain?.dropThought?.()
+      agent.brain?.wake?.()
+    }
+    return true
+  }
+
+  /**
+   * What was said to it, once they've finished typing: things to do later, a place to live. Before the model reads it.
+   * @returns {Promise<boolean>} true when it has been answered
+   */
+  async hear (name, text, { whisper = false, message = text } = {}) {
+    const { agent } = this
+    if (this.askedRoom && low(this.askedRoom.name) === low(name) && Date.now() - this.askedRoom.at < 2 * MIN) {
+      this.askedRoom = null
+      if (YES.test(text)) return this.housing(name, { kind: 'room', here: /\bhere\b/.test(text) }, { whisper, message })
+    }
+    // "where's your place?" answered: coordinates, "by the village", "here".
+    if (this.pendingRoom && low(this.pendingRoom) === low(name) && (Date.now() - this.pendingAt < 5 * MIN || /\bmy (?:place|house|base|home)\b/.test(text))) {
+      const here = /^(?:(?:it'?s |its |it is |my (?:place|house|base) is )?(?:right |just |over )*here|this is it|im (?:at it|there|home)|i'?m (?:at it|there|home))\b/.test(text)
+      const seen = here ? this.visible(name)?.position : null
+      if (here && !seen) {
+        await this.tell(name, `${name} says their place is right where they are, but you can't see them. Ask for coordinates or something you'd recognise.`, whisper, ['cant see you, got coords? or whats it near', 'i dont see you, whats it next to?'])
+        return true
+      }
+      const pos = here ? seen : safe(() => whereAnswer(text, { resolve: (q) => agent.places.resolve(q, this.bot.entity.position, this.dim, { speaker: name }), coords: agent.coordsKnown() }))?.pos
+      if (pos) {
+        this.pendingRoom = null
+        const at = { x: pos.x, y: pos.y ?? this.bot.entity.position.y, z: pos.z }
+        agent.places.landmarks.mark('base', 'base', at, this.dim, { by: name })
+        this.home.moveIn(name, at, this.dim)
+        agent.learning?.markDirty?.()
+        await this.tell(name, `${name} told you where their place is ("${message}"), and you're moving in with your bed. Say ok, on your way when you have a bed.`, whisper, ['ok ill come by with my bed', 'nice, omw once i got a bed'])
+        return true
+      }
+    }
+    // "nvm" takes back the last thing they asked, also when it's already on it.
+    const task = standing.takesBack(text) && (agent.tasks.tasks || []).filter((x) => low(x.from) === low(name)).sort((a, b) => b.createdAt - a.createdAt)[0]
+    if (task && task.createdAt >= (this.standing.of(name).at(-1)?.at || 0)) {
+      agent.tasks.cancel(task.id, name)
+      agent.brain?.dropThought?.()
+      await this.tell(name, `${name} took back what they asked ("${task.description}"): you stop doing it. Say ok briefly.`, whisper, ['ok', 'alright', 'k no worries'])
+      return true
+    }
+    if (/\b(?:never ?mind|forget (?:about|it)|cancel|do not bother)\b/.test(text) && this.standing.of(name).length) {
+      const e = this.standing.cancel(name, text)
+      if (e) {
+        agent.learning?.markDirty?.()
+        await this.tell(name, `${name} took back what they asked before ("${e.said || e.rest}"). Say ok briefly.`, whisper, ['ok', 'alright, forgotten'])
+        return true
+      }
+    }
+    const talk = household.homeTalk(text)
+    if (talk && await this.housing(name, talk, { whisper, message })) return true
+    const later = standing.parse(text, { findItem: (t) => standing.itemFor(this.bot.registry, t) })
+    if (later) return this.askedForLater(name, later, { text, whisper, message })
+    return false
+  }
+
+  // --------------------------------------------------------------------------------------------------------------
+  // Requests for later (standing.js)
+  // --------------------------------------------------------------------------------------------------------------
+
+  async askedForLater (name, later, { whisper, message }) {
+    const { agent } = this
+    const { social, tasks, personality } = agent
+    const p = social.profile(name)
+    const req = standing.requestOf(later, { from: name, findItem: (t) => standing.itemFor(this.bot.registry, t) })
+    const w = standing.willing({
+      affinity: p.affinity, hostile: social.isHostile(name), role: social.role(name), effort: req.effort, risk: req.risk,
+      helpful: personality.helpfulness ?? 0.6, obey: tasks.mayInstruct(name) ? tasks.obedienceFor(name) : 0, valuable: req.valuable
+    })
+    const when = standing.whenText(later.when, later.repeat)
+    agent.log.info(`For later from ${name}: "${message}" → ${w.yes ? `keeps it (${when})` : 'no'} (${w.why})`)
+    if (!w.yes) { await this.refuse(name, req, w.why, { whisper, message }); return true }
+    const now = Date.now()
+    const have = later.when.type === 'have' ? this.count(later.when.item) : 0
+    this.standing.add(name, later, { said: message, req, now, base: have >= later.when.count ? 0 : have })
+    if (later.when.type === 'stock') this.wantShare = true
+    social.noteRequest?.(name)
+    agent.memory?.addEvent('promise', `${name} asked: "${message}". You said yes and you'll remember (${when}).`)
+    agent.learning?.markDirty?.()
+    await this.tell(name, `${name} asked: "${message}". You'll do it: ${when}. You won't forget it. Say so in a few words, without repeating it all.`, whisper, ['ok will do', 'yep ill remember', 'got you'])
+    return true
+  }
+
+  /** Not doing it, and why, the way it would say that to this person. */
+  refuse (name, req, why, { whisper, message }) {
+    const { agent } = this
+    agent.memory?.addEvent('refused', `You turned down ${name}: ${req.description} (${why})`)
+    const cold = this.coldAnswer(name, req)
+    return this.tell(name, `${name} asked: "${message}". ${cold || `You're NOT doing it (${why}). Turn it down the way a real person would, short, without a lecture.`}`, whisper, cold ? ['nah', 'not for you', 'after everything? no'] : ['nah not really', 'cant, sorry'])
+  }
+
+  /** What to answer someone it has fallen out with (standing.standoff), or null when it hasn't. */
+  coldAnswer (name, req) {
+    const { social, personality } = this.agent
+    const p = social.profile(name)
+    const hostile = social.isHostile(name)
+    if (!hostile && p.affinity >= 28) return null
+    return standing.standoff({ name, notes: p.notes, stats: p.stats, hostile, affinity: p.affinity, trust: p.trust }, req, { forgiving: personality.forgiveness ?? 0.5 }).text
+  }
+
+  count (item) {
+    const { inv, food } = this.kit()
+    return item === 'food' ? food : Object.entries(inv).filter(([n]) => n === item || n.endsWith(`_${item}`)).reduce((a, [, c]) => a + c, 0)
+  }
+
+  /** What is in the chest it keeps for people (as it last saw it): {name: n}; null when there is none. */
+  stock () {
+    const c = this.home.chest('share', this.bot.entity.position, this.dim)
+    if (!c) return null
+    return this.agent.containers?.records?.[`${c.x},${c.y},${c.z}`]?.contents || {}
+  }
+
+  checkStanding (state, now = Date.now()) {
+    if (!this.standing.list.length || this.doingLater || this.hunt.phase === 'hunting' || this.duel.active) return
+    const { agent, bot } = this
+    if (agent.dangerLevel?.() === 'high') return
+    const { inv, food } = this.kit()
+    const foods = bot.registry?.foodsByName || {}
+    const sees = [...Object.keys(state?.nearbyBlocks || {}), ...(state?.nearbyEntities || []).filter((e) => !e.perceived).map((e) => e.name),
+      ...agent.places.seen.filter((x) => now - x.at < 5000 && x.dim === this.dim).map((x) => x.kind)].filter(Boolean)
+    const due = this.standing.due({
+      now, time: bot.time?.timeOfDay, inv, foodCount: food, joined: this.joined, sees, stock: this.stock(), isFood: (n) => Boolean(foods[n]),
+      online: new Set(Object.keys(bot.players).filter((n) => n !== bot.username).map((n) => n.toLowerCase())),
+      idle: !agent.tasks.active() && !agent.brain?.obtain && !agent.brain?.seek
+    })
+    // One at a time; a job waits for the job it's on, a message doesn't.
+    const e = due.find((x) => x.act === 'say') || (agent.tasks.active() ? null : due[0])
+    if (!e) return
+    this.doingLater = true
+    this.doLater(e, now).catch((err) => agent.log.debug?.(`for later: ${err.message}`)).finally(() => { this.doingLater = false })
+  }
+
+  async doLater (e, now = Date.now()) {
+    const { agent } = this
+    const { social, tasks } = agent
+    const name = this.online(e.from) || e.from
+    agent.learning?.markDirty?.()
+    // A lot can happen between asking and now.
+    if (social.isHostile(name) || (social.profile(name).affinity < 28 && social.role(name) !== 'owner')) {
+      this.standing.done(e.id, { now, drop: true })
+      agent.memory?.addEvent('promise', `You had said you'd do this for ${name}: "${e.said}". Not any more, after what happened between you.`)
+      return
+    }
+    this.standing.done(e.id, { now })
+    agent.log.info(`Time for what ${name} asked: "${e.said}"`)
+    if (e.act === 'say') return this.tellLater(name, e)
+    if (e.when.type === 'stock') {
+      const item = e.when.item
+      agent.brain.startObtain(item, e.when.count)
+      if (agent.brain.obtain) agent.brain.obtain.after = { source: 'task', thought: `Restocking the chest for ${name}.`, emotion: 'content', emotionIntensity: 4, action: { name: 'stockChest', args: { use: 'share', itemName: item, count: e.when.count } } }
+      agent.memory?.addEvent('promise', `The shared chest is running low on ${nice(item)}: you get more, as ${name} asked.`)
+      return
+    }
+    let req = { ...e.req }
+    if (!['give_item', 'gather', 'craft', 'come', 'follow', 'attack', 'protect'].includes(req.kind)) {
+      const plan = await agent.responder?.planRequest(name, req, e.rest || e.said).catch(() => null)
+      if (plan) req = { ...req, plan, planSource: plan.source, asked: e.rest || e.said }
+    }
+    const norm = tasks.normalize(name, req)
+    tasks.accept(name, { outcome: 'comply', chance: 1, reason: '', sideEffects: [], req: norm, commitCount: norm.count })
+    if (this.online(name)) await this.tell(name, `Earlier ${name} asked you: "${e.said}". The moment has come (${standing.whenText(e.when, e.repeat, now)}) and you're getting on it now. Tell them in a few words.`, false, ['hey, getting on that thing you asked', 'remember what you asked? on it'])
+  }
+
+  /** A message it promised: a reminder, something it was to look out for, what it did while they were away. */
+  tellLater (name, e) {
+    const { agent } = this
+    if (e.when.type === 'see') {
+      const w = e.when.what
+      const s = agent.places.seen.filter((x) => x.dim === this.dim && Date.now() - x.at < 15000 && (x.kind.includes(w) || w.includes(x.kind.replace(/^an? /, '')))).at(-1)
+      const where = s ? agent.places.directions(s, this.bot.entity.position, { coords: agent.coordsKnown() }).replace(/^(\d+ blocks [a-z-]+)/, '$1 of me') : 'right here'
+      const spot = s && agent.places.landmarks.spot(s, this.dim, { me: this.bot.entity.position, coords: agent.coordsKnown() })
+      return this.tell(name, `${name} asked you to tell them when you see ${w}. You see one now: ${where}${spot ? ` (${spot})` : ''}. Tell them, with where it is.`, false, [`hey found ${/^[aeiou]/.test(w) ? 'an' : 'a'} ${w}, ${spot || where}`])
+    }
+    const did = e.when.type === 'join' || /\b(?:update|status|report|what you|how it)\b/.test(`${e.rest} ${e.said}`.toLowerCase())
+    const lately = did ? (agent.memory?.events || []).slice(-6).map((x) => x.text).join(' ') : ''
+    return this.tell(name, `Earlier ${name} asked you: "${e.said}". Now is the time: tell them${e.rest ? ` (${e.rest})` : ''}.${did ? ` What you've been up to: ${lately || 'not much'} Your goal: ${agent.memory?.goal || 'none'}.` : ''} One short message.`, false, [e.rest ? `hey, reminder: ${e.rest}` : 'hey, you wanted me to tell you'])
+  }
+
+  // --------------------------------------------------------------------------------------------------------------
+  // Living together (household.js)
+  // --------------------------------------------------------------------------------------------------------------
+
+  /** An offer to live with someone, a base for the group, or being shown the door. True when answered. */
+  async housing (name, talk, { whisper, message }) {
+    const { agent } = this
+    const { social, places } = agent
+    const p = social.profile(name)
+    const base = this.cfg.server?.base || 'auto'
+    const here = this.bot.entity.position
+    const spot = (kind) => {
+      const m = places?.landmarks.marks.find((x) => x.kind === 'base' && x.dim === this.dim && (kind === 'room' ? low(x.by) === low(name) : !x.by))
+      return m || (talk.here ? this.visible(name)?.position : null) || null
+    }
+    if (talk.kind === 'evict') {
+      const was = this.home.leave(name)
+      if (!was) return false
+      if (places?.home && Math.hypot(places.home.x - here.x, places.home.z - here.z) < 1e6 && !places.home.own) { places.home = null; places.bed = null }
+      agent.memory?.addEvent('home', `${name} wants you out of ${was === 'room' ? 'their place' : 'the shared base'}: you'll make your own.`)
+      await this.tell(name, `${name} told you: "${message}". You're moving out and will make your own place. Say so in a few words, going by how you feel about them.`, whisper, ['ok, ill get my own place', 'fine, moving out'])
+      return true
+    }
+    const no = social.isHostile(name) ? 'after what they did you would not sleep under one roof with them' : p.affinity < 42 ? "you don't know or like them well enough for that" : base === 'own' ? 'you want a place of your own (you can still help them and visit)' : null
+    if (no) { await this.tell(name, `${name} said: "${message}". You'd rather not: ${no}. Say so kindly or coolly, going by how you feel about them, in a few words.`, whisper, ['thanks but i like my own place', 'im good, got my own thing going']); return true }
+    if (talk.kind === 'room') {
+      const own = places?.home && !this.home.room && (agent.builder?.history || []).length > 0
+      if (own && base !== 'join' && p.affinity < 80) { await this.tell(name, `${name} offered you a place to live ("${message}"). You already have your own house and like it. Thank them; you'll come by.`, whisper, ['thanks! i got my own place but ill visit']); return true }
+      const at = spot('room')
+      if (!at) {
+        this.pendingRoom = name
+        this.pendingAt = Date.now()
+        await this.tell(name, `${name} offered you a place to live ("${message}"). You'd like that, but you don't know where it is. Say yes and ask where.`, whisper, ['yeah id love that, wheres your place?'])
+        return true
+      }
+      this.home.moveIn(name, at, this.dim)
+      agent.memory?.addEvent('home', `${name} said you can live with them. You'll put your bed there.`)
+      await this.tell(name, `${name} offered you a place to live ("${message}"). You're happy to: you'll bring your bed. Say so in a few words.`, whisper, ['yes! ill bring my bed', 'for real? moving in then'])
+    } else {
+      const at = spot('group')
+      this.home.joinGroup(name, null, this.dim)
+      if (at) this.settleGroup(at)
+      agent.memory?.addEvent('home', `${name} wants to build a base together, and you're in.`)
+      await this.tell(name, `${name} said: "${message}". You're in: you'll live there too, bring materials and help build.${at ? '' : ' You don\'t know where yet: ask.'} A few words.`, whisper, at ? ['im in', 'lets go, ill bring wood'] : ['im in, where?', 'yes. where are we building?'])
+    }
+    agent.learning?.markDirty?.()
+    return true
+  }
+
+  settleGroup (pos) {
+    const { agent } = this
+    Object.assign(this.home.group, { x: Math.floor(pos.x), y: Math.floor(pos.y ?? 64), z: Math.floor(pos.z), dim: this.dim })
+    agent.places.landmarks.mark('base', 'base', pos, this.dim, { by: null })
+    if (!agent.places.home) agent.places.setHome(this.home.group, this.dim)
+  }
+
+  /** A companion without a home asks its friend, once, whether it can put its bed there. */
+  askForRoom (now) {
+    const { agent } = this
+    if (this.askedOnce || !this.play.is('companion', 'server') || this.cfg.server?.base !== 'join' || this.home.room || this.home.group || agent.places.home) return
+    if (now - (agent.sessionStart || now) < 6 * MIN || agent.dangerLevel?.() !== 'none') return
+    const who = this.owners().map((o) => this.online(o)).find((n) => n && this.visible(n))
+    if (!who) return
+    this.askedOnce = true
+    this.askedRoom = { name: who, at: now }
+    this.tell(who, `You have no place of your own yet and would like to live with ${who}. Ask whether you can put your bed at their place, in a few words.`, false, ['can i put my bed at your place?'])
+  }
+
+  /** For strategy.options. */
+  view () {
+    const { bot } = this
+    const h = this.home
+    const here = bot.entity.position
+    const cfg = this.cfg.server || {}
+    const sharing = cfg.shareChests !== false && !this.hunt.active && (this.play.is('server', 'companion') || Boolean(h.group) || Boolean(this.wantShare))
+    return {
+      sharing, share: h.chest('share', here, this.dim), borrow: h.chest('borrow', here, this.dim),
+      room: h.room && h.room.dim === this.dim ? h.room : null, group: h.group, joined: Boolean(h.room || h.group || this.pendingRoom) || cfg.base === 'join',
+      sign: household.signFor(this.kit().inv, bot.registry)
+    }
+  }
+
+  // --------------------------------------------------------------------------------------------------------------
+  // Prompts and commands
+  // --------------------------------------------------------------------------------------------------------------
+
+  /** What kind of player it is here (for the fixed part of the prompts: it hardly ever changes). */
+  modeLines () { return modes.promptLines(this.play.mode, { owner: this.owners()[0] || 'your owner', play: this.cfg }) }
+
+  /** What is going on in all this right now (state.playing). */
+  promptLines () {
+    return [this.hunt.line(), this.duel.line(), this.home.line(),
+      ...(this.standing.list.length ? [`Promised for later: ${this.standing.lines(4).join('; ')}.`] : [])].filter(Boolean)
+  }
+
+  /** What matters when talking to this person. */
+  notesFor (name) {
+    const promised = this.standing.lines(4, name)
+    return [this.hunt.line(), this.duel.line(), this.duel.recordLine(name), this.home.line(), promised.length ? `You promised ${name}: ${promised.map((l) => l.replace(/^[^:]+: /, '')).join('; ')}` : ''].filter(Boolean)
+  }
+
+  /** !play, !hunt, !duel, !share, !requests. Returns the answer, or null for a command it doesn't know. */
+  command (cmd, rest, username) {
+    const word = String(rest[0] || '').toLowerCase()
+    switch (cmd) {
+      case 'play': {
+        if (!word) return `playing as: ${this.play.mode} (${modes.ABOUT[this.play.mode]}). modes: ${modes.MODES.join(', ')}`
+        const r = this.play.set(word)
+        if (!r.ok) return r.error
+        this.agent.learning?.markDirty?.()
+        if (r.mode === 'manhunt') { this.huntSet = false; return `manhunt it is. target: ${this.cfg.manhunt?.target || this.owners()[0] || 'nobody set (!hunt <player>)'}` }
+        if (this.hunt.active) this.endHunt('off')
+        return `ok, from now on: ${r.mode} (${r.about}).`
+      }
+      case 'hunt': {
+        if (!word || word === 'status') return this.hunt.line() || `no hunt on. ${this.hunt.history.length ? `last one: ${this.hunt.history.at(-1).target}, ${this.hunt.history.at(-1).result}` : 'usage: hunt <player> [minutes] | off'}`
+        if (['off', 'stop', 'end', 'cancel'].includes(word)) { if (!this.hunt.active) return 'no hunt on.'; this.endHunt('off'); return 'hunt called off.' }
+        const target = this.online(word === 'me' ? username : rest[0])
+        if (!target) return `${rest[0]} isn't online.`
+        const min = Number(rest[1])
+        const r = this.beginHunt(target, { minutes: Number.isFinite(min) ? min : undefined, by: username })
+        return r.ok ? `hunting ${target}, head start ${Number.isFinite(min) ? min : this.cfg.manhunt?.headStartMinutes ?? 10} min. "hunt off" ends it.` : r.error
+      }
+      case 'duel': {
+        if (!word || word === 'score') return this.duel.active ? this.duel.score() : `no duel on. usage: duel <player> [first to] | off${this.duel.recordLine(username) ? `. ${this.duel.recordLine(username)}` : ''}`
+        if (['off', 'stop', 'end', 'cancel'].includes(word)) { if (!this.duel.active) return 'no duel on.'; this.say(this.duel.over(Date.now(), 'off')); if (this.agent.executor?.current?.name === 'attackTarget') this.agent.executor.abort('duel called off'); return 'ok.' }
+        const target = this.online(word === 'me' ? username : rest[0])
+        if (!target) return `${rest[0]} isn't online.`
+        const a = this.duelAnswer(target)
+        if (a.no) return `no duel: ${a.no}.`
+        const n = Number(rest[1]) || this.cfg.pvp?.firstTo || 3
+        if (low(target) === low(username)) { this.challenged(target, { kind: 'challenge', firstTo: n }, false); return 'ok.' }
+        this.say(this.duel.offer(target, { firstTo: n, until: this.untilFor(this.cfg.pvp?.until) }))
+        return `asked ${target}.`
+      }
+      case 'share': {
+        const use = word === 'borrow' ? 'borrow' : 'share'
+        const c = this.home.chest(use, this.bot.entity.position, this.dim)
+        this.agent.brain.queueAction({ name: c ? 'stockChest' : 'setUpChest', args: { use } }, `${username} wants a shared chest`)
+        return c ? `putting what i can spare in the ${use === 'share' ? 'FREE' : 'BORROW'} chest.` : `setting up a ${use === 'share' ? 'FREE' : 'BORROW'} chest (needs a chest and a sign).`
+      }
+      case 'requests': case 'promises': {
+        if (word === 'drop' || word === 'clear') {
+          const id = Number(rest[1])
+          if (Number.isFinite(id)) return this.standing.done(id, { drop: true }) ? 'dropped.' : 'no such number.'
+          this.standing.list = []
+          return 'dropped everything promised for later.'
+        }
+        return this.standing.list.length ? this.standing.list.slice(-6).map((e) => `#${e.id} ${this.standing.lines(1, e.from) && `${e.from}: ${e.req?.description || e.rest || e.said} (${standing.whenText(e.when, e.repeat)})`}`).join(' | ') : 'nothing promised for later.'
+      }
+      default: return null
+    }
+  }
+
+  toJSON () { return { play: { mode: this.play.mode, base: this.baseMode }, hunt: this.hunt.toJSON(), duels: this.duel.toJSON(), household: this.home.toJSON(), standing: this.standing.toJSON() } }
+}
+
+/** The [ACCEPT] in a clickable message. */
+function clickCommand (json) {
+  const out = []
+  const walk = (j) => {
+    if (!j || typeof j !== 'object') return
+    const c = j.clickEvent || j.click_event
+    if (c && /run_command|suggest_command/.test(c.action)) out.push(String(c.value ?? c.command ?? ''))
+    for (const k of ['extra', 'with']) if (Array.isArray(j[k])) j[k].forEach(walk)
+  }
+  walk(json)
+  return out.find((c) => /accept|yes|join/i.test(c)) || null
+}
+
+module.exports = { Together, clickCommand }

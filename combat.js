@@ -393,8 +393,10 @@ async function fight (ctx, entity, style, maxSeconds) {
     if (e === bot.entity) s.hitsTaken++
   }
   const onSwing = (e) => { if (e === target) s.targetSwingAt = Date.now() }
+  const onDead = (e) => { if (e === target) s.targetDied = true }
   bot.on('entityHurt', onHurt)
   bot.on('entitySwingArm', onSwing)
+  bot.on('entityDead', onDead)
 
   const offhandShield = () => bot.inventory.slots[bot.getEquipmentDestSlot('off-hand')]?.name === 'shield'
   const lowerShield = () => { if (s.shieldUp) { bot.deactivateItem(); s.shieldUp = false } }
@@ -430,9 +432,13 @@ async function fight (ctx, entity, style, maxSeconds) {
             .sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position))[0]
           if (next) { target = next; s.splitKills++; continue }
         }
-        outcome = 'win'
+        // A player who vanishes without dying logged off, teleported or ran out of sight: that is not a win.
+        const lastHp = target.type === 'player' ? playerHealth(bot, target) : null
+        outcome = target.type !== 'player' || s.targetDied || (lastHp !== null && lastHp <= 0) ? 'win' : 'escaped'
         break
       }
+      if (target.type === 'player' && s.targetDied) { outcome = 'win'; break } // down: whoever respawns is a new fight
+      if (style.over?.()) { outcome = 'over'; break }
       if (ctx.isPaused?.()) { stopMoving(); await abortableSleep(50, signal); continue } // typing
       if (style.sparStop) { // a friendly spar: whoever gets low first, it's over
         if (bot.health <= style.sparStop) { outcome = 'spar_lost'; break }
@@ -712,6 +718,7 @@ async function fight (ctx, entity, style, maxSeconds) {
   } finally {
     bot.removeListener('entityHurt', onHurt)
     bot.removeListener('entitySwingArm', onSwing)
+    bot.removeListener('entityDead', onDead)
     lowerShield()
     bot.pathfinder.setGoal(null)
     bot.clearControlStates()

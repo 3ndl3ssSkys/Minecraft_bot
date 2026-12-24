@@ -248,8 +248,10 @@ function options (v) {
     const item = pick >= 2 && (inv.iron_ingot || 0) >= 1 ? 'iron_spear' : 'stone_spear'
     add('try_spear', v.trySpear.again ? 'your spear is gone: make another to keep practising' : 'something new: make a spear and see how it handles (hardly anyone uses one, and you are curious)', 'obtainItem', { itemName: item, count: 1 })
   }
-  // A base once the basics are covered.
-  if (tier >= 1 && !v.homeKnown && pick >= 1 && sword >= 1) add('base', 'a home base to come back to', 'planBuilding', { purpose: 'house', concept: 'small cozy wooden house', size: 'small' })
+  // Living with others: moving in, chests with signs for what it can spare, material for a shared base.
+  require('./household').options(v, add)
+  // A base once the basics are covered (not when it lives with someone or the group builds one together).
+  if (tier >= 1 && !v.homeKnown && !v.household?.joined && pick >= 1 && sword >= 1) add('base', 'a home base to come back to', 'planBuilding', { purpose: 'house', concept: 'small cozy wooden house', size: 'small' })
 
   // ---- 3. Its current goal, if the step names something to get ---------------------------------------------------
   if (v.goalItem?.item) add('goal', `your current step: ${v.goalItem.count} ${v.goalItem.item.replace(/_/g, ' ')}`, 'obtainItem', { itemName: v.goalItem.item, count: v.goalItem.count })

@@ -48,6 +48,9 @@ const { judgeDrop } = require('./pickup')
 const { Vec3 } = require('vec3')
 const commonsense = require('./commonsense')
 const { Places, kindFor: placesKind, USABLE } = require('./places')
+const modes = require('./modes')
+const slang = require('./slang')
+const { Together } = require('./together')
 const habits = require('./habits')
 const { Etiquette } = require('./etiquette')
 const mechanics = require('./mechanics')
@@ -239,6 +242,7 @@ const DEFAULT_CONFIG = {
     unaddressedReplyChance: 0.15, // respondTo=everyone: chance to chime in on chatter not aimed at us
     conversationWindowSec: 45, // after we talk to someone, their follow-ups count as addressed
     replyDelayMs: [1000, 2500], // human "reading" delay; also batches rapid messages
+    pace: true, // answer small talk and quick questions at once, and take a moment (and the bigger model) for real questions
     urgent: true, // "stop!", "behind you!", "run", "help im dying", "come here now": acts within a reaction time, then answers
     typingCharsPerSecond: 9, // simulated typing speed; 0 = instant
     publicChat: 'auto', // talk in public chat? auto = not on public networks (it talks to its owner privately or by voice there) | true | false
@@ -435,6 +439,34 @@ const DEFAULT_CONFIG = {
     sparStopHealth: 6, // a friendly spar outside an arena or minigame stops when either side drops to this (6 = 3 hearts)
     neverAttackOwners: true
   },
+  // What kind of player it is here (modes.js, together.js). Choose before it joins: "npm run play" asks, or start it
+  // with e.g. "npm start -- --mode manhunt --target EndlessSkys --after 10". In game: !play, !hunt, !duel.
+  play: {
+    // own: its own life | companion: plays with you | server: helps the group and has its own life | neutral: no
+    // sides | rival: competes with you | manhunt: hunts a player after a head start | pvp: duels with a score
+    mode: 'own',
+    manhunt: {
+      target: '', // who it hunts ('' = the first owner)
+      headStartMinutes: 10, // counted while they are in the world
+      lives: 0, // how often the bot may die before the hunted player wins (0 = as often as it takes)
+      timeLimitMinutes: 0 // the hunted player wins by lasting this long after the head start (0 = no limit)
+    },
+    pvp: {
+      opponents: [], // who may duel it in pvp mode ([] = everyone)
+      firstTo: 3, // rounds to win
+      until: 'low', // low: a round stops at 3 hearts, so nobody drops their things (pvp.sparStopHealth) | death
+      countdown: 3,
+      kit: '' // on servers with a duels plugin: the kit to pick in its menu ('' = the first one)
+    },
+    rival: {
+      players: [], // who it competes with ([] = the first owner)
+      attack: 'ready' // ready: goes for them when it's geared and likes its chances | sight: whenever it sees them | never
+    },
+    server: {
+      base: 'auto', // own: a place of its own | join: with you or the group | auto: its own, unless it is asked to live with someone or build together
+      shareChests: true // chests with signs for what others may take or borrow (modes server and companion, or when asked)
+    }
+  },
   // Long-term memory: what it keeps across sessions (in its save file). Independent of intelligence.learn,
   // which only stops skill growth.
   memory: {
@@ -458,10 +490,11 @@ const DEFAULT_CONFIG = {
       help: 'admin', status: 'admin', stop: 'admin', pause: 'admin', resume: 'admin', come: 'admin', follow: 'admin',
       goal: 'admin', goals: 'admin', viewer: 'owner', mode: 'admin', emotion: 'admin', trust: 'admin', tasks: 'admin', settings: 'admin', get: 'admin', set: 'admin',
       reactions: 'admin', lessons: 'admin', obey: 'admin', build: 'admin', admin: 'owner', persona: 'owner', forget: 'owner', save: 'owner',
-      iq: 'owner', rules: 'owner', intelligence: 'owner', mind: 'owner', chests: 'admin', senses: 'admin', thoughts: 'admin', hardcore: 'owner'
+      iq: 'owner', rules: 'owner', intelligence: 'owner', mind: 'owner', chests: 'admin', senses: 'admin', thoughts: 'admin', hardcore: 'owner',
+      play: 'owner', hunt: 'owner', duel: 'admin', share: 'admin', requests: 'admin', promises: 'admin'
     },
     // Settings under these prefixes can only be changed by owners, even with !set / !obey.
-    ownerOnlySettings: ['trust.', 'pvp.', 'learning.', 'intelligence.', 'mind.', 'obedience.levels.owner', 'obedience.levels.admin', 'obedience.overrideConscience', 'obedience.whoCanInstruct']
+    ownerOnlySettings: ['trust.', 'pvp.', 'play.', 'learning.', 'intelligence.', 'mind.', 'obedience.levels.owner', 'obedience.levels.admin', 'obedience.overrideConscience', 'obedience.whoCanInstruct']
   },
   // Watch it in a browser: its view, inventory, coordinates and chat, and talk to it (viewer.js). Off by default;
   // turn on here, with "npm start -- --viewer", or "!viewer on". Needs the optional prismarine-viewer package.
@@ -710,11 +743,13 @@ function listPersonalities () {
 }
 
 /** Load config: defaults ← config file ← environment variables. */
-/** CLI: node index.js [config.json] [--server <profile>] [--profile <bot save>] */
+/** CLI: node index.js [config.json] [--server <profile>] [--profile <bot save>] [--mode manhunt --target <player> --after 10 ...] */
 function parseArgs () {
   const args = process.argv.slice(2)
-  const out = { file: null, server: process.env.BOT_SERVER || null, profile: process.env.BOT_PROFILE || null }
+  const out = { file: null, server: process.env.BOT_SERVER || null, profile: process.env.BOT_PROFILE || null, play: {} }
   for (let i = 0; i < args.length; i++) {
+    const after = modes.readFlag(args, i, out.play)
+    if (after !== null) { i = after; continue }
     if (args[i] === '--server') out.server = args[++i]
     else if (args[i] === '--viewer') out.viewer = true
     else if (args[i] === '--profile') out.profile = args[++i]
@@ -741,6 +776,14 @@ function loadConfig (log) {
   }
   for (const w of unknownSettings(user)) log.warn(`Config: ${w}`)
   const config = deepMerge(DEFAULT_CONFIG, user)
+  // How it plays here (play.mode): brings its own settings along, except the ones the person has set themselves.
+  // config.json carries every default, so only a value that differs from the default counts as theirs there.
+  const own = !cli.file && fs.existsSync(local) ? readJson(local) : {}
+  const chosen = (k) => getPath(own, k) !== undefined || (getPath(user, k) !== undefined && JSON.stringify(getPath(user, k)) !== JSON.stringify(getPath(DEFAULT_CONFIG, k)))
+  modes.withFlags(config, cli.play)
+  const before = modes.apply(config, config.play.mode, { chosen })
+  Object.defineProperty(config, '_mode', { value: { before, chosen, flagged: Object.keys(cli.play).length > 0 }, enumerable: false })
+  if (config.play.mode !== 'own') log.info(`Play mode: ${config.play.mode} (${modes.ABOUT[config.play.mode]})`)
   // A named server profile overrides the default server settings.
   if (cli.viewer) config.viewer.enabled = true
   if (cli.server) {
@@ -1127,6 +1170,7 @@ class Perception {
       contraptions: this.contraptions(),
       reading: safe(() => this.agent.mind?.reading(6)), // what it makes of the place and the moment (understand.js)
       server: safe(() => this.agent.network.context()),
+      playing: safe(() => { const l = this.agent.together?.promptLines(); return l?.length ? l : undefined }), // the hunt, the duel, who it lives with, what it promised (together.js)
       rules: this.agent.etiquette.forPrompt(e.position, String(bot.game?.dimension)),
       pointedOut: this.agent.pointed && Date.now() - this.agent.pointed.at < 180000 ? this.agent.pointed.text : undefined,
       onlinePlayers: Object.keys(bot.players).filter((n) => n !== bot.username),
@@ -1204,10 +1248,11 @@ class OllamaClient {
   }
 
   /** Queue a chat request. Resolves to the parsed JSON object the model produced. */
-  chat (messages, { schema, priority = PRIORITY.decision, temperature, label = 'llm', maxTokens, fast = false, signal } = {}) {
+  chat (messages, { schema, priority = PRIORITY.decision, temperature, label = 'llm', maxTokens, fast = false, deep = false, signal } = {}) {
     return new Promise((resolve, reject) => {
       // fast: a split-second choice (Brain.quickChoice) goes to the small model whatever its priority.
-      const lane = fast && this.chatModel() && !this.fastOff ? 'fast' : this.laneFor(priority)
+      // deep: a reply worth the bigger model (ahead of its decisions all the same).
+      const lane = deep ? 'main' : fast && this.chatModel() && !this.fastOff ? 'fast' : this.laneFor(priority)
       const q = this.lanes[lane].queue
       const job = { messages, schema, priority, temperature, label, lane, maxTokens, signal, resolve, reject, at: Date.now() }
       if (signal) {
@@ -1692,6 +1737,7 @@ function mindBlock (agent) {
   if (agent.oneLife?.()) lines.push('You play on ONE life (hardcore): if you die, the run has failed. You never want to die, and you are good at not dying: you eat before you are hungry, keep armour on and a shield up, never dig straight down, never fight hurt, leave a fight you are not clearly winning, and sleep or dig in at night. That is care, not fear: you still fight what you can beat and go where the game takes you, prepared.')
   else if (m.riskTolerance <= 0.25) lines.push('You are very careful and avoid unnecessary risks.')
   else if (m.riskTolerance >= 0.75) lines.push('You take big risks for big rewards.')
+  for (const l of agent.together?.modeLines() || []) lines.push(l) // companion, rival, hunter... (modes.js)
   if (m.curiosity >= 0.75) lines.push('You are very curious: odd noises and unexplored places draw you in.')
   else if (m.curiosity <= 0.25) lines.push("You don't go poking around things that don't concern you.")
   if (m.instructions?.length) lines.push(`Always: ${m.instructions.map((x) => `\n- ${x}`).join('')}`)
@@ -1888,6 +1934,7 @@ class ChatManager {
 
   /** Queue a message. Resolves to the text actually sent, or null if it was blocked. */
   send (text, category = 'tool', opts = {}) {
+    if (opts.now) return this.deliver(text, category, { ...opts, exact: true }) // past the queue: a countdown keeps time
     const job = this.queue.then(() => this.deliver(text, category, opts))
     this.queue = job.catch(() => {})
     return job
@@ -1915,7 +1962,8 @@ class ChatManager {
     return msg
   }
 
-  async deliver (text, category, { whisperTo, fallback } = {}) {
+  /** exact: said as it is, even if it was said a moment ago (a countdown, a score). */
+  async deliver (text, category, { whisperTo, fallback, exact = false } = {}) {
     const { bot, log, memory } = this.agent
     if (!this.allows(category)) { log.debug(`chat (${category}) blocked by mode "${this.cfg.mode}": ${text}`); return null }
     if (!bot?.entity) return null
@@ -1944,13 +1992,13 @@ class ChatManager {
       log.debug(`chat rate limit hit, dropped: ${msg}`)
       return null
     }
-    if (this.recentSelf.some((r) => r.text === msg.toLowerCase() && now - r.at < 120000)) {
+    if (!exact && this.recentSelf.some((r) => r.text === msg.toLowerCase() && now - r.at < 120000)) {
       log.debug(`chat duplicate dropped: ${msg}`)
       return null
     }
 
     const gap = this.cfg.minSecondsBetweenMessages * 1000 - (now - this.lastSentAt)
-    if (gap > 0) {
+    if (gap > 0 && !exact) {
       // Spontaneous chatter is optional — drop it rather than queueing a backlog.
       if (category === 'unprompted') return null
       await sleep(gap)
@@ -2135,8 +2183,20 @@ class ChatResponder {
       }
     }
 
+    // What it means in plain words ("yo u tryna 1s fr" → "do you want to 1v1 for real"): the rules read this one.
+    const plain = this.plain(message)
+    const addressed = this.isAddressed(username, message, whisper)
+    const together = this.agent.together
+    safe(() => together?.overhear(username, plain)) // where people live, what places are called, where they say they are
+    // A duel, the manhunt: answered on the spot, by the rules of the game being played (together.js).
+    if (safe(() => together?.onChat(username, plain, { whisper, addressed }))) {
+      memory.lastTalkedWith.set(username, Date.now())
+      this.lookAtSpeaker(username)
+      return
+    }
+
     // Someone we're fighting asks to stop: decide right now, not after a slow LLM round trip.
-    this.agent.brain?.considerTruce(username, message)
+    if (!this.agent.fairGame?.(username) || together?.isRival(username)) this.agent.brain?.considerTruce(username, message)
 
     // Players can teach it things ("you need an iron pickaxe for diamonds").
     if (!this.agent.social.isHostile(username)) this.agent.learnFacts(message, username, 0.35)
@@ -2150,7 +2210,6 @@ class ChatResponder {
     }
 
     if (!this.agent.chat.allows('reply')) return
-    const addressed = this.isAddressed(username, message, whisper)
     let respond = false
     switch (this.cfg.respondTo) {
       case 'everyone': respond = addressed || Math.random() < this.cfg.unaddressedReplyChance * this.agent.emotions.modifiers().talkativeness; break
@@ -2171,8 +2230,15 @@ class ChatResponder {
     this.pending.push({ username, message, whisper })
     // Debounce: wait a human-like moment, batching rapid-fire messages into one reply.
     clearTimeout(this.timer)
-    const [min, max] = this.cfg.replyDelayMs
+    // How long that moment is depends on what was said: a "yo" is answered at once, a real question isn't (slang.paceOf).
+    const [min, max] = this.cfg.pace === false ? this.cfg.replyDelayMs : slang.paceOf(message, { normal: this.cfg.replyDelayMs }).ms
     this.timer = setTimeout(() => this.flush().catch((err) => log.warn(`Reply failed: ${err.message}`)), randomBetween(min, max))
+  }
+
+  /** Chat in plain English for the rules that read it (slang.js). The model gets the line as it was typed. */
+  plain (text) {
+    const { bot, personality } = this.agent
+    return slang.plain(text, { names: [bot?.username, personality?.name, ...(personality?.nicknames || []), ...Object.keys(bot?.players || {})] })
   }
 
   /**
@@ -2182,7 +2248,8 @@ class ChatResponder {
   urgent (username, message, whisper = false) {
     const agent = this.agent
     if (this.cfg.urgent === false || agent.dead || this.isEnemy(username)) return false
-    const u = urgent.read(message, { names: [agent.bot.username, agent.personality.name, ...(agent.personality.nicknames || [])] })
+    const names = { names: [agent.bot.username, agent.personality.name, ...(agent.personality.nicknames || [])] }
+    const u = urgent.read(message, names) || urgent.read(this.plain(message), names)
     if (!u) return false
     // Someone it doesn't answer to can stop it once; keeping at it is just chat.
     if ((u.kind === 'stop' || u.kind === 'wait') && this.roleRank(username) <= 0) {
@@ -2377,6 +2444,15 @@ class ChatResponder {
         }
       }
     }
+    const plain = this.plain(said.join(' '))
+    // Something for later, a place to live, a base together: settled by together.js, in its own words.
+    if (await agent.together?.hear(speaker, plain, { whisper, message: said.join(' ') })) {
+      memory.lastTalkedWith.set(speaker, Date.now())
+      return
+    }
+    // A question worth a thought gets one: the bigger model, and a "hmm" when that takes a while.
+    const pace = this.cfg.pace === false ? null : slang.paceOf(said.join(' '), { normal: this.cfg.replyDelayMs })
+    const deep = pace?.kind === 'think' && !dangerNote
     const mods = emotions.modifiers()
 
     const others = Object.keys(bot.players).filter((n) => n !== bot.username && n !== speaker).slice(0, 4)
@@ -2415,16 +2491,22 @@ Respond with ONLY the JSON object.`
     // Facts it can answer from, and what it knows about whatever the message names (chatcontext.js).
     const facts = safe(() => chatcontext.factsBlock(agent.chatView(speaker, said.join(' ')))) || ''
     const topics = safe(() => chatcontext.topicLines(bot.registry, said.join(' '), agent.knowledgeOpts())) || []
+    const words = safe(() => slang.gloss(said.join(' '))) || []
+    const feel = slang.toneLine(said.join(' '))
     const user = `Your status: ${briefStatus(agent.perception?.latest)}
 ${facts ? `Facts:\n${facts}\n` : ''}${topics.length ? `What you know about what they mentioned:\n${topics.map((t) => `- ${t}`).join('\n')}\n` : ''}How you feel: ${emotions.describe()}
 ${lately.length ? `What just happened:\n${lately.join('\n')}\n` : ''}How you feel about ${speaker}: ${social.relationshipLine(speaker)}
 ${about ? `Things between you and ${speaker}:\n${about}\n` : ''}${remembered}${others.length ? `Others online:\n${social.peopleSummary(others)}\n` : ''}Recent chat:
 ${history}
 
-${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${m}"`).join(' ')}`
+${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${m}"`).join(' ')}${words.length ? `\n(What the slang means: ${words.join('; ')}.)` : ''}${feel ? `\n${feel}` : ''}`
 
-    const out = await agent.llm.chat([{ role: 'system', content: system }, { role: 'user', content: user }],
-      { schema: ANALYSIS_SCHEMA, priority: PRIORITY.reply, label: 'reply' })
+    const thinking = deep ? setTimeout(() => agent.chat.send(pick(slang.THINKING), 'reply', { whisperTo: whisper && this.cfg.whisperReplies ? speaker : undefined }).catch(() => {}), 4000) : null
+    let out
+    try {
+      out = await agent.llm.chat([{ role: 'system', content: system }, { role: 'user', content: user }],
+        { schema: ANALYSIS_SCHEMA, priority: PRIORITY.reply, label: 'reply', deep })
+    } finally { clearTimeout(thinking) }
 
     emotions.fromLabel(out.emotion, out.emotionIntensity)
     // A promise is something THEY say they will do ("I'll bring you iron"): an instruction to us ("you need to place a table") is not one.
@@ -2437,11 +2519,16 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
       if (inCharge && Number(out.likeImpact) < 0) out.likeImpact = 0
       if (inCharge && ['rude', 'threatening', 'manipulative'].includes(out.playerIntent)) out.playerIntent = 'request'
     }
+    // Banter reads as rude to a small model ("ur trash lol"): from someone who is joking it isn't.
+    if (slang.tone(text).joking && !enemy) {
+      if (Number(out.trustImpact) < 0) out.trustImpact = 0
+      if (['rude', 'threatening'].includes(out.playerIntent)) out.playerIntent = 'joking'
+    }
     social.onChatAnalysis(speaker, out)
     memory.lastTalkedWith.set(speaker, Date.now())
     this.noteConversation(speaker)
     // Directions the code can carry out itself ("mine down", "look for iron"): never lost to a misread.
-    const instruction = inCharge && !out.rule?.made ? instructionFromText(text) : null
+    const instruction = inCharge && !out.rule?.made ? instructionFromText(text) || instructionFromText(plain) : null
     if (instruction) {
       const cur = tasks.active()
       if (cur?.plan && cur.from === speaker && cur.plan.name === instruction.plan.name) {
@@ -2470,6 +2557,9 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
   /** Is this player an enemy right now: marked hostile, the one it's fighting, or someone who hit it in the last minute? */
   isEnemy (name) {
     const agent = this.agent
+    // In a game: the one it hunts isn't owed the truth, the one it duels is a friend with a sword.
+    if (agent.together?.hunt.isTarget(name)) return true
+    if (agent.together?.duel.isOpponent(name)) return agent.social.isHostile(name)
     const cur = agent.executor?.current
     const fighting = cur?.name === 'attackTarget' && agent.bot.entities[cur.args?.entityId]?.username === name && !cur.args?.sparring
     const hitMe = agent.lastAttacker?.name === name && Date.now() - agent.lastAttacker.at < 60000
@@ -2571,7 +2661,7 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
     // Too vague to do ("get me some stuff", "build something"): ask, like a person would, and wait for the answer.
     if (!rawReq.plan && !rawReq.clarified && !social.isHostile(speaker)) {
       const namesItem = (t) => chatcontext.mentioned(bot.registry, t).some((m) => m.kind === 'thing') || Boolean(safe(() => tasks.itemInText(t)))
-      const miss = requests.missing(rawReq, message, namesItem)
+      const miss = requests.missing(rawReq, message && this.plain(message), namesItem)
       if (miss) {
         this.clarify ||= new Map()
         this.clarify.set(speaker, { req: rawReq, missing: miss, message: message || rawReq.description, at: Date.now() })
@@ -2600,7 +2690,7 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
       comply: `You'll do it. Agree casually — no need to repeat the details.${way ? ` ${way}` : ''}`,
       partial: `You'll only do part of it: ${decision.commitCount} of the ${req.count} ${req.item} (${decision.reason}). Say it naturally, like "i can grab you ${decision.commitCount} or so".`,
       defer: `You'll do it, but later, not now (${decision.reason}). Say so naturally.`,
-      refuse: `You're NOT doing it (${decision.reason}). Turn it down the way a real person would, given your mood and how you feel about them — ${personality.refusalStyle}. Don't mention rules, settings or chances.`
+      refuse: agent.together?.coldAnswer(speaker, req) || `You're NOT doing it (${decision.reason}). Turn it down the way a real person would, given your mood and how you feel about them — ${personality.refusalStyle}. Don't mention rules, settings or chances.`
     }[decision.outcome]
     const fallback = {
       comply: task?.lost ? WHERE_ASK : ['sure', 'ok', 'yeah one sec'],
@@ -2642,7 +2732,7 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
    */
   async planRequest (speaker, req, message) {
     const agent = this.agent
-    const text = message || req.description || ''
+    const text = this.plain(message || req.description || '')
     const tools = agent.executor.availableTools()
     const toolSet = new Set(tools)
     const ok = (p) => p && toolSet.has(p.name) && (!p.first || toolSet.has(p.first.name))
@@ -2706,7 +2796,8 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
       { role: 'system', content: `${personaBlock(agent.personality, agent.bot.username)}\n\nWrite ONE short in-character chat message (under 12 words). Respond with ONLY JSON: {"message": "...", "emotion": "<${EMOTIONS.join('|')}>", "emotionIntensity": 1-10}` },
       { role: 'user', content: `${situation}\nHow you feel: ${agent.emotions.describe()}\nHow you feel about ${to}: ${agent.social.relationshipLine(to)}` }
     ], { schema: MESSAGE_SCHEMA, priority: PRIORITY.reply, label: 'say' }).catch(() => ({ message: pick(fallback || agent.personality.fallbackRefusals || ['nah']) }))
-    if (out.message) await agent.chat.send(out.message, 'reply', { whisperTo: whisper ? to : undefined, ...(fallback ? { fallback } : {}) })
+    const line = out.message || (fallback ? pick(fallback) : '') // a small model that comes back with nothing still owes an answer
+    if (line) await agent.chat.send(line, 'reply', { whisperTo: whisper ? to : undefined, ...(fallback ? { fallback } : {}) })
   }
 
   /** Owner/admin commands, e.g. "!mode silent". Also used by the console. */
@@ -2934,6 +3025,9 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
         return reply((agent.oneLife?.() ? `one life: ${agent.runLine() || 'no run yet'}` : `not playing on one life (mind.hardcore = ${config.mind.hardcore})${best ? `. best run: ${fmtRun(best)}` : ''}`).slice(0, 250))
       }
 
+      case 'play': case 'hunt': case 'duel': case 'share': case 'requests': case 'promises':
+        return reply(String(agent.together.command(cmd, rest, username) || 'ok.').slice(0, 250))
+
       case 'thoughts': {
         const th = agent.mind?.recent(4, 600000).map((t) => t.text) || []
         const rd = agent.mind?.reading(2) || []
@@ -3016,7 +3110,7 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
 
       case 'help':
       default:
-        return reply('commands: status stop pause resume come follow goal goals viewer mode emotion trust obey tasks build chests senses iq mind admin set get settings persona reactions lessons forget save')
+        return reply('commands: status stop pause resume come follow goal goals play hunt duel share requests viewer mode emotion trust obey tasks build chests senses iq mind admin set get settings persona reactions lessons forget save')
     }
   }
 }
@@ -3030,6 +3124,17 @@ const BOOL = { type: 'boolean' }
 const oneOf = (...values) => ({ type: 'enum', values })
 
 const SETTABLE = {
+  'play.mode': oneOf(...modes.MODES),
+  'play.manhunt.headStartMinutes': num(0, 240),
+  'play.manhunt.lives': num(0, 100),
+  'play.manhunt.timeLimitMinutes': num(0, 1440),
+  'play.pvp.firstTo': num(1, 50),
+  'play.pvp.until': oneOf('low', 'death'),
+  'play.pvp.kit': { type: 'string', max: 40 },
+  'play.rival.attack': oneOf('ready', 'sight', 'never'),
+  'play.server.base': oneOf('auto', 'own', 'join'),
+  'play.server.shareChests': BOOL,
+  'chat.pace': BOOL,
   'chat.mode': oneOf(...CHAT_MODES),
   'chat.respondTo': oneOf('mentions', 'everyone', 'whitelist'),
   'chat.unaddressedReplyChance': num(0, 1),
@@ -3335,7 +3440,9 @@ class EventReactor {
         if (killer) social.onPlayerKilled(victim, killer)
         const pos = bot.players[victim]?.entity?.position?.clone()
         if (pos) this.deathSpots = [...this.deathSpots.filter((d) => Date.now() - d.at < 300000), { player: victim, pos, at: Date.now() }]
-        this.trigger('playerDied', { player: victim, cause: text })
+        const game = agent.together?.inGame(victim) // a hunt or a duel has its own words for it
+        safe(() => agent.together?.onPlayerDeath(victim, { cause: text.replace(victim, '').trim(), killer }))
+        if (!game) this.trigger('playerDied', { player: victim, cause: text })
       }
     })
 
@@ -3349,6 +3456,10 @@ class EventReactor {
       safe(() => agent.endRun(killer ? `killed by ${killer}` : cause)) // on one life, that was the run (mind.hardcore)
       agent.tasks.onDeath()
       const onPurpose = agent.executor?.current?.name === 'respawn'
+      // Killed in a manhunt or a duel: part of the game, no grudge, and the game has its own line for it.
+      const game = Boolean(killer && agent.together?.inGame(killer))
+      const busyHunting = agent.together?.hunt.phase === 'hunting'
+      safe(() => agent.together?.onOwnDeath())
       if (onPurpose) {
         // Its own choice: no grief, no danger zone, no lesson about avoiding it.
         this.trigger('death', { cause, onPurpose: agent.executor.current.args?.reason || 'it chose to' })
@@ -3356,7 +3467,10 @@ class EventReactor {
         this.pendingKiller = null
         return
       }
-      if (killer) {
+      if (game) {
+        agent.memory.addEvent('death', `${killer} got you (${cause}): part of the game, no hard feelings.`)
+        emotions.stimulate({ surprise: 0.1, anger: 0.05 }, `${killer} got you`)
+      } else if (killer) {
         social.onKilledBy(killer)
         this.trigger('killedByPlayer', { player: killer, cause })
       } else {
@@ -3365,7 +3479,7 @@ class EventReactor {
         if (/lava|fell|fall|drown|burn|fire|suffocat|void|magma|cactus|berry|blew up|explod|withered|froze/i.test(cause) && bot.entity) {
           learning.movement.addDanger(bot.entity.position, cause.replace(bot.username, 'you'), 3)
         }
-        this.trigger('death', { cause })
+        if (!busyHunting) this.trigger('death', { cause })
       }
       learning.reflect(`You died: "${cause}". Just before: ${agent.memory.events.slice(-4).map((e) => e.text).join('; ')}`)
       agent.intelligence.addXp('survival', 2)
@@ -3648,7 +3762,8 @@ const ACTION_DOMAINS = {
   build: 'building', placeBlock: 'building', knowledge: 'knowledge', readSigns: 'senses', inspectContainer: 'senses', useItem: 'survival',
   plantCrops: 'survival', harvestCrops: 'survival', breedAnimals: 'survival', tradeWithVillager: 'knowledge', enchantItem: 'knowledge',
   buildNetherPortal: 'building', enterPortal: 'survival', brewPotion: 'knowledge', useAnvil: 'knowledge', tameAnimal: 'survival', guidePlayer: 'survival',
-  rideTo: 'survival', findStronghold: 'knowledge', activateEndPortal: 'knowledge', enterEndPortal: 'survival', fightDragon: 'combat'
+  rideTo: 'survival', findStronghold: 'knowledge', activateEndPortal: 'knowledge', enterEndPortal: 'survival', fightDragon: 'combat',
+  trackPlayer: 'senses', setUpChest: 'building', settleIn: 'survival'
 }
 
 const MOVEMENT_ACTIONS = new Set(['moveToBlock', 'moveToPlayer', 'explore', 'mineBlock', 'collectDrops', 'followPlayer', 'retreat'])
@@ -3721,7 +3836,7 @@ const normalizeArg = (v) => String(v || '').toLowerCase().trim().replace(/\s+/g,
  * stays even when empty, because "you carry nothing" matters.
  */
 /** The state's parts from slowest- to fastest-changing (see the decision prompt): the cache holds up to the first change. */
-const STATE_ORDER = ['rules', 'places', 'equipment', 'inventory', 'status', 'onlinePlayers', 'layout', 'surroundings', 'signs', 'nearbyBlocks', 'contraptions', 'server', 'world', 'senses', 'reading', 'self', 'standingOn', 'lookingAt', 'nearbyEntities', 'recentEvents', 'recentChat', 'recentActions', 'hints']
+const STATE_ORDER = ['rules', 'playing', 'places', 'equipment', 'inventory', 'status', 'onlinePlayers', 'layout', 'surroundings', 'signs', 'nearbyBlocks', 'contraptions', 'server', 'world', 'senses', 'reading', 'self', 'standingOn', 'lookingAt', 'nearbyEntities', 'recentEvents', 'recentChat', 'recentActions', 'hints']
 const STATUS_ORDER = ['skill', 'goals', 'goal', 'building', 'knownContainers', 'combatKit', 'task', 'queuedTasks', 'dangerZonesNearby', 'danger', 'threats', 'currentAction', 'feelings']
 function stableFirst (state) {
   const order = (obj, keys) => {
@@ -3933,6 +4048,7 @@ class Brain {
     const every = agent.config.pvp.rethinkSeconds
     const target = agent.bot.entities[Number(args?.entityId)]
     if (!every || !target || target.type !== 'player' || !target.username) return null
+    if (args?.hunt || args?.duel) return null // a game with an end of its own: nobody calls it off in the middle of a swing
     let thinking = false
     const startedAt = Date.now()
     const timer = setInterval(() => {
@@ -4238,6 +4354,9 @@ ${said ? `${name} just said: ${said}
    */
   gameStep () {
     const agent = this.agent
+    // A manhunt, a duel, a rival in sight (together.js).
+    const playing = agent.together?.step()
+    if (playing) return playing
     const { bot, network, executor } = agent
     const game = safe(() => network.pvpGame())
     if (!game || executor.current?.name === 'attackTarget' || Date.now() - (this.lastGameStep || 0) < 800) return null
@@ -4393,6 +4512,7 @@ ${said ? `${name} just said: ${said}
       mayTake: (p) => safe(() => agent.containers.mayTake(p).ok),
       byOwner: decision.source === 'task' && agent.social.role(tasks.active()?.from || '') === 'owner',
       pvpGame: Boolean(safe(() => agent.network.pvpGame()))
+        || Boolean(decision.action.name === 'attackTarget' && agent.fairGame?.(bot.entities[decision.action.args?.entityId]?.username))
     })
     if (manners) return manners
     // What the game's rules make of it (understand.js): a bed in the Nether, lava poured at its own feet.
@@ -5168,7 +5288,8 @@ ${said ? `${name} just said: ${said}
   fightOrFlight (attacker) {
     const { bot, personality, emotions, config, social, learning } = this.agent
     const name = attacker.username
-    if (config.pvp.mode === 'never' || (config.pvp.neverAttackOwners && social.role(name) === 'owner')) return 'flee'
+    const game = this.agent.fairGame?.(name)
+    if (config.pvp.mode === 'never' || (!game && config.pvp.neverAttackOwners && social.role(name) === 'owner')) return 'flee'
     const myWeapon = Math.max(1, ...bot.inventory.items().map((i) => weaponPower(i.name)))
     const myArmor = ['head', 'torso', 'legs', 'feet'].reduce((a, d) => a + armorTier(safe(() => bot.inventory.slots[bot.getEquipmentDestSlot(d)]?.name)), 0)
     const theirWeapon = weaponPower(attacker.heldItem?.name)
@@ -5257,7 +5378,9 @@ ${said ? `${name} just said: ${said}
 
     // A player is attacking us for real (not a single friendly punch): fight back or get away.
     const la = this.agent.lastAttacker
-    if (la && Date.now() - la.at < 4000) {
+    // Hits in a duel or a hunt under way are the game: gameStep is on it already.
+    const inPlay = la && (this.agent.together?.duel.isOpponent(la.name) || (this.agent.together?.hunt.phase === 'hunting' && this.agent.together.hunt.isTarget(la.name)))
+    if (la && !inPlay && Date.now() - la.at < 4000) {
       const attacker = bot.entities[la.id]
       const serious = social.isHostile(la.name) || social.t(la.name).hits.length >= 2
       const truce = this.truces.get(la.name)
@@ -5271,7 +5394,7 @@ ${said ? `${name} just said: ${said}
     }
     // Someone who's hurt us before is closing in with a weapon out: keep our distance unless we're confident.
     const threat = Object.values(bot.players).map((p) => p.entity).find((e) => e && e !== bot.entity &&
-      e.position.distanceTo(me) < 5 && social.isHostile(e.username) && e.heldItem && WEAPON.test(e.heldItem.name))
+      e.position.distanceTo(me) < 5 && social.isHostile(e.username) && !this.agent.together?.inGame(e.username) && e.heldItem && WEAPON.test(e.heldItem.name))
     if (threat && ready('keepAway', 15000) && this.fightOrFlight(threat) === 'flee') {
       return make('keepAway', `${threat.username} is coming at me armed. Not sticking around.`, 'nervous', { name: 'retreat', args: { entityId: threat.id, distance: 14 } })
     }
@@ -5536,6 +5659,8 @@ class Agent {
       this.settingOverrides[key] = parsed.value
     }
     if (Object.keys(this.settingOverrides).length) log.info(`In-game settings restored: ${Object.keys(this.settingOverrides).join(', ')}`)
+    // The modes, the manhunt, duels, living with others and promises for later (together.js).
+    this.together = new Together(this, { play: saved.play, hunt: saved.hunt, duels: saved.duels, household: saved.household, standing: saved.standing })
   }
 
   /** What the bot knows right now (for knowledge lookups and prompts). */
@@ -5735,8 +5860,8 @@ class Agent {
       places: s.places || [],
       reading: safe(() => this.mind?.reading(4)) || [],
       thoughts: safe(() => this.mind?.recent(3).map((t) => t.text)) || [],
-      notes: [this.spearPractice?.describe()].filter(Boolean),
-      directions: safe(() => chatcontext.whereLines(message, this.places, { me, speakerPos: sp && visible ? sp.position : null, dim: String(bot.game?.dimension), coords: this.coordsKnown() })) || [],
+      notes: [this.spearPractice?.describe(), ...(safe(() => this.together?.notesFor(speaker)) || [])].filter(Boolean),
+      directions: safe(() => chatcontext.whereLines(message, this.places, { me, speakerPos: sp && visible ? sp.position : null, dim: String(bot.game?.dimension), coords: this.coordsKnown(), speaker })) || [],
       lastTalk: (() => { const lt = this.social.profile(speaker).lastTalk; return lt && Date.now() - lt.at > 5 * 60000 ? { ...lt, when: ago(lt.at) } : null })(),
       // What it did lately and why, for "why did you do that?" / "what happened?".
       recent: memory.actions.slice(-5).filter((a) => a.action !== 'wait').map((a) => {
@@ -5857,7 +5982,14 @@ class Agent {
   careful () { return this.oneLife() || (this.config.mind?.riskTolerance ?? 0.5) <= 0.25 }
 
   /** How much it is willing to risk (mind.riskTolerance), which on one life is next to nothing. */
-  risk () { const r = this.config.mind?.riskTolerance ?? 0.5; return this.oneLife() ? Math.min(r, 0.15) : r }
+  risk () {
+    const r = this.config.mind?.riskTolerance ?? 0.5
+    if (this.oneLife()) return Math.min(r, 0.15)
+    return this.together?.hunt.phase === 'hunting' && !this.together.hunt.current.lives ? Math.max(r, 0.8) : r // a hunter with lives to spare takes chances
+  }
+
+  /** Is fighting this player part of a game right now? 'hunt' | 'duel' | 'rival' | null (together.js). */
+  fairGame (name) { return this.together?.fairGame(name) || null }
 
   /**
    * A thought it just had (understand.Mind): shown in the log, kept as something that happened when it matters, and
@@ -6076,6 +6208,7 @@ class Agent {
       dragonNear: Boolean(safe(() => Object.values(bot.entities).some((e) => e.name === 'ender_dragon'))),
       exitPortalNear: Boolean(safe(() => { const id = bot.registry.blocksByName.end_portal?.id; return id !== undefined && bot.findBlock({ matching: id, maxDistance: 96 }) })),
       riding: safe(() => (bot.vehicle ? require('./riding').vehicleKind(bot.vehicle) : null)) || null,
+      household: safe(() => this.together?.view()) || null, // shared chests, a room, a group base (household.js)
       // The best unenchanted tool to enchant, when there's a table close by and it has lapis and levels to spend.
       enchantable: safe(() => {
         if ((s.inventory.items.lapis_lazuli || 0) < 1 || (bot.experience?.level ?? 0) < 5) return null
@@ -6385,6 +6518,11 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
     }
     const parsed = parseSetting(key, raw)
     if (parsed.error) return { ok: false, error: parsed.error }
+    if (key === 'play.mode') { // brings its own settings along, and is kept with the game it plays
+      const r = this.together.play.set(parsed.value)
+      this.learning.markDirty()
+      return r.ok ? { ok: true, value: r.mode } : r
+    }
     setPath(this.config, key, parsed.value)
     this.settingOverrides[key] = parsed.value
     this.learning.markDirty()
@@ -6520,6 +6658,11 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
     // A clear line to it, whichever way it faces: something on its heels doesn't stop existing behind its back.
     this.executor.whereIs = (name) => this.whereIs(name)
     this.executor.notThere = (name) => this.whereabouts.forget(name)
+    // Playing with the others (together.js): what it knows of where someone is, the duel, who it may fight as part of a game.
+    this.executor.trail = (name) => this.together.trail(name)
+    this.executor.duel = () => this.together.duel
+    this.executor.fairGame = (name) => this.fairGame(name)
+    this.executor.household = this.together.home
     this.executor.canSee = (e) => (safe(() => this.senses.visibleShare(bot, e)) ?? 1) > 0
     this.reactor = new EventReactor(this)
     this.responder = new ChatResponder(this)
@@ -6527,6 +6670,7 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
     this.smalltalk = new SmallTalk(this)
     this.reactor.attach(bot)
     this.network.attach(bot)
+    this.together.attach(bot)
     this.svc.attach(bot)
     safe(() => require('./ender').watchCredits(bot)) // the credits after the dragon: answer them, or it never comes back
     this.senses.attach(bot)
@@ -6638,15 +6782,17 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
         if (spearNews.event === 'stage') emotions.stimulate({ joy: 0.12 }, 'you are getting better with the spear')
         if (spearNews.event === 'gave_up') this.log.info('Gave up on the spear.')
       }
+      const game = Boolean(data.isPlayer && this.together?.inGame(data.label))
+      this.together?.onFight(data)
       this.tasks.onFightEnded(data)
       this.tasks.distract(0.1)
       if (data.outcome === 'win') {
         learning.stats.kills++
         emotions.stimulate({ joy: 0.2, anger: -0.15, fear: -0.15 }, `you beat ${data.label}`)
-        if (data.isPlayer) this.reactor.trigger('wonFight', data)
+        if (data.isPlayer && !game) this.reactor.trigger('wonFight', data)
       } else if (data.outcome === 'fled' || data.outcome === 'loss') {
         emotions.stimulate({ fear: 0.15, sadness: 0.1 }, `you lost a fight to ${data.label}`)
-        if (data.outcome === 'fled') this.reactor.trigger('lostFight', data)
+        if (data.outcome === 'fled' && !game) this.reactor.trigger('lostFight', data)
       }
       learning.markDirty()
       if (data.isPlayer || data.outcome !== 'win') {
@@ -6863,7 +7009,7 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
     // And it keeps reading where it is: the ground ahead, the kind of place, what the hour means, what is worth a
     // few steps. Twice a second, whatever the body is busy with (understand.js).
     this._world = null
-    this.intervals.push(setInterval(() => { safe(() => this.mindTick()); safe(() => this.brain?.noticeChance()); safe(() => this.runTick()) }, 500))
+    this.intervals.push(setInterval(() => { safe(() => this.mindTick()); safe(() => this.brain?.noticeChance()); safe(() => this.runTick()); safe(() => this.together.tick()) }, 500))
 
     // Periodic tick (every ~2s): fresh snapshot, body-language reading, feelings decay, forgiveness.
     this.intervals.push(setInterval(() => {
@@ -6873,6 +7019,7 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
         safe(() => this.notePlayers()) // where the others are, for when they're out of sight (whereabouts.js)
         safe(() => this.noteSightings(state)) // trees, ores, water, animals, villages: where they were (places.js)
         safe(() => this.learnFromWatching(state)) // seeing others play teaches a little
+        safe(() => this.together.slowTick(state)) // the country it is in, promises whose moment has come
         safe(() => this.noteSpear(state)) // curiosity about the spear, and a spear it now carries
         if (Date.now() - (this.gameResearchAt || 0) > 20000) { this.gameResearchAt = Date.now(); safe(() => this.researchGame()) }
         if (Date.now() - (this.signRulesAt || 0) > 10000) { this.signRulesAt = Date.now(); safe(() => this.etiquette.readSigns(bot.entity.position)) } // "no griefing" signs become rules

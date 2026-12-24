@@ -50,7 +50,9 @@ function nextAcquireStep (o) {
   const crafted = (b) => (registry.recipes[registry.itemsByName[b.name]?.id] || []).length > 0
   const otherWay = recipes.length > 0 || Boolean(SMELTING[item]) || Boolean(MOB_DROPS[item])
   // (An ender chest drops obsidian. Nobody gets obsidian that way.)
-  const naturalBlocks = blocks.filter((b) => !placed(b) && !crafted(b))
+  // Nor is a field or a path (they drop dirt): someone tilled that.
+  const worked = (b) => /^(farmland|grass_path|dirt_path)$/.test(b.name)
+  const naturalBlocks = blocks.filter((b) => !placed(b) && !crafted(b) && !worked(b))
   const preferCraft = recipes.length > 0 && blocks.every((b) => placed(b) || crafted(b))
 
   // 0. An animal that drops it right here: that's how a player gets it (wool from the sheep, not from string).
