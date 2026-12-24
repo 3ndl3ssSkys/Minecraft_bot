@@ -41,13 +41,16 @@ const F3_FACT = 'f3 coordinates debug screen' // knownFacts key (knowledge.js)
 // Actions that are already about the danger (or that it can't break off): no second look needed.
 const BUSY_WITH_DANGER = new Set(['hide', 'stayHidden', 'comeOut', 'attackTarget', 'retreat', 'eatFood', 'respawn', 'pillarUp', 'shelter', 'climbOut', 'fightDragon', 'enterPortal', 'enterEndPortal', 'sleep'])
 const ASKED_TO_STAY = /\b(wait|stay|stop|hold on|don'?t move|stand still|afk)\b/i
-const HEAD_FREE = new Set(['wait', 'followPlayer', 'moveToPlayer', 'moveToBlock', 'explore', 'smeltItem', 'guidePlayer', 'collectDrops'])
+const HEAD_FREE = new Set(['goBackTo', 'recall', 'wait', 'followPlayer', 'moveToPlayer', 'moveToBlock', 'explore', 'smeltItem', 'guidePlayer', 'collectDrops'])
 const EYES_BUSY = new Set(['hide', 'comeOut', 'attackTarget', 'retreat', 'parkour', 'fish', 'build', 'placeBlock', 'buildCircuit', 'fightDragon', 'rideTo', 'pillarUp', 'bridge'])
 const SPEAR_FACT = 'spear tricks reach swap lunge swap mounted charge' // knownFacts key: someone explained what a spear is good for
 const { judgeDrop } = require('./pickup')
 const { Vec3 } = require('vec3')
 const commonsense = require('./commonsense')
 const { Places, kindFor: placesKind, USABLE } = require('./places')
+const { NOTABLE } = require('./landmarks')
+const { openSky } = require('./trail')
+const recall = require('./recall')
 const modes = require('./modes')
 const slang = require('./slang')
 const { Together } = require('./together')
@@ -355,6 +358,7 @@ const DEFAULT_CONFIG = {
     autoCollectDrops: true,
     minToolDurability: 3,
     maxTravelDistance: 128,
+    rememberTrail: true, // keep the way it walked, to go back the way it came (trail.js)
     enabledActions: [], // non-empty = whitelist of actions the LLM may use
     disabledActions: [],
     pathfinding: {
@@ -1136,6 +1140,7 @@ class Perception {
     const cursor = safe(() => bot.blockAtCursor(5))
     const below = bot.blockAt(e.position.offset(0, -0.5, 0))
     const recent = config.loop.historySize
+    const known = safe(() => recall.pick(this.agent.recallView()))
 
     const state = {
       self: {
@@ -1166,7 +1171,8 @@ class Perception {
       nearbyBlocks: this.nearbyBlocks(),
       surroundings: this.surroundings(),
       layout: this.layout(),
-      places: this.agent.places.forPrompt(e.position, String(bot.game?.dimension), (p) => this.agent.where(p)),
+      places: known?.lines, // what it remembers that matters right now, no more (recall.js)
+      alsoRemember: known?.else, // the names of what else it could go back to or ask itself about
       contraptions: this.contraptions(),
       reading: safe(() => this.agent.mind?.reading(6)), // what it makes of the place and the moment (understand.js)
       server: safe(() => this.agent.network.context()),
@@ -1184,7 +1190,6 @@ class Perception {
         threats: (() => { const l = threat.describe(this.agent.threat()); return l.length ? l : undefined })(), // per creature: danger, worth, verdict
         combatKit: combat.describeKit(bot),
         building: this.agent.builder.current ? building.describePlan(this.agent.builder.current) : null,
-        knownContainers: this.agent.containers.nearest(e.position),
         skill: this.agent.intelligence.describe(),
         dangerZonesNearby: learning.movement.nearbyDangers(e.position)
       },
@@ -1790,6 +1795,7 @@ ${mindBlock(agent)}
 - status.threats sizes up each creature you see: its danger to you with your gear and health, whether fighting it is worth it, and a verdict (fight / hunt / avoid / flee / leave). Go with it unless you have a good reason: don't pick fights that aren't worth it, and don't run from ones you'd easily win.
 - Be a good guest: don't break other players' builds, never take from someone's private chest (inspectContainer tells you whose it is), follow rules on signs and in chat.
 - People: nearbyEntities shows your trust in each player and how they seem. Generous with friends, guarded with strangers, keep away from people who hurt you. Fight players only if they attack you or ask for a duel (sparring: true).
+- places: what you remember that fits this moment. alsoRemember: names of other places you know; goBackTo walks to any of them (also "home", "surface", "back"), recall {about} tells you more about one thing. Go to what you already know before you search or gather again.
 - layout tells you the shape of the place (outdoors/underground, blocked sides, drop-offs, doors, darkness). Walking uses doors by itself and only digs through natural blocks when there's no easier way, never through other players' builds.
 - Items on the ground: nearbyEntities shows "pickUp: take/leave" with a reason (whose it is, junk, danger). collectDrops follows that; don't grab other players' things.
 - To get an item (tools, armor, food, torches, materials), use obtainItem: it does the whole chain itself (wood, tools, mining, crafting, smelting, hunting) much faster than you choosing each step. Use mineBlock/craftItem only for a single specific step.
@@ -1834,10 +1840,11 @@ ${mindBlock(agent)}
 - If a player asked you for something and you agreed (see status.task / recentChat), prioritise it.
 - Goals (status.goals): an overall goal → long-term goals → your current goal → its steps. Choose actions that move the current step forward, and keep the bigger goals in mind. Each turn report "goal" (your current goal), "subgoal" (the step you're on) and "goalStatus": working, subgoal_done (you just finished that step), goal_done (the whole current goal is finished), blocked (you can't make progress — say why in thought) or new_goal (you've changed your mind and are dropping the current goal for this one; not for goals set for you). Urgent things (danger, hunger, nightfall, a player's task) come first: just name them as your goal with "working" — that's a detour, and you get back to the current goal afterwards (status.goals.detour). The planner keeps the bigger goals up to date; you can still change your own whenever you want.
 - Survive: eat when hungry, avoid lava, deep falls and status.dangerZonesNearby, fight or flee from hostile mobs, be careful at night.
+- places: what you remember that fits this moment. alsoRemember: names of other places you know; goBackTo walks to any of them (also "home", "surface", "back"), recall {about} tells you more about one thing. Go to what you already know before you search or gather again.
 - layout tells you the shape of the place (outdoors/underground, blocked sides, drop-offs, doors, darkness). Walking uses doors by itself and only digs through natural blocks when there's no easier way, never through other players' builds.
 - Items on the ground: nearbyEntities shows "pickUp: take/leave" with a reason (whose it is, junk, danger). collectDrops follows that; don't grab other players' things.
 - To get an item (tools, armor, food, torches, materials), use obtainItem: it does the whole chain itself (wood, tools, mining, crafting, smelting, hunting) much faster than you choosing each step. Use mineBlock/craftItem only for a single specific step.
-- Use the game's systems: smelt ores and cook food (smeltItem), store loot in chests (status.knownContainers remembers what's where), sleep in a bed at night, open doors, fish, and useItem for potions, pearls, buckets, bone meal and the like. If you're unsure how something works or how to get an item, use knowledge — but you only know what a player of your skill knows; otherwise experiment or ask.
+- Use the game's systems: smelt ores and cook food (smeltItem), store loot in chests, sleep in a bed at night, open doors, fish, and useItem for potions, pearls, buckets, bone meal and the like. If you're unsure how something works or how to get an item, use knowledge — but you only know what a player of your skill knows; otherwise experiment or ask.
 - Your senses are realistic: nearbyEntities is what you can see or hear ("perceived" says how; "last seen" means it went out of sight). status.senses lists sounds and particles; "source unseen" means you can't see what made it. If something sounds wrong (footsteps, a chest opening, mining, with nobody visible), be cautious and check it out — less so if you know other players are around.
 - status.threats sizes up each creature you see: its danger to you with your gear and health, whether fighting it is worth it (drops you want, food, it will chase you anyway, protecting someone) or not (neutral mobs you'd only provoke, animals you don't need, protected farms and pets), and a verdict (fight / hunt / avoid / flee / leave). Go with it unless you have a good reason: don't pick fights that aren't worth it, and don't run from ones you'd easily win.
 - Name tags: you know who a player is only from their name tag ("unknown player" = you can't read it — they're invisible, too far, or their tag is hidden). Tags show through walls unless the player sneaks, so "name tag through wall" means you know they're there. A nameTag field shows ranks or prefixes like [Admin] and the names of named mobs and pets; "tamed" means it has a collar (someone's pet).
@@ -2543,6 +2550,8 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
 
     if (out.rule?.made && (out.rule.what || out.rule.acts?.length)) return this.handleRule(speaker, out.rule, { whisper, message: said.join(' ') })
     if (out.isRequest && out.request) return this.handleRequest(speaker, out.request, { whisper, message: said.join(' '), dangerNote })
+    // "Get out of the cave", "take me home", "go back the way you came": an order it can carry out, however the model read it.
+    if (requests.wayOrder(plain, this.placeCtx(speaker))) return this.handleRequest(speaker, { kind: 'other', description: plain.slice(0, 80), item: '', count: 0, target: '', effort: 'small', risk: 'none' }, { whisper, message: text, dangerNote })
     if (recalled && !out.reply) {
       return this.sayNaturally(speaker, `${speaker} reminded you about "${recalled.description}" — you had completely forgotten. You'll get on it.`, whisper)
     }
@@ -2721,6 +2730,19 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
     return decision
   }
 
+  /** What requests.js needs to understand a place someone names: who asks, home, and whether it knows a place by that name. */
+  placeCtx (speaker) {
+    const { bot, places } = this.agent
+    const dim = String(bot.game?.dimension)
+    const h = places?.home
+    return {
+      speaker,
+      me: bot.username,
+      home: h && h.dim === dim ? { x: h.x, y: h.y, z: h.z } : null,
+      knows: (q) => Boolean(places?.resolve(q, bot.entity.position, dim, { speaker }))
+    }
+  }
+
   /**
    * What doing this request means, as one of its actions:
    *   1. "help me" → what the speaker is doing (activity.js): help mine, chop, farm or fetch more of their building block;
@@ -2742,8 +2764,7 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
     }
     const learned = agent.experience.recallRequest(text)
     if (ok(learned)) return { ...learned, source: 'learned' }
-    const h = agent.places?.home
-    const rule = requests.planFor(text, req, { tools: toolSet, speaker, home: h && h.dim === String(agent.bot.game?.dimension) ? { x: h.x, y: h.y, z: h.z } : null })
+    const rule = requests.planFor(text, req, { tools: toolSet, ...this.placeCtx(speaker) })
     if (rule) return { ...rule, source: 'rule' }
     if (!['build', 'explore', 'other'].includes(req.kind)) return null // the rest already has code behind it (tasks.js)
     const list = tools.filter((n) => !/^(wait|chatMessage|knowledge|research|navigateMenus|readMenu|clickMenu|serverCommand|useHotbarItem|joinOwner|respawn)$/.test(n))
@@ -3754,7 +3775,7 @@ const REMEMBERED_BY_SOCIAL = new Set(['attackedByPlayer', 'gift', 'promiseKept',
 
 /** Which skill domain each action trains. */
 /** Actions that are safe to start while a decision is pending and to drop again when it arrives (Brain.meanwhileWork). */
-const MEANWHILE_OK = new Set(['mineBlock', 'collectDrops', 'explore', 'moveToBlock', 'craftItem', 'eatFood', 'placeTorch', 'harvestCrops', 'stripMine', 'equipItem', 'inspectContainer', 'readSigns', 'organizeHotbar'])
+const MEANWHILE_OK = new Set(['goBackTo', 'mineBlock', 'collectDrops', 'explore', 'moveToBlock', 'craftItem', 'eatFood', 'placeTorch', 'harvestCrops', 'stripMine', 'equipItem', 'inspectContainer', 'readSigns', 'organizeHotbar'])
 
 const ACTION_DOMAINS = {
   attackTarget: 'combat', retreat: 'combat', hide: 'survival', mineBlock: 'survival', craftItem: 'survival', smeltItem: 'survival', eatFood: 'survival',
@@ -3763,10 +3784,10 @@ const ACTION_DOMAINS = {
   plantCrops: 'survival', harvestCrops: 'survival', breedAnimals: 'survival', tradeWithVillager: 'knowledge', enchantItem: 'knowledge',
   buildNetherPortal: 'building', enterPortal: 'survival', brewPotion: 'knowledge', useAnvil: 'knowledge', tameAnimal: 'survival', guidePlayer: 'survival',
   rideTo: 'survival', findStronghold: 'knowledge', activateEndPortal: 'knowledge', enterEndPortal: 'survival', fightDragon: 'combat',
-  trackPlayer: 'senses', setUpChest: 'building', settleIn: 'survival'
+  trackPlayer: 'senses', setUpChest: 'building', settleIn: 'survival', goBackTo: 'survival'
 }
 
-const MOVEMENT_ACTIONS = new Set(['moveToBlock', 'moveToPlayer', 'explore', 'mineBlock', 'collectDrops', 'followPlayer', 'retreat'])
+const MOVEMENT_ACTIONS = new Set(['goBackTo', 'moveToBlock', 'moveToPlayer', 'explore', 'mineBlock', 'collectDrops', 'followPlayer', 'retreat'])
 
 const WEAPON_POWER = { wooden: 4, golden: 4, stone: 5, iron: 6, diamond: 7, netherite: 8 }
 function weaponPower (name) {
@@ -3836,8 +3857,8 @@ const normalizeArg = (v) => String(v || '').toLowerCase().trim().replace(/\s+/g,
  * stays even when empty, because "you carry nothing" matters.
  */
 /** The state's parts from slowest- to fastest-changing (see the decision prompt): the cache holds up to the first change. */
-const STATE_ORDER = ['rules', 'playing', 'places', 'equipment', 'inventory', 'status', 'onlinePlayers', 'layout', 'surroundings', 'signs', 'nearbyBlocks', 'contraptions', 'server', 'world', 'senses', 'reading', 'self', 'standingOn', 'lookingAt', 'nearbyEntities', 'recentEvents', 'recentChat', 'recentActions', 'hints']
-const STATUS_ORDER = ['skill', 'goals', 'goal', 'building', 'knownContainers', 'combatKit', 'task', 'queuedTasks', 'dangerZonesNearby', 'danger', 'threats', 'currentAction', 'feelings']
+const STATE_ORDER = ['rules', 'playing', 'alsoRemember', 'onlinePlayers', 'equipment', 'inventory', 'status', 'places', 'layout', 'surroundings', 'signs', 'nearbyBlocks', 'contraptions', 'server', 'world', 'senses', 'reading', 'self', 'standingOn', 'lookingAt', 'nearbyEntities', 'recentEvents', 'recentChat', 'recentActions', 'hints']
+const STATUS_ORDER = ['skill', 'goals', 'goal', 'building', 'combatKit', 'task', 'queuedTasks', 'dangerZonesNearby', 'danger', 'threats', 'currentAction', 'feelings']
 function stableFirst (state) {
   const order = (obj, keys) => {
     const out = {}
@@ -4548,13 +4569,15 @@ ${said ? `${name} just said: ${said}
     const tools = executor.availableTools()
     // Just died, and the things are still lying there: run back for them (what every player does first).
     const death = agent.places.freshDeath(String(bot.game?.dimension))
-    if (death && tools.includes('moveToBlock') && !this.deathRunAt) {
+    if (death && tools.includes('goBackTo') && !this.deathRunAt) {
       const far = Math.hypot(death.x - bot.entity.position.x, death.z - bot.entity.position.z)
       death.recovered = true // one run per death
-      if (far <= 220 && far > 3 && !/killed by/.test(death.cause)) {
+      // Things lie there for five minutes from when it is close enough for them to be loaded: worth a walk it can make in that.
+      const left = 300 - (now - death.at) / 1000
+      if (far / 4.5 < left - 60 && far > 3 && !/killed by/.test(death.cause)) {
         this.deathRunAt = now
         this.resume = { decision: { source: 'habit', thought: 'Grabbing my stuff.', emotion: 'determined', emotionIntensity: 6, action: { name: 'collectDrops', args: { radius: 10 } } }, at: now + 240000 }
-        return { source: 'habit', thought: 'My things are still where I died. Going back for them, quick.', emotion: 'determined', emotionIntensity: 6, action: { name: 'moveToBlock', args: { x: Math.floor(death.x), y: Math.floor(death.y), z: Math.floor(death.z), range: 2 } } }
+        return { source: 'habit', thought: 'My things are still where I died. Going back for them, quick.', emotion: 'determined', emotionIntensity: 6, action: { name: 'goBackTo', args: { place: 'where you died', x: Math.floor(death.x), y: Math.floor(death.y), z: Math.floor(death.z) } } }
       }
     }
     if (this.deathRunAt && now - this.deathRunAt > 300000) this.deathRunAt = 0
@@ -4573,6 +4596,12 @@ ${said ? `${name} just said: ${said}
     if (tools.includes('climbOut') && last.length === 2 && last.every((a) => !a.ok && /NO_PATH|STUCK|PATH_TIMEOUT/.test(a.code || '')) &&
       /walled in|blocked/.test(s.layout || '') && now - (this.lastClimbAt || 0) > 60000) {
       this.lastClimbAt = now
+      // It walked in here, so it can walk out: the way it came first, digging a way up when that doesn't work.
+      const out = tools.includes('goBackTo') && now - (this.lastWayOutAt || 0) > 300000 && safe(() => agent.places.trail.wayOut(bot.entity.position, String(bot.game?.dimension)))
+      if (out && out.length < 160 && out.length > 4) {
+        this.lastWayOutAt = now
+        return { source: 'habit', thought: 'Dead end. Back out the way I came.', emotion: 'determined', emotionIntensity: 4, action: { name: 'goBackTo', args: { place: 'surface' } } }
+      }
       return { source: 'habit', thought: "I'm stuck down here. Climbing out first.", emotion: 'determined', emotionIntensity: 5, action: { name: 'climbOut', args: {} } }
     }
     return null
@@ -4616,10 +4645,10 @@ ${said ? `${name} just said: ${said}
     const dusk = t > 11800 && t < 13500
     if (dusk && bedHome && bedHome.dim === String(bot.game?.dimension) && this.homeRunDay !== bot.time.day && config.behavior.nightShelter !== false) {
       const far = Math.hypot(bedHome.x - bot.entity.position.x, bedHome.z - bot.entity.position.z)
-      if (far > 20 && far < 160) {
+      if (far > 20 && far < 300) {
         this.homeRunDay = bot.time.day
         this.resume = { decision: { source: 'auto', thought: 'Home. Bed.', emotion: 'calm', emotionIntensity: 3, action: { name: 'sleepInBed', args: {} } }, at: Date.now() + 120000 }
-        return { source: 'auto', thought: "It's getting dark. Heading home to my bed.", emotion: 'calm', emotionIntensity: 4, action: { name: 'moveToBlock', args: { x: bedHome.x, y: bedHome.y, z: bedHome.z, range: 2 } } }
+        return { source: 'auto', thought: "It's getting dark. Heading home to my bed.", emotion: 'calm', emotionIntensity: 4, action: { name: 'goBackTo', args: { place: 'your bed', x: bedHome.x, y: bedHome.y, z: bedHome.z } } }
       }
     }
     if (night && config.behavior.nightShelter !== false && this.shelterDay !== bot.time.day && /^outdoors/.test(agent.perception.latest.layout || '') && executor.availableTools().includes('shelter')) {
@@ -4695,6 +4724,21 @@ ${said ? `${name} just said: ${said}
     return step
   }
 
+  /** A step to a chest it remembers holding one of these (acquire.inStore), each chest once per job. */
+  fromChest (list, tried) {
+    const agent = this.agent
+    const here = agent.bot?.entity?.position
+    if (!here || agent.config.server.platform === 'bedrock') return null
+    for (const x of list) {
+      const hit = agent.containers.holding(x.want, here, String(agent.bot.game?.dimension), { maxDist: x.far, skip: tried })[0]
+      if (!hit) continue
+      tried.push(`${hit.x},${hit.y},${hit.z}`)
+      agent.log.info(`Remembered: ${hit.count} ${hit.item} in ${hit.label}, ${Math.round(hit.distance)} blocks away.`)
+      return { name: 'takeItems', args: { itemName: hit.item, count: Math.min(x.count, hit.count), x: hit.x, y: hit.y, z: hit.z }, why: `there's ${hit.item.replace(/_/g, ' ')} in ${hit.label}` }
+    }
+    return null
+  }
+
   mobsAround (s) {
     return (s?.nearbyEntities || []).filter((e) => e.id !== undefined && e.kind !== 'player' && !e.leaveAlone).map((e) => ({ id: e.id, name: e.name, distance: e.distance })) // not someone's pen or farm
   }
@@ -4721,6 +4765,7 @@ ${said ? `${name} just said: ${said}
       can: (name) => tools.includes(name),
       worn: ['head', 'torso', 'legs', 'feet', 'off-hand'].map((d) => safe(() => bot.inventory.slots[bot.getEquipmentDestSlot(d)]?.name)).filter(Boolean),
       goBack: (name) => this.goBack(placesKind(name) || placesKind(o.item), o),
+      chest: (list, tried) => this.fromChest(list, tried),
       tier: agent.intelligence.knowledgeTier()
     })
     if (move.stop) return stop(move.stop, Boolean(move.ok))
@@ -5496,6 +5541,9 @@ ${said ? `${name} just said: ${said}
     nudges.push(`Before gathering or crafting anything, check what you already carry: ${carried.join(', ') || 'nothing'}.`)
     // The best concrete options right now, worked out in code (strategy.js): a small model picks better than it invents.
     const options = agent.strategyOptions()
+    // Now that the options are known: the places that go with them (the chest with iron for the iron pickaxe).
+    const known = safe(() => recall.pick(agent.recallView({ options, step: agent.goals?.current?.steps?.[agent.goals.current.now]?.text })))
+    if (known) { state.places = known.lines; state.alsoRemember = known.else }
     if (options.length) nudges.push(`Good options right now (worked out for you):\n${strategy.describe(options).join('\n')}\nIf one fits, answer "choose" with its number (its action is filled in for you). Otherwise "choose": 0 and your own action.`)
     // What it learned before in situations like this (experience.js): about the options and what it was just doing.
     const tried = [...options.map((o) => o.action), ...memory.actions.slice(-2).map((a) => ({ name: a.action, args: a.args }))]
@@ -5826,6 +5874,87 @@ class Agent {
     for (const e of state.nearbyEntities || []) if (e.position && !e.perceived && e.kind !== 'player' && e.kind !== 'item' && !e.leaveAlone) this.places.onSeen(e.name, e.position, dim, { entity: true })
   }
 
+  /** What recall.js picks from: everything it remembers, where it is, and what the moment is about. */
+  recallView (extra = {}) {
+    const { bot, goals, tasks, memory } = this
+    const job = this.brain?.obtain
+    return {
+      places: this.places,
+      containers: this.containers,
+      dim: String(bot.game?.dimension),
+      me: bot.entity.position,
+      coords: this.coordsKnown(),
+      goal: memory.goal,
+      step: goals?.current?.steps?.[goals.current.now]?.text,
+      task: tasks.active?.()?.description,
+      job: job ? { item: job.item, step: job.pending } : null,
+      inv: inventorySummary(bot),
+      free: bot.inventory.emptySlotCount(),
+      food: bot.food,
+      health: bot.health,
+      phase: timePhase(bot.time.timeOfDay),
+      ...extra
+    }
+  }
+
+  /** Twice a second: where it is now goes on the trail (trail.js). Carried by a glider or flying it isn't walking a way. */
+  trailTick () {
+    const bot = this.bot
+    const trail = this.places?.trail
+    if (!bot?.entity || !trail || this.config.behavior.rememberTrail === false) return
+    const e = bot.entity
+    const at = this._trailAt
+    const dim = String(bot.game?.dimension)
+    if (this.dead || e.elytraFlying || bot.game?.gameMode === 'spectator' || (bot.game?.gameMode === 'creative' && !e.onGround && !e.isInWater)) { if (at) trail.lift(); this._trailAt = null; return }
+    if (at && at.dim === dim && Math.hypot(e.position.x - at.x, e.position.y - at.y, e.position.z - at.z) < 0.5) return
+    this._trailAt = { x: e.position.x, y: e.position.y, z: e.position.z, dim }
+    trail.step(e.position, dim, { sky: openSky(bot) })
+  }
+
+  /** Does it see this player (and who they are) right now? */
+  seesPlayer (e) { return Boolean((safe(() => this.senses.perceive(this.bot, 48)) || []).some((x) => x.entity === e && x.how !== 'memory')) }
+
+  /**
+   * Who put what where (places.js, handiwork.js): what it sees other players put down and take out, what it digs
+   * itself (what it puts down comes through the actions), and what isn't there any more.
+   */
+  watchBlocks (bot) {
+    const dim = () => String(bot.game?.dimension)
+    const half = (b) => { const p = safe(() => b?.getProperties?.()) || {}; return p.half === 'upper' || p.part === 'head' } // the other half of a door or bed
+    this.activity.onWork = (who, did, name, pos, block) => {
+      const e = bot.players[who]?.entity
+      if (!e || !this.seesPlayer(e) || half(block)) return
+      if (did === 'built') this.places.onOthers(who, name, pos, dim())
+      else this.places.handiwork.dug(who, name, pos, dim())
+    }
+    // The library hands over the air that is left; what stood there is in the block update just before it.
+    let cleared = null
+    bot.on('diggingCompleted', (b) => { if (cleared && b?.position?.equals(cleared.position)) this.places.handiwork.dug('me', cleared.name, cleared.position, dim()) })
+    bot.on('blockUpdate', (was, is) => {
+      if (!was || !is || was.name === is.name || is.boundingBox !== 'empty' || /^(air|cave_air|void_air|water|lava)$/.test(was.name) || !bot.entity) return
+      cleared = was.boundingBox === 'block' ? { name: was.name, position: is.position } : null
+      if (is.position.distanceTo(bot.entity.position) > 32) return
+      this.places.onGone(was.name, is.position, dim())
+      if (/chest|barrel|shulker_box/.test(was.name)) this.containers.gone(is.position)
+    })
+  }
+
+  /** Chests, beds, doors, signs, tables standing around: noted once it sees them, whoever's they are. */
+  noteThings () {
+    const { bot, places, senses } = this
+    this._thingIds ||= bot.registry.blocksArray.filter((b) => NOTABLE.test(b.name)).map((b) => b.id)
+    const dim = String(bot.game?.dimension)
+    let looks = 0
+    for (const p of bot.findBlocks({ matching: this._thingIds, maxDistance: 16, count: 40 })) {
+      const b = bot.blockAt(p)
+      const known = b && places.landmarks.thingAt(p, dim)
+      if (!b || (known && known.name === b.name)) { if (known) known.at = Date.now(); continue }
+      const pr = safe(() => b.getProperties()) || {}
+      if (pr.half === 'upper' || pr.part === 'head' || ++looks > 12 || !senses.canSeeBlock(bot, p)) continue
+      places.landmarks.onThing(b.name, p, dim, { by: null, label: /_sign$/.test(b.name) ? signText(b).slice(0, 60) : '' })
+    }
+  }
+
   /** The facts a chat reply can draw on (chatcontext.factsBlock): where, what it carries and does, the speaker, places. */
   chatView (speaker, message = '') {
     const { bot, memory, tasks, goals } = this
@@ -5857,7 +5986,7 @@ class Agent {
         step,
         queued: (tasks.queued?.() || []).slice(0, 3).map((q) => `${q.description} for ${q.from}`)
       },
-      places: s.places || [],
+      places: safe(() => recall.forChat(this.recallView({ speaker, speakerPos: sp && visible ? sp.position : null }), message)) || [],
       reading: safe(() => this.mind?.reading(4)) || [],
       thoughts: safe(() => this.mind?.recent(3).map((t) => t.text)) || [],
       notes: [this.spearPractice?.describe(), ...(safe(() => this.together?.notesFor(speaker)) || [])].filter(Boolean),
@@ -6186,7 +6315,7 @@ class Agent {
       freeSlots: bot.inventory.emptySlotCount(),
       bedKnown: Boolean(this.places?.bed),
       homeKnown: Boolean(this.places?.home),
-      chestKnown: Boolean(s.status?.knownContainers?.length),
+      chestKnown: Boolean(safe(() => this.containers.nearest(bot.entity.position, 1).length)),
       threat: safe(() => this.threat()),
       hidden: bot._hidden ? { method: bot._hidden.method, near: Object.values(bot.entities).filter((e) => e.kind === 'Hostile mobs' && e.position && e.position.distanceTo(bot.entity.position) < 12).length, armed: Boolean(threat.bestWeapon(bot.inventory.items().map((i) => i.name))) } : null,
       chased: Boolean(bot._escape?.last && Date.now() - bot._escape.last.at < (bot._escape.last.clear ? 45000 : 12000)),
@@ -6649,6 +6778,7 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
       notify: (type, data) => this.onActionEvent(type, data)
     })
     this.executor.threat = () => this.threat()
+    this.executor.recallView = () => this.recallView()
     this.executor.scaffold = (o) => this.scaffoldPolicy(o)
     // The last look before breaking a block (understand.js), and learning from what it didn't see coming.
     this.executor.risk = () => this.risk()
@@ -6676,6 +6806,7 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
     this.senses.attach(bot)
     this.activity.detach?.()
     this.activity.attach(bot)
+    this.watchBlocks(bot)
     this.attachServerHelpers(bot)
 
     bot.once('spawn', () => this.onFirstSpawn())
@@ -6684,6 +6815,7 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
     bot.once('spawn', () => setTimeout(() => { if (this.bot === bot) returnGrid({ bot, log: this.log }) }, 3000))
     bot.on('death', () => {
       this.dead = true
+      safe(() => this.places.trail.lift())
       this.executor.abort('died')
       this.brain.clearForced()
       this.log.warn('Died. Waiting for respawn...')
@@ -7005,7 +7137,7 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
     this.perception = new Perception(this)
 
     // While it works it still looks up: a monster it has noticed gets dealt with before it lands a hit.
-    this.intervals.push(setInterval(() => { safe(() => this.brain?.noticeDanger()) }, 500))
+    this.intervals.push(setInterval(() => { safe(() => this.brain?.noticeDanger()); safe(() => this.trailTick()) }, 500))
     // And it keeps reading where it is: the ground ahead, the kind of place, what the hour means, what is worth a
     // few steps. Twice a second, whatever the body is busy with (understand.js).
     this._world = null
@@ -7017,6 +7149,7 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
       try {
         const state = this.perception.snapshot()
         safe(() => this.notePlayers()) // where the others are, for when they're out of sight (whereabouts.js)
+        safe(() => this.noteThings()) // chests, beds, signs, doors: what stands where
         safe(() => this.noteSightings(state)) // trees, ores, water, animals, villages: where they were (places.js)
         safe(() => this.learnFromWatching(state)) // seeing others play teaches a little
         safe(() => this.together.slowTick(state)) // the country it is in, promises whose moment has come

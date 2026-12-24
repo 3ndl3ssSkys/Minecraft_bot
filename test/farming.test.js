@@ -151,6 +151,7 @@ function setup (inv) {
   assert.ok(p.isFarm({ x: 14, y: 65, z: 8 }, 'overworld'))
   assert.ok(!p.isFarm({ x: 40, y: 65, z: 8 }, 'overworld'))
   assert.equal(p.nearestFarm({ x: 0, y: 64, z: 0 }, 'overworld').sinceMin, 30)
-  assert.ok(p.forPrompt({ x: 0, y: 64, z: 0 }, 'overworld', () => 'nearby').some((l) => /your wheat field: nearby \(planted 30 min ago\)/.test(l)))
+  const lines = require('../recall').pick({ places: p, dim: 'overworld', me: { x: 0, y: 64, z: 0 }, food: 8 }).lines
+  assert.ok(lines.some((l) => /your wheat field \(planted 30 min ago\): 15 blocks south-east/.test(l)), lines.join(' | '))
   console.log('farming tests passed')
 })().catch((err) => { console.error(err); process.exit(1) })

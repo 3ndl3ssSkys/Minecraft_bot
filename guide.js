@@ -1,5 +1,7 @@
 'use strict'
 
+const { openSky, whereTo, worthIt, nextLeg: alongTrail } = require('./trail')
+
 /**
  * guide.js — showing someone the way, like a player who says "follow me".
  *
@@ -30,14 +32,17 @@ function install (ACTIONS, h, SHORT = {}) {
   const { argString, ActionError, sleep, gotoGoal, goals, throwIfAborted } = h
 
   ACTIONS.guidePlayer = {
-    description: 'Lead a player to a place you know: "home", "bed", "farm", "portal", something you remember seeing ("village", "trees", "iron", "cows"...), or coordinates. You walk ahead and wait for them to keep up.',
+    description: 'Lead a player to a place you know: "home", "bed", "farm", "portal", "surface" (out of a cave), "back" (the way you came), something you remember seeing ("village", "trees", "iron", "cows"...), or coordinates. You walk ahead and wait for them to keep up.',
     params: { playerName: 'string', place: 'string: home | bed | farm | portal | village | trees | iron | ... | "x y z"' },
     async run (ctx, args) {
       const { bot } = ctx
       const name = argString(args, 'playerName')
       const placeText = argString(args, 'place')
       const me = () => bot.entity.position
-      const dest = coordsIn(placeText) || ctx.places?.resolve?.(placeText, me(), ctx.dimension())
+      const underground = !openSky(bot)
+      const found = coordsIn(placeText) || whereTo(placeText, { places: ctx.places, here: me(), dim: ctx.dimension(), underground, speaker: name })
+      if (found.error?.[0] === 'ALREADY_DONE') return found.error[1]
+      const dest = found.error ? null : found
       if (!dest) throw new ActionError('UNKNOWN_PLACE', `You don't know where "${placeText}" is (you haven't seen one, or it's in another dimension).`)
       const label = dest.label || `${dest.x} ${dest.y} ${dest.z}`
       const them = () => Object.values(bot.players).find((p) => p.username?.toLowerCase() === name.toLowerCase())?.entity
@@ -45,11 +50,22 @@ function install (ACTIONS, h, SHORT = {}) {
       const total = Math.round(Math.hypot(dest.x - me().x, dest.z - me().z))
       ctx.chat?.send?.(`this way, about ${total} blocks`, 'tool')?.catch?.(() => {})
       let strikes = 0
+      // The way it came, when it knows one: people follow a guide through the tunnel, not through the rock.
+      const known = dest.route || ctx.places?.trail?.route(me(), dest, ctx.dimension())
+      let points = known && (dest.route || worthIt(known, me(), dest, { underground })) ? known.points : null
+      let at = 0
       for (let leg = 0; leg < 60; leg++) {
         throwIfAborted(ctx)
-        const next = nextLeg(me(), dest, 20)
-        const goal = next.last ? new goals.GoalNear(dest.x, dest.y, dest.z, 3) : new goals.GoalNearXZ(next.x, next.z, 2)
-        await gotoGoal(ctx, goal, { timeoutMs: 40000, label }).catch((e) => { if (e.code === 'ABORTED') throw e })
+        let next = nextLeg(me(), dest, 20)
+        let goal = next.last ? new goals.GoalNear(dest.x, dest.y, dest.z, 3) : new goals.GoalNearXZ(next.x, next.z, 2)
+        if (points && at < points.length - 1) {
+          const k = alongTrail(points, at, me(), { open: 24, inside: 16 })
+          next = { ...points[k], last: k === points.length - 1 }
+          goal = new goals.GoalNear(next.x, next.y, next.z, 2)
+          at = k + 1
+        }
+        const reached = await gotoGoal(ctx, goal, { timeoutMs: 40000, label }).then(() => true, (e) => { if (e.code === 'ABORTED') throw e; return false })
+        if (!reached) points = null // blocked since: straight there from here
         if (next.last && Math.hypot(dest.x - me().x, dest.z - me().z) <= 6) {
           return `Led ${name} to ${label}.`
         }

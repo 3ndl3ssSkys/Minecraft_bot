@@ -134,7 +134,7 @@ const helpers = (items, extra = {}) => ({
   assert.equal(places.resolve('the village', here, 'the_nether'), null, 'another dimension')
   assert.equal(places.resolve('a stronghold', here, 'overworld'), null)
   assert.equal(places.directions(places.resolve('village', here, 'overworld'), here), '424 blocks north-east')
-  assert.ok(places.forPrompt(here, 'overworld', () => 'near').some((l) => /your nether portal/.test(l)))
+  assert.ok(require('../recall').pick({ places, dim: 'overworld', me: here, goal: 'go to the nether' }).lines.some((l) => /your nether portal/.test(l)))
   const where = chatcontext.whereLines('where is the village?', places, { me: here, speakerPos: { x: 300, y: 64, z: 0 }, dim: 'overworld', coords: false })
   assert.ok(/the village: 424 blocks north-east from you; from where they stand, 300 blocks north/.test(where[0]), where[0])
   assert.deepEqual(chatcontext.whereLines('nice village', places, { me: here, dim: 'overworld' }), [], 'not a question about where')

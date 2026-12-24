@@ -1693,6 +1693,54 @@ The hits were played into the bot (flying-squid has no PvP damage). "Stop" was n
 
 **Next for the user:** `git pull`, `npm run play`, pick a mode, and send the console output with the model and the level.
 
+## 58. Remembering who put what where, the way back, and only what matters
+
+**The user asked:** "Can it remember things placed by other players, things it sees, and things it placed? And where to go to retrace it's approximate steps? It would need to be optimized so that ti doesn't get dumped with context and only pulls things it needs if it has them so it can think faster with good information."
+
+**Before:** its own placed blocks (partly), stations, sightings and chest contents were kept. Blocks by other players were noticed for 30 seconds and forgotten. It kept no path at all, so "go back" was a straight route or a walk in that direction. And it did dump: up to 13 lines of places plus chest contents at every decision, needed or not.
+
+**Built:**
+
+1. **The trail** (`trail.js`): the way it walked as a graph. Straight stretches merge into two points, walking the same way again adds nothing, crossings join up. Falls count one way, teleports break it. `goBackTo` (home, surface, back, minutes ago, any known name or coordinates) walks along it in legs; `guidePlayer` leads people along it. Long walks of `moveToBlock`, stations and chests use it too when it's worth it.
+2. **Who put what where** (`handiwork.js`, plus owners on `landmarks.things`): works grouped per person, single things with an owner (itself, a name, or unknown).
+3. **Only what matters** (`recall.js`): code scores everything it knows against the job, step, options, hunger, night, full bag or the question, and gives at most 5 lines and 420 characters, plus one steady line of names. The `recall` action looks up the rest.
+4. **Chests first** (`acquire.js` `inStore`, `Brain.fromChest`): what lies in a chest it may use is fetched before more is dug up.
+5. **Orders by rule** (`requests.wayOrder`): "get out of the cave", "take me home", "go back the way you came" work even when the model reads them as small talk.
+
+**Measured** (old and new code side by side on flying-squid with the same well-filled save, 5 decisions each, stand-in model):
+
+| For each decision | Before | Now |
+| --- | --- | --- |
+| Memory in the prompt | about 340 tokens | about 93 |
+| Prompt the model has to read again | about 829 tokens | about 551 |
+
+- Token counts are estimated from characters. How many seconds that saves on the GTX 1660 Super is not measured.
+- Picking from about 180 memories: 0.3 ms, 1.5–2 ms the first time.
+- The trail: 8 hours of made-up wandering is about 1,100 points, 53 KB saved, 0.01 ms a step, 0.3 ms for a route.
+
+**Live on flying-squid 1.16.5:** the Tester placed 8 planks and a chest; asked "whose chest is this" and "what did i build", the reply was given the right facts. Out of its own staircase in 5.9 s by the way it came, then back to where it had been in 9.5 s.
+
+**Found and fixed on the way:**
+
+- The client library reports a finished dig with the air that is left, so none of the bot's own digging was recorded.
+- A goal in words ("get an iron pickaxe") didn't look into chests, only a running job did.
+- A smoker was offered for smelting iron.
+- "get out of the way" was read as getting off a horse, then as climbing out of a hole.
+- "go to bed" would only have walked to the bed once it knew one.
+
+### Tests
+
+- `npm test` (73 files). New: `trail` and `recall` (who put what where, picking, chat questions, chests first, orders).
+- `test/tools/test-player.js`: `@place <block> <count>` puts down a row.
+
+### Not checked
+
+- The vanilla 26.1 server and a real model: how well a real model uses `alsoRemember`, `goBackTo` and `recall`.
+- Real caves, water and ladders on the trail; leading a real player out.
+- Fetching from a chest (flying-squid opens no containers).
+
+**Next for the user:** `git pull`, `npm start`. Place something in sight of it and ask "who built that". Take it into a cave and say "lead me out". Send the console output with the model and the level.
+
 ## Where it stands now
 
 **Next for the user:**
@@ -1701,7 +1749,7 @@ The hits were played into the bot (flying-squid has no PvP damage). "Stop" was n
 2. Restart Ollama so the `setx` settings apply.
 3. `npm run doctor`, to see the new real timings with the compact prompt.
 4. The local test server is the vanilla 26.1 one (START-HERE step 4: Java 25, Mojang's `server.jar`, EULA, `online-mode=false` on that fresh world only).
-5. `npm start`, then join and talk to it. For §57, start with `npm run play` instead and pick a mode. For §56, say "stop!", "behind you!", "come here now", and "come here" from out of sight. For §55, watch the `~` lines (what it makes of where it is) and try `!hardcore on`. For §54, watch the first ten minutes (from Advanced up it should go for iron right after the stone pickaxe), and ask it to "dig a 2x1 shaft", "dig a spiral staircase" or "branch mine for diamonds". For §52, watch it meet a zombie and a skeleton without a sword, get chased until it shuts itself in, get past a wall with dirt in its pockets, craft twice in one area, and look at zombies and villagers in the viewer (§53: the view now draws from the game's own files; say what looks off); then send the log and say which model and level it ran with. For §49, watch it tread water, fight (does it hit, does it crit), mine a row of blocks, and say what looks off. For §48, lead it across a lake and ask it to mine something under water; watch it set off, dig and strafe. For §47, watch how it moves: walk with it, stand next to it, talk to it while it works, walk into it, and let it craft at a table (nothing should be left in the grid). Things from §45 worth trying first: put it in a boat and ask it to sail somewhere; give it a spear and spar; ask it to stay under water.
+5. `npm start`, then join and talk to it. For §58, place something in sight of it and ask "who built that", then say "lead me out" in a cave. For §57, start with `npm run play` instead and pick a mode. For §56, say "stop!", "behind you!", "come here now", and "come here" from out of sight. For §55, watch the `~` lines (what it makes of where it is) and try `!hardcore on`. For §54, watch the first ten minutes (from Advanced up it should go for iron right after the stone pickaxe), and ask it to "dig a 2x1 shaft", "dig a spiral staircase" or "branch mine for diamonds". For §52, watch it meet a zombie and a skeleton without a sword, get chased until it shuts itself in, get past a wall with dirt in its pockets, craft twice in one area, and look at zombies and villagers in the viewer (§53: the view now draws from the game's own files; say what looks off); then send the log and say which model and level it ran with. For §49, watch it tread water, fight (does it hit, does it crit), mine a row of blocks, and say what looks off. For §48, lead it across a lake and ask it to mine something under water; watch it set off, dig and strafe. For §47, watch how it moves: walk with it, stand next to it, talk to it while it works, walk into it, and let it craft at a table (nothing should be left in the grid). Things from §45 worth trying first: put it in a boat and ask it to sail somewhere; give it a spear and spar; ask it to stay under water.
 6. Measure the models you have, with Andy-4-micro for comparison: `ollama pull sweaterdog/andy-4:micro-q8_0`, then `npm run compare-models -- qwen3:4b-instruct qwen3:1.7b sweaterdog/andy-4:micro-q8_0`.
 7. For good training data: `npm run record -- --server localhost:25565 --level advanced`, join `localhost:25566`, play, say `goal: ...` in chat (TRAINING.md). Then `npm run analyze-motion`.
 8. For fights (§50): record a few with a friend on the test server the same way, or with Replay Mod on other servers and `npm run record -- --replay "<file>.mcpr"`. Then `npm run analyze-pvp`, and `npm run set -- behavior.pvpProfile data/training/motion/pvp.json`.

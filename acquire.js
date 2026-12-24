@@ -333,6 +333,9 @@ function obtainMove (o, c) {
   }
   const count = o.flex ? (inv[o.item] || 0) + (o.count - have) : o.count
   const step = nextAcquireStep({ item: o.item, count, inv, near: c.near, registry, knows: c.knows, mobs: c.mobs })
+  // Some of it lies in a chest it knows and may take from: walking there beats digging up more.
+  const chest = c.chest && can('takeItems') && (o.chests || []).length < 5 ? c.chest(inStore(o, step, count - (inv[o.item] || 0), c), (o.chests ||= [])) : null
+  if (chest) return { step: chest }
   if (!step) return { stop: `You don't know how to get ${what} by yourself.` }
   if (step.unknown) return { unknown: step.unknown }
   // About to fetch more of what it just put in a furnace: what's still cooking there comes first (one look per load).
@@ -348,6 +351,29 @@ function obtainMove (o, c) {
   return { step }
 }
 
+/**
+ * What to look for in chests before a step: the thing itself, or what the step is after (iron ingots or raw iron before
+ * mining iron ore). [{ want(item), count, far }]: far = how long a walk it is worth. Nothing for a step it can do on
+ * the spot (crafting from its pockets, a tree right here).
+ */
+function inStore (o, step, missing, c) {
+  const list = []
+  const here = step && (step.name === 'craftItem' || step.name === 'smeltItem' || (step.name === 'mineBlock' && c.near?.[step.args?.blockType]))
+  if (o.flex !== 'food' && o.flex !== 'bed') list.push({ want: (n) => n === o.item, count: Math.max(1, missing), far: step?.name === 'craftItem' ? 24 : here ? 32 : 128 })
+  if (o.flex === 'food') list.push({ want: (n) => READY_FOOD.test(n), count: Math.max(1, o.count), far: 128 })
+  if (here || !step) return list
+  const name = String(step.args?.blockType || step.args?.ore || '')
+  const count = Math.max(1, Number(step.args?.count) || 1)
+  const metal = name.match(/(iron|gold|copper)(_ore)?$/)?.[1]
+  if (metal) list.push({ want: (n) => n === `${metal}_ingot`, count, far: 128 }, { want: (n) => n === `raw_${metal}`, count, far: 128 })
+  else if (/_log$|_stem$/.test(name)) list.push({ want: (n) => /_(log|stem)$/.test(n), count, far: 96 })
+  else if (/_ore$/.test(name)) list.push({ want: (n) => n === { lapis: 'lapis_lazuli' }[name.replace(/^deepslate_|_ore$/g, '')] || n === name.replace(/^deepslate_|_ore$/g, ''), count, far: 128 })
+  else if (/^(stone|cobblestone)$/.test(name)) list.push({ want: (n) => n === 'cobblestone', count, far: 48 })
+  else if (name) list.push({ want: (n) => n === name, count, far: 96 })
+  return list
+}
+const READY_FOOD = /^(cooked_\w+|bread|baked_potato|apple|carrot|golden_carrot|melon_slice|sweet_berries|cookie|pumpkin_pie)$/
+
 /** How a step of the job went. */
 function obtainResult (o, action, result, now = Date.now()) {
   if (result.ok) {
@@ -355,6 +381,9 @@ function obtainResult (o, action, result, now = Date.now()) {
     o.lastCode = null
     if (o.pending?.then) o.then = o.pending.then
     if (action.name === 'smeltItem') o.smelt = { input: action.args.itemName, at: now }
+  } else if (action.name === 'takeItems' && result.code !== 'ABORTED') {
+    // That chest was a dead end; getting it the ordinary way hasn't failed yet.
+    o.lastError = result.message
   } else if (result.code !== 'ABORTED') {
     o.fails++
     o.lastError = result.message

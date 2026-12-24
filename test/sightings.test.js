@@ -30,16 +30,19 @@ const forest = p.nearestSeen('trees', here, 'overworld', { minDist: 40, now: t0 
 assert.equal(forest.x, 100)
 assert.equal(p.nearestSeen('trees', here, 'overworld', { minDist: 40, skip: ['100,70,-100'], now: t0 }), null)
 assert.equal(p.nearestSeen('iron ore', here, 'overworld', { minDist: 40, now: t0 }), null, 'right here: it would be in sight')
-// Near enough: walk there. Far: head that way.
-assert.deepEqual(p.goBackStep(forest, here).name, 'explore') // 141 blocks: further than loaded chunks
-assert.equal(p.goBackStep(forest, here).args.direction, 'north')
+// Near enough: one walk. Far: in legs, along the way it knows when it does (trail.js).
+assert.deepEqual(p.goBackStep(forest, here).name, 'goBackTo') // 141 blocks: further than loaded chunks
+assert.deepEqual(p.goBackStep(forest, here).args, { place: 'trees', x: 100, y: 70, z: -100 })
 assert.equal(p.goBackStep(forest, { x: 60, y: 64, z: -60 }).name, 'moveToBlock')
 assert.ok(/trees you saw \d+ blocks north-east/.test(p.goBackStep(forest, here).why))
-// Prompt lines: nearest per kind, with how long ago.
-const lines = p.rememberedLines(here, 'overworld', t0 + 8 * 60000)
-assert.ok(lines.some((l) => /^cows 60 blocks west, 8 min ago$/.test(l)), lines.join(' | '))
-assert.ok(lines.some((l) => /^trees 141 blocks north-east/.test(l)))
+// Prompt lines (recall.js): nearest of a kind, only when the moment asks for it, with how long ago for what moves.
+const later = { places: p, dim: 'overworld', me: here, now: t0 + 8 * 60000 }
+const { lines, else: also } = require('../recall').pick({ ...later, food: 5, step: 'chop 20 logs, then find iron' })
+assert.ok(lines.some((l) => /^cows: 60 blocks west, 8 min ago$/.test(l)), lines.join(' | '))
+assert.ok(lines.some((l) => /^trees: 140 blocks north-east/.test(l)), lines.join(' | '))
 assert.ok(!lines.some((l) => /iron ore/.test(l)), 'in sight range: not a memory yet')
+assert.match(also, /cows.*trees/)
+assert.ok(!require('../recall').pick({ ...later, food: 20 }).lines.some((l) => /cows|trees/.test(l)), 'nothing asks for them now')
 // Got there and nothing left: forgotten. Old ones fade.
 p.forgetSeen(forest)
 assert.equal(p.nearestSeen('trees', here, 'overworld', { now: t0 }), null)

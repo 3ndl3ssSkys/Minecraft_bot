@@ -59,7 +59,7 @@ class ContainerIntel {
 
   record (pos) {
     const k = key(pos)
-    this.records[k] ||= { x: pos.x, y: pos.y, z: pos.z, type: 'chest', firstSeen: Date.now(), openers: {}, placedByMe: false, history: [] }
+    this.records[k] ||= { x: pos.x, y: pos.y, z: pos.z, dim: String(this.agent.bot?.game?.dimension || 'overworld'), type: 'chest', firstSeen: Date.now(), openers: {}, placedByMe: false, history: [] }
     return this.records[k]
   }
 
@@ -270,6 +270,26 @@ class ContainerIntel {
         return `${r.classification?.label || r.type} at (${r.x}, ${r.y}, ${r.z}), checked ${mins < 1 ? 'just now' : `${mins}m ago`}: ${items}`
       })
   }
+
+  /**
+   * The chests it knows to hold something and may take from, nearest first: [{ x, y, z, item, count, label, distance }].
+   * want: (item name) => boolean. What it put out for others to take or borrow stays there.
+   */
+  holding (want, here, dim, { maxDist = 96, skip = [], forPlayer = null } = {}) {
+    const out = []
+    for (const r of Object.values(this.records)) {
+      if (!r.contents || (r.dim && r.dim !== dim) || ['share', 'borrow'].includes(r.use) || skip.includes(key(r))) continue
+      const distance = Math.hypot(r.x - here.x, r.y - here.y, r.z - here.z)
+      if (distance > maxDist) continue
+      const [item, count] = Object.entries(r.contents).filter(([n, c]) => c > 0 && want(n)).sort((a, b) => b[1] - a[1])[0] || []
+      if (!item || !this.mayTake(r, { forPlayer }).ok) continue
+      out.push({ x: r.x, y: r.y, z: r.z, item, count, label: r.classification?.label || (r.placedByMe ? 'your chest' : 'a chest'), distance })
+    }
+    return out.sort((a, b) => a.distance - b.distance)
+  }
+
+  /** It isn't there any more. */
+  gone (pos) { delete this.records[key(pos)] }
 
   seenRecently (pos, ms = 10 * 60000) {
     const r = this.records[key(pos)]

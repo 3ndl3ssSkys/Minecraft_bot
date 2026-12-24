@@ -321,6 +321,7 @@ You can also pin a version with `"server": { "version": "26.1" }`. If you're kic
 | `crafting.js` | Crafting by hand: ingredients clicked into the grid one by one, taking only what the server shows |
 | `modes.js` / `scripts/play.js` | The play modes, what each sets, start flags, `npm run play` |
 | `manhunt.js` / `duel.js` | The hunt (head start, leads, lives, endings); duels with rounds and a score, duel plugins |
+| `trail.js` / `handiwork.js` / `recall.js` | The way it walked; who built or dug what; picking the few memories that fit the moment |
 | `household.js` / `landmarks.js` / `standing.js` | Shared chests and living together; places and deaths in words; requests for later |
 | `slang.js` | Player shorthand as plain English, joking or not, how long an answer may take |
 | `together.js` | Wires those six to the bot |
@@ -410,10 +411,28 @@ The model is told why ("you already carry 3 crafting tables, and one is all anyo
 **Mental map** (`places.js`, saved): home, its bed, where it died, the blocks it placed, and every crafting table, furnace, anvil and the like it has placed or seen. It walks back to one it knows instead of making another, uses ones that others put down for everyone, and leaves a furnace alone while someone's things are in it. When it's about to leave an area (exploring, a long walk), it first goes back for the crafting table, furnace or bed it set down there, unless that's home or a furnace is still cooking. Whether it remembers each block depends on skill: a Beginner often forgets its crafting table, a Master never does. `pickUpBlock` does the same on request.
 
 It also remembers **where it saw useful things**: trees, each kind of ore, water, lava, sand, clay, gravel, obsidian, sugar cane, pumpkins, melons, cows, sheep, pigs, chickens and villages. Only what it really saw counts. Nearby sightings are merged into one place, and they fade after a few hours.
-- When it needs wood and none is in sight, it goes back to the forest it walked past before wandering off somewhere new. Within 120 blocks it walks there; further away, it heads that way.
+- When it needs wood and none is in sight, it goes back to the forest it walked past before wandering off somewhere new.
 - A place it goes back to and finds empty is forgotten.
 - The same goes for searches ("find cows").
-- Its view of the moment lists them: "you remember seeing: trees 140 blocks north-east, 8 min ago; cows 60 blocks west, 3 min ago".
+
+**Who put what where** (`handiwork.js`, `landmarks.js`, saved): what it placed and dug, and what it saw other players place and dig.
+- Blocks by the same person, close together, count as one piece of work: "Sam built a house (51 oak planks, 42 spruce slabs, 15 glass)", "you dug a tunnel".
+- Chests, beds, signs, doors and tables are kept one by one, with whose they are. Something it only came across has no owner, and it says so.
+- It only knows what it saw. When it sees something get broken, it forgets it.
+- Ask it: "who built that", "whose chest is this", "what have you dug", "where is my furnace".
+
+**Finding its way back** (`trail.js`, `goBackTo`): it keeps the way it walked, as a small map of paths rather than every step.
+- "go home", "get out of the cave", "go back the way you came", "go back to the village", "go to sam's house" walk there along the way it knows. "take me home" and "lead me out" bring you along.
+- Below ground it follows the tunnels it came through, and starts digging its way up only when that fails. In the open it takes a shorter way when there is one.
+- A drop it fell down doesn't count as a way back up. A teleport or a portal doesn't count as a path.
+- It answers "where have you been" and "which way did we come".
+- Turn it off with `behavior.rememberTrail`.
+
+**Only what fits the moment** (`recall.js`): it may remember hundreds of places, but the model gets at most five short lines about them.
+- Code picks them: what the job, the step, hunger, nightfall, a full bag or your question asks for, nearest first. A chest counts by what is in it.
+- One more line has the names of other places it knows. It can go to any of them, or think back about one (`recall`).
+- On a well-filled memory that is about 90 tokens for each decision, down from about 340. Picking them takes a millisecond or two at most.
+- When it needs something that lies in a chest it may take from, it fetches it before gathering more.
 
 **Moving and handling items like a player of its level:**
 - Experienced players (parkour level 3+) sprint-jump along straight, flat stretches; beginners just walk (`behavior.sprintJump`).
@@ -1158,7 +1177,7 @@ The bot knows Minecraft the way an experienced player does:
 
 **Replies with context** (`chatcontext.js`): every chat reply gets a facts sheet.
 - Where it is (coordinates only if it knows them).
-- Its home, bed and fields, and what it remembers seeing.
+- What it remembers that fits your message: places, who built what, what is in which chest.
 - Where the speaker is, what they hold and what they're doing.
 - Everything it carries.
 - What it's doing and planning, and for whom.
@@ -1381,6 +1400,7 @@ Food that keeps coming, like a player's first farm:
 | Action | Args |
 | --- | --- |
 | `moveToBlock` | `x, y, z, range?` |
+| `goBackTo` | `place, minutes?, x?, y?, z?`: a place it remembers by name, `surface` (the way out) or `back`, along the way it knows |
 | `moveToPlayer` / `followPlayer` | `playerName, range? / durationSeconds?` |
 | `explore` | `distance?, direction?` |
 | `plantCrops` / `harvestCrops` / `breedAnimals` | `crop?, size? / radius?, anyField? / animal?` |
@@ -1416,6 +1436,7 @@ Food that keeps coming, like a player's first farm:
 | `chatMessage` | `text` |
 | `useItem` | `itemName, target?` ("self", "feet", entity id, "x,y,z"): drink or eat, throw (splash potions, pearls, wind charges, snowballs), place buckets, use on blocks or entities (bone meal, flint and steel, shears, name tags, leads) |
 | `knowledge` | `topic` — instant lookup of items, recipes and how-tos |
+| `recall` | `about`: everything it remembers about one thing, person or place |
 | `inspectContainer` | `x?, y?, z?` — open a chest/barrel and remember its contents |
 | `parkour` | `seconds?` — hop around nearby blocks |
 | `planBuilding` | `purpose, concept, size?` — design a building fitted to the terrain |

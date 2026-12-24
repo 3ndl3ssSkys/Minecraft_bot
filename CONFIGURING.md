@@ -485,6 +485,7 @@ All of these are on by default. Turn one off if it gets in the way, in `config.l
 | `behavior.vanillaClient` | sends what the real game sends each tick, pauses between blocks, slows down while eating, stands still in menus | the library's own behaviour |
 | `behavior.aimedHits` | a hit needs the crosshair on the target | every attack counts, wherever it looks |
 | `behavior.craftByHand` | clicks ingredients into the grid and waits for the result | Mineflayer's instant craft first |
+| `behavior.rememberTrail` | keeps the way it walked and goes back along it | forgets its path; it still remembers places |
 | `behavior.crawling` | drops into a crawl when there is no room to stand (a trapdoor closed on it, a one-block tunnel) | always 1.8 blocks tall: no 1x1 tunnels |
 | `behavior.menuTime` | menus take time, more for beginners | no waiting in menus |
 | `behavior.watchWhileBusy` | notices a monster coming while it works | reacts between actions or when hit |

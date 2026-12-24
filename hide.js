@@ -26,7 +26,7 @@ const METHODS = {
   tree: { level: 3, text: 'pillar up beside a tree, dig down through the leaves and stand on the trunk inside the crown' }
 }
 /** What it may do while shut in: nothing that walks, digs or builds. */
-const HIDDEN_OK = new Set(['stayHidden', 'comeOut', 'eatFood', 'chatMessage', 'emote', 'wait', 'equipItem', 'knowledge', 'organizeHotbar', 'dropItems', 'craftItem', 'respawn', 'research', 'readMenu', 'placeTorch'])
+const HIDDEN_OK = new Set(['stayHidden', 'comeOut', 'eatFood', 'chatMessage', 'emote', 'wait', 'equipItem', 'knowledge', 'recall', 'organizeHotbar', 'dropItems', 'craftItem', 'respawn', 'research', 'readMenu', 'placeTorch'])
 const CHEAP = ['dirt', 'cobblestone', 'cobbled_deepslate', 'netherrack', 'stone', 'andesite', 'diorite', 'granite', 'tuff', 'deepslate', 'blackstone', 'sandstone', 'end_stone', 'sand', 'gravel', 'grass_block', 'coarse_dirt', 'rooted_dirt', 'mud', 'clay', 'snow_block']
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]]
 const HARD = /bedrock|barrier|obsidian|end_portal|reinforced|spawner|chest|barrel|furnace|shulker|_bed$|crafting_table/

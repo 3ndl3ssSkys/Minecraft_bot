@@ -96,7 +96,7 @@ function options (v) {
     const dusk = t > 11500 && t < 13000
     const night = t >= 13000 && t < 23000
     // Its bed far away at dusk: head home first (sleepInBed only finds a bed close by).
-    if ((dusk || night) && v.bedKnown && !bedHeld && v.bedDistance > 32 && v.home) add('home', `${night ? "it's night" : 'night is coming'}: back home to your bed (${v.bedDistance} blocks)`, 'moveToBlock', { x: v.home.x, y: v.home.y, z: v.home.z, range: 3 }, true)
+    if ((dusk || night) && v.bedKnown && !bedHeld && v.bedDistance > 32 && v.home) add('home', `${night ? "it's night" : 'night is coming'}: back home to your bed (${v.bedDistance} blocks)`, 'goBackTo', { place: 'home', x: v.home.x, y: v.home.y, z: v.home.z }, true)
     if ((dusk || night) && outdoors) {
       if (bedHeld || (v.bedKnown && !(v.bedDistance > 32))) add('sleep', night ? "it's night: sleep it off" : 'night is coming: get to a bed', 'sleepInBed', {}, night)
       // No bed, a pickaxe, and it has done this before: the night is for mining. Underground nothing finds it, and
@@ -140,7 +140,7 @@ function options (v) {
   const KEEP = /_(pickaxe|axe|shovel|hoe|sword|spear|helmet|chestplate|leggings|boots)$|^(shield|bow|crossbow|arrow|trident|mace|torch|bucket|water_bucket|lava_bucket|fishing_rod|flint_and_steel|shears|compass|clock|map|filled_map|ender_pearl|totem_of_undying|golden_apple|enchanted_golden_apple|chest|barrel|crafting_table|furnace|white_bed|\w+_bed|wheat_seeds|bone_meal)$/
   const clutter = Object.entries(inv).filter(([n, c]) => c > 0 && !KEEP.test(n) && !FOOD.test(n)).map(([n]) => n)
   const home = v.home
-  if (home && home.distance > 64 && (v.freeSlots ?? 36) <= 4) add('home', `pockets full: take the loot home (${home.distance} blocks)`, 'moveToBlock', { x: home.x, y: home.y, z: home.z, range: 3 })
+  if (home && home.distance > 64 && (v.freeSlots ?? 36) <= 4) add('home', `pockets full: take the loot home (${home.distance} blocks)`, 'goBackTo', { place: 'home', x: home.x, y: home.y, z: home.z })
   if (home && home.distance <= 24 && clutter.length >= 6 && (v.ownChestNear || has('chest') || has('barrel')) && (v.tier ?? 0) >= 1) add('stash', 'home with a bag full of stuff: put it in your chest', 'storeItems', { itemNames: clutter.slice(0, 12).join(', ') })
   // Raw ore in its pockets: smelt it (a furnace and fuel come with obtainItem if needed).
   for (const metal of ['iron', 'gold', 'copper']) {

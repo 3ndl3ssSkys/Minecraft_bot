@@ -75,7 +75,7 @@ function abilities (toolNames) {
  *   where: { dim, biome, coords?, layout }, time: { phase, day, raining }, health, food,
  *   speaker: { name, distance?, direction?, visible, holding?, activity? }, others: [{ name, activity }],
  *   inventory: { name: count }, equipment: { hand, head, ... }, doing: { action?, goal?, step?, task?, queued[], job? },
- *   places: [lines], tools: [action names], recent: ["mined 4 oak_log (need wood for tools)", ...]
+ *   places: [lines (recall.forChat)], tools: [action names], recent: ["mined 4 oak_log (need wood for tools)", ...]
  * }
  */
 function factsBlock (v = {}) {
@@ -83,7 +83,7 @@ function factsBlock (v = {}) {
   const w = v.where || {}
   lines.push(`Where you are: ${w.dim || 'overworld'}${w.biome ? `, ${w.biome.replace(/_/g, ' ')}` : ''}${w.coords ? `, at ${w.coords.x} ${w.coords.y} ${w.coords.z}` : ' (you don\'t know your coordinates)'}${w.layout ? `; ${w.layout}` : ''}.`)
   if (v.time) lines.push(`Time: ${v.time.phase}${Number.isFinite(v.time.day) ? ` (day ${v.time.day + 1} of this world)` : ''}${v.time.raining ? ', raining' : ''}. Your health ${Math.round(v.health ?? 20)}/20, food ${v.food ?? 20}/20.`)
-  if (v.places?.length) lines.push(`Places: ${v.places.slice(0, 5).join('; ')}.`)
+  if (v.places?.length) lines.push(`What you remember that fits: ${v.places.slice(0, 5).join('; ')}.`)
   if (v.reading?.length) lines.push(`What you make of where you are: ${v.reading.slice(0, 4).join('; ')}.`)
   if (v.thoughts?.length) lines.push(`On your mind just now: ${v.thoughts.slice(-3).join(' ')}`)
   const sp = v.speaker

@@ -75,7 +75,7 @@ function actsOf (name, args, ctx) {
     }
     case 'takeItems': case 'inspectContainer': return [{ act: 'take', target: norm(args?.itemName || 'chest'), at }]
     case 'useItem': { const it = norm(args?.itemName); return /flint_and_steel|fire_charge|lava_bucket/.test(it) ? [{ act: 'burn', target: it, at }] : [{ act: 'use', target: it, at }] }
-    case 'moveToBlock': return at ? [{ act: 'enter', target: '', at }] : []
+    case 'moveToBlock': case 'goBackTo': return at ? [{ act: 'enter', target: '', at }] : []
     case 'chatMessage': return [{ act: 'chat', target: '', at: null }]
     default: return []
   }

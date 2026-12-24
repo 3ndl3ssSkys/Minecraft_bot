@@ -14,11 +14,15 @@
  *            Rough positions, merged within 24 blocks, the freshest kept, forgotten after a few hours or when it
  *            gets there and finds nothing.
  *
- * Places with names, other players' deaths and what it left where are landmarks.js, kept in here as `landmarks`.
+ * Places with names, other players' deaths and single things (whose, where) are landmarks.js, kept in here as
+ * `landmarks`; who built or dug what is handiwork.js (`handiwork`); the way it walked is trail.js (`trail`). What of all
+ * this goes into a prompt is recall.js's choice.
  * Positions carry the dimension. Saved with the rest of the brain.
  */
 
-const { Landmarks, LASTING } = require('./landmarks')
+const { Landmarks, LASTING, plainName } = require('./landmarks')
+const { Handiwork } = require('./handiwork')
+const { Trail } = require('./trail')
 
 const STATION = /^(crafting_table|furnace|smoker|blast_furnace|stonecutter|loom|smithing_table|cartography_table|grindstone|\w+_bed|chest|barrel)$/
 // Blocks you walk up to and use. Where they are is worth knowing whoever put them there: its own, a friend's, a
@@ -94,12 +98,10 @@ function bearing (from, to) {
   const i = ((Math.round(a / (Math.PI / 4)) % 8) + 8) % 8
   return { distance: Math.round(Math.hypot(dx, dz)), dir: COMPASS[i], cardinal: Math.abs(dx) > Math.abs(dz) ? (dx > 0 ? 'east' : 'west') : (dz > 0 ? 'south' : 'north') }
 }
-/** "8 min ago", "3 h ago", "2 days ago". */
-function agoText (ms) {
-  const min = Math.max(1, Math.round(ms / 60000))
-  return min < 90 ? `${min} min ago` : min < 36 * 60 ? `${Math.round(min / 60)} h ago` : `${Math.round(min / 1440)} days ago`
-}
+
 const key = (p) => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`
+
+const WORKS = /^(house|hut|wall|pillar|tower|bridge|path|road|tunnel|shaft|hole|farm|lights|redstone)$/
 
 class Places {
   /**
@@ -124,13 +126,16 @@ class Places {
     this.pets = data.pets || [] // { uuid, kind, at }: animals it tamed itself (the ones it may ride)
     this.stations = data.stations || [] // { x, y, z, dim, name, mine, at, using? }: tables, furnaces, anvils... it placed or came across
     this.tricks = data.tricks || [] // ways of hiding it was told about or found out (hide.js), beyond what its level knows
-    this.landmarks = new Landmarks(data.landmarks, this) // places with names, what it left where, who died where
+    this.landmarks = new Landmarks(data.landmarks, this) // places with names, what stands where and whose it is, who died where
+    this.handiwork = new Handiwork(data.handiwork) // who built or dug what
+    this.trail = new Trail(data.trail) // the way it walked
     this.rememberChance = rememberChance
   }
 
   /** It put a block down. kind: station | scaffold | build | shelter | torch */
   onPlaced (pos, name, kind, dim) {
     this.landmarks.onThing(name, pos, dim)
+    this.handiwork.placed('me', name, pos, dim)
     const station = STATION.test(name)
     if (!station) return // dirt, cobble, torches: nobody goes back for those (and builds would crowd out the rest)
     const k = key(pos)
@@ -148,6 +153,30 @@ class Places {
     this.stations = this.stations.filter((p) => !(key(p) === k && p.dim === dim))
     this.landmarks.forgetThing(pos, dim)
   }
+
+  /** It saw another player put a block down (activity.js worked out who). */
+  onOthers (who, name, pos, dim, now = Date.now()) {
+    this.landmarks.onThing(name, pos, dim, { by: who, now })
+    return this.handiwork.placed(who, name, pos, dim, now)
+  }
+
+  /** A block near it is gone (dug, blown up): nothing it remembers there still stands. */
+  onGone (name, pos, dim) {
+    this.handiwork.gone(pos, dim, name)
+    if (this.landmarks.thingAt(pos, dim) || STATION.test(name)) this.forget(pos, dim)
+  }
+
+  /** What it can say it knows, when a name means nothing to it ("You know: home, Sam's base, the village"). */
+  recallNames (here, dim, max = 8) {
+    const out = new Set()
+    if (this.home?.dim === dim) out.add('home')
+    for (const m of this.landmarks.marks) if (m.dim === dim) out.add(this.landmarks.labelOf(m))
+    for (const s of this.seen) if (s.dim === dim) out.add(s.kind)
+    return out.size ? `You know: ${[...out].slice(0, max).join(', ')}.` : ''
+  }
+
+  /** Does this kind of sighting stay where it is (a village), or run out and wander off (trees, cows)? */
+  lasting (kind) { return LASTING.test(kind) }
 
   /** A table, furnace, anvil... stands here: one it put down (mine) or one it came across. */
   onStation (name, pos, dim, { mine = false, now = Date.now() } = {}) {
@@ -332,6 +361,13 @@ class Places {
     const alias = { wood: 'trees', forest: 'trees', tree: 'trees', log: 'trees', logs: 'trees', village: 'a village', villagers: 'a village', villager: 'a village', iron: 'iron ore', gold: 'gold ore', copper: 'copper ore', diamond: 'diamonds', cow: 'cows', pig: 'pigs', chicken: 'chickens', food: 'cows', animals: 'cows' }
     const words = q.trim().split(/\s+/)
     const kind = kinds.find((k) => q.includes(` ${k.replace(/^a /, '')} `)) || words.map((w) => alias[w] || alias[w.replace(/s$/, '')]).find((k) => k && kinds.includes(k))
+    // What someone built: "sam's house", "that wall", "the tunnel you dug".
+    if (!kind && !known) {
+      const who = this.handiwork.works.map((w) => w.who).find((w) => w !== 'me' && new RegExp(` ${plainName(w)}s? `).test(q)) || (/ (you|your) /.test(q) ? 'me' : / (i|my) /.test(q) ? speaker : null)
+      const what = words.filter((x) => WORKS.test(x))
+      const w = what.length ? this.handiwork.find({ who, dim, words: what, max: 1 })[0] : null
+      if (w) { const m = this.handiwork.middle(w); return { label: `${this.handiwork.what(w)} ${w.who === 'me' ? 'you' : w.who} ${w.did}`, x: Math.floor(m.x), y: m.y, z: Math.floor(m.z) } }
+    }
     if (!kind) return known
     const spot = this.seen.filter((x) => x.kind === kind && x.dim === dim).sort((a, b) => dist(a, here) - dist(b, here))[0]
     return spot ? { label: kind.replace(/^a /, 'the '), x: spot.x, y: spot.y, z: spot.z } : known
@@ -381,56 +417,11 @@ class Places {
     const b = bearing(here, entry)
     const why = `heading back to the ${entry.kind} you saw ${b.distance} blocks ${b.dir}`
     if (b.distance <= 120) return { name: 'moveToBlock', args: { x: entry.x, y: entry.y, z: entry.z, range: 6 }, why }
-    return { name: 'explore', args: { distance: 64, direction: b.cardinal }, why }
-  }
-
-  /** Lines for the prompt: home, bed, a fresh death, stations it has left around. */
-  forPrompt (here, dim, where) {
-    const out = []
-    const at = (p) => where(p)
-    if (this.home && this.home.dim === dim) out.push(`home (${this.home.why}): ${at(this.home)}`)
-    if (this.bed && this.bed.dim === dim && (!this.home || key(this.bed) !== key(this.home))) out.push(`your bed: ${at(this.bed)}`)
-    const d = this.freshDeath(dim)
-    if (d) out.push(`you died ${Math.round((Date.now() - d.at) / 60000)} min ago ${at(d)}: your things are still there for a few minutes`)
-    // The nearest of each kind of station it knows, its own or not: go there instead of making another.
-    const kinds = new Set()
-    for (const s of this.knownStations(USABLE, here, dim, { maxDist: 128 })) {
-      const kind = /anvil/.test(s.name) ? 'anvil' : s.name
-      if (kinds.has(kind) || kinds.size >= 6) continue
-      kinds.add(kind)
-      out.push(`${this.stationLine(s)}: ${at(s)}`)
-    }
-    for (const s of this.placed.filter((p) => p.dim === dim && p.kind === 'station' && !USABLE.test(p.name) && dist(p, here) <= 96).slice(-3)) out.push(`your ${s.name.replace(/_/g, ' ')}: ${at(s)}`)
-    for (const f of this.farms.filter((x) => x.dim === dim && dist(x, here) <= 160).slice(-2)) {
-      const since = Math.round((Date.now() - Math.max(f.plantedAt || 0, f.harvestedAt || 0)) / 60000)
-      out.push(`your ${f.crop || 'crop'} field: ${at(f)} (${f.harvestedAt ? 'harvested' : 'planted'} ${since} min ago)`)
-    }
-    const portal = this.nearestPortal(here, dim)
-    if (portal && dist(portal, here) <= 400) out.push(`${portal.mine ? 'your ' : 'a '}nether portal: ${at(portal)}`)
-    out.push(...this.landmarks.lines(here, dim, { max: 4 }))
-    const remembered = this.rememberedLines(here, dim)
-    if (remembered.length) out.push(`you remember seeing: ${remembered.join('; ')}`)
-    return out
-  }
-
-  /** "trees 140 blocks north-east (8 min ago)": the nearest place of each kind, out of sight range (over 32 away). */
-  rememberedLines (here, dim, now = Date.now(), max = 6) {
-    const best = new Map()
-    for (const x of this.seen) {
-      if (x.dim !== dim || (now - x.at > MAX_AGE && !LASTING.test(x.kind))) continue
-      const d = dist(x, here)
-      if (d < 32) continue
-      if (!best.has(x.kind) || d < dist(best.get(x.kind), here)) best.set(x.kind, x)
-    }
-    return [...best.values()].sort((a, b) => dist(a, here) - dist(b, here)).slice(0, max).map((x) => {
-      const b = bearing(here, x)
-      const dy = x.y - Math.floor(here.y)
-      return `${x.kind} ${b.distance} blocks ${b.dir}${Math.abs(dy) > 8 ? ` (${Math.abs(dy)} ${dy > 0 ? 'up' : 'down'})` : ''}, ${agoText(now - x.at)}`
-    })
+    return { name: 'goBackTo', args: { place: entry.kind, x: entry.x, y: entry.y, z: entry.z }, why }
   }
 
   toJSON () {
-    return { landmarks: this.landmarks.toJSON(), tricks: this.tricks, stations: this.stations, placed: this.placed, home: this.home, bed: this.bed, deaths: this.deaths, sleptDay: this.sleptDay, seen: this.seen, farms: this.farms, portals: this.portals, visited: this.visited, stronghold: this.stronghold, framesEmpty: this.framesEmpty, eyeThrows: this.eyeThrows, endPortalOpen: this.endPortalOpen, dragonKilled: this.dragonKilled, pets: this.pets }
+    return { landmarks: this.landmarks.toJSON(), handiwork: this.handiwork.toJSON(), trail: this.trail.toJSON(), tricks: this.tricks, stations: this.stations, placed: this.placed, home: this.home, bed: this.bed, deaths: this.deaths, sleptDay: this.sleptDay, seen: this.seen, farms: this.farms, portals: this.portals, visited: this.visited, stronghold: this.stronghold, framesEmpty: this.framesEmpty, eyeThrows: this.eyeThrows, endPortalOpen: this.endPortalOpen, dragonKilled: this.dragonKilled, pets: this.pets }
   }
 }
 

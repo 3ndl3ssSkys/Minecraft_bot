@@ -5,11 +5,12 @@
  *   node test/tools/test-player.js <port> <version> <mode> [delayMs]
  *   modes: idle | sneak | dig | chat | chase (walks after the nearest other player, like a zombie)
  *          say (LINES="yo|this is my base|...": one line every GAP ms, default 7000; "@walk 20" walks away first,
- *          "@die" uses /kill, "@wait 5000" waits)
+ *          "@place oak_planks 6" puts down a row, "@die" uses /kill, "@wait 5000" waits)
  *
  * On flying-squid it must join AFTER the bot, or the bot won't see it.
  */
 const mineflayer = require('mineflayer')
+const { Vec3 } = require('vec3')
 const [port = '25599', version = '1.16.5', mode = 'idle', delay = '5000'] = process.argv.slice(2)
 const bot = mineflayer.createBot({ host: 'localhost', port: Number(port), username: 'Tester', version })
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -36,7 +37,17 @@ bot.once('spawn', async () => {
     for (const m of (process.env.LINES || 'yo').split('|')) {
       const [cmd, n] = m.trim().split(' ')
       if (cmd === '@walk') { bot.look(Number(process.env.YAW || 0), 0, true); bot.setControlState('sprint', true); bot.setControlState('forward', true); await wait(Number(n || 20) / 5.6 * 1000); bot.clearControlStates(); console.log('walked to', bot.entity.position.floored().toString()) } else if (cmd === '@wait') await wait(Number(n)); else if (cmd === '@die') bot.chat('/kill @p')
-      else if (m.trim().startsWith('/')) { bot.chat(m.trim()); await wait(600) }
+      else if (cmd === '@place') { // "@place oak_planks 6": a row of blocks beside it (give it some first)
+        const count = Number(m.trim().split(' ')[2] || 4)
+        const from = bot.entity.position.floored()
+        for (let i = 0; i < count; i++) {
+          const item = bot.inventory.items().find((x) => x.name === n)
+          const under = bot.blockAt(from.offset(2, -1, i - Math.floor(count / 2)))
+          if (!item || !under) { console.log(`nothing to place (${n})`); break }
+          try { await bot.equip(item, 'hand'); await Promise.race([bot.placeBlock(under, new Vec3(0, 1, 0)), wait(900)]); console.log('placed', n) } catch (e) { console.log('place failed', e.message) }
+          await wait(500)
+        }
+      } else if (m.trim().startsWith('/')) { bot.chat(m.trim()); await wait(600) }
       else { console.log(`[Tester says] ${m.trim()}`); bot.chat(m.trim()); await wait(Number(process.env.GAP || 7000)) }
     }
   }

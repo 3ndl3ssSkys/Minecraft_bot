@@ -25,7 +25,35 @@ const ANIMAL = /\b(cows?|sheep|pigs?|chickens?|rabbits?|goats?)\b/
 const plan = (name, args = {}, extra = {}) => ({ name, args, runs: 1, ...extra })
 
 /**
- * A plan by rule, or null. ctx: { home ({x,y,z}), tools (Set of available action names), speaker (who asked) }.
+ * The way out, the way they came, or a place it knows by name ("get out of the cave", "go back the way you came",
+ * "take me home", "go back to the village"): walked, or led there when they want to come along. A plan or null.
+ */
+function wayFor (text, ctx = {}) {
+  const t = ` ${String(text || '').toLowerCase().replace(/[^a-z0-9_\- ]/g, ' ').replace(/\s+/g, ' ')} `
+  const led = /\b(take|lead|guide|bring|show|walk|get) (me|us)\b|\b(lead|show) the way\b/.test(t) && ctx.speaker
+  const goTo = (place) => (led ? plan('guidePlayer', { playerName: ctx.speaker, place }) : plan('goBackTo', { place }, { runs: 4 }))
+  if (/\b(way|get|take|lead|bring|guide|show|go|head|come|climb)\b.*\b(out of ((this|the) (cave|mine|hole|tunnel|place|ravine|shaft|pit|dungeon|mineshaft))|the way out|(back )?to the surface|back (up|out)( top)?|outside)\b/.test(t) && !/\b(bed|boat|water|bath)\b/.test(t)) return goTo('surface')
+  // "Get out of here" sends it away; "get us out of here" wants a guide.
+  if (led && /\bout of (here|there)\b/.test(t)) return goTo('surface')
+  if (/\b(back the way (we|you|i) came|retrace (your|our) (steps|path)|(go|head|walk|take (me|us)) back (to )?where (we|you|i) (were|was|came from)|go back where you (were|came from))\b/.test(t)) return goTo('back')
+  if (/\b(go|head|come|run|get|take me|take us) (back )?home\b|\bback to (your |the |our )?(base|home)\b/.test(t) && ctx.home) return goTo('home')
+  const named = t.match(/\b(?:go|head|walk|run|travel|get|lead (?:me|us)|take (?:me|us)|bring (?:me|us)|guide (?:me|us))(?: back)?(?: over)? to ((?:[a-z0-9_\-]+ ?){1,5}?)(?: (?:please|pls|now|again|for me|and wait.*))? $/)
+  if (named && !/^((your|the|my) )?(bed|sleep|nether|end)$/.test(named[1].trim()) && ctx.knows?.(named[1].trim())) return goTo(named[1].trim())
+  return null
+}
+
+// "Go back home", "can you take me to the surface": said to the bot, not about someone ("im gonna go home now").
+const ORDER = /^(?:(?:hey|yo|ok|okay|oi|pls|please|now|and|so|just|alright|bro|dude|man)[ ,]+)*(?:(?:can|could|would|will|cant) (?:you|u)(?: please| pls| just)? |lets |let us |you (?:should|can|need to|gotta) )?(?:go|get|head|come|walk|run|take|lead|bring|guide|show|retrace|climb)\b/
+
+/** The same as an order said straight to the bot: carried out whatever the model made of the line. */
+function wayOrder (text, ctx = {}) {
+  const t = String(text || '').toLowerCase().replace(/['’]/g, '').replace(new RegExp(`^\\s*@?${String(ctx.me || '\\0').toLowerCase().replace(/[^a-z0-9_]/g, '.')}[ ,:]*`), '').trim()
+  return ORDER.test(t) ? wayFor(t, ctx) : null
+}
+
+/**
+ * A plan by rule, or null. ctx: { home ({x,y,z}), tools (Set of available action names), speaker (who asked),
+ * knows(place name) → whether it remembers a place by that name }.
  */
 function planFor (text, req = {}, ctx = {}) {
   const t = ` ${String(text || req.description || '').toLowerCase().replace(/[^a-z0-9_\- ]/g, ' ').replace(/\s+/g, ' ')} `
@@ -48,7 +76,8 @@ function planFor (text, req = {}, ctx = {}) {
 
   // Coordinates: "go to 120 64 -30", "come to -5 70 200".
   if (xyz && /\b(go|come|walk|head|meet|travel|get)\b/.test(t)) return pick(plan('moveToBlock', { x: +xyz[1], y: +xyz[2], z: +xyz[3], range: 2 }))
-  if (/\b(go|head|come|run|get) (back )?home\b|\bback to (your |the )?(base|home)\b/.test(t) && ctx.home) return pick(plan('moveToBlock', { ...ctx.home, range: 3 }))
+  const way = wayFor(text || req.description, ctx)
+  if (way) return pick(way)
 
   // Building: a plan, then the build itself a few dozen blocks at a time.
   const build = t.match(/\b(build|make|construct|set up)\b.*?\b(house|home|base|hut|cabin|shelter|tower|lookout|storage|workshop|shed|cottage|castle)\b/)
@@ -92,7 +121,7 @@ function planFor (text, req = {}, ctx = {}) {
   const tame = t.match(/\btame\b (?:that |the |this |a |an |me a |us a )?([a-z]+)/)
   if (tame) return pick(plan('tameAnimal', { animal: tame[1] }))
   if (/\b(get|hop|jump|climb) (in|on|into|onto)\b.*\b(boat|minecart|cart|horse|pig|camel)\b/.test(t)) return pick(plan('mountUp', { target: t.match(/\b(boat|minecart|horse|pig|camel)\b/)?.[1] || '' }))
-  if (/\b(get (off|out)|dismount|hop (off|out))\b/.test(t)) return pick(plan('dismount', {}))
+  if (/\b(dismount|hop (off|out)|get (off|out)(?! of (here|there|the way|my|our|this|the (?!boat|horse|cart|minecart|saddle))))\b/.test(t)) return pick(plan('dismount', {}))
   const brew = t.match(/\b(?:brew|make)\b.*?\b(?:potions? of |a |some )?(healing|swiftness|speed|strength|fire resistance|regeneration|regen|night vision|water breathing|leaping|slow falling|poison|weakness)\b/)
   if (brew && /\b(brew|potion)/.test(t)) return pick(plan('brewPotion', { effect: brew[1].replace(/ /g, '_'), ...(/\bsplash\b/.test(t) ? { modifier: 'splash' } : {}) }))
   const fix = t.match(/\b(?:repair|fix|mend)\b (?:your |my |the |that )?([a-z_ ]+?) $/)
@@ -118,7 +147,7 @@ function planFor (text, req = {}, ctx = {}) {
   if (/\b(read|check)\b.*\bsigns?\b/.test(t)) return pick(plan('readSigns', {}))
   if (/\b(dig in|hide for the night|make a shelter|shelter)\b/.test(t)) return pick(plan('shelter', {}))
   if (/\b(pillar|tower) up\b|\bgo up\b/.test(t)) return pick(plan('pillarUp', { height: 4 }))
-  if (/\b(get|climb) out\b/.test(t)) return pick(plan('climbOut', {}))
+  if (/\b(get|climb) out\b(?! of (here|there|the way|my|our|the (house|base|farm|road)))/.test(t)) return pick(plan('climbOut', {}))
   if (/\b(show|teach|explain)\b.*\b(how|me)\b/.test(t)) return pick(plan('explainAndShow', { topic: String(text || req.description).slice(0, 120) }))
   if (/\b(parkour|jump around)\b/.test(t)) return pick(plan('parkour', { seconds: 20 }))
   const drop = t.match(/\b(drop|throw( away| out)?|toss|get rid of)\b ([a-z_ ]+?)(?: on the ground| away)? $/)
@@ -199,4 +228,4 @@ function fillIn (pending, answer, { findItem = () => null, players = [] } = {}) 
   return null
 }
 
-module.exports = { planFor, pickPrompt, checkPick, missing, fillIn, QUESTION }
+module.exports = { planFor, wayFor, wayOrder, pickPrompt, checkPick, missing, fillIn, QUESTION }

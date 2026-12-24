@@ -47,13 +47,13 @@ class Activity {
       if (newB.name === 'air' || newB.name === 'cave_air') {
         // Broken: the nearest player who swung just now.
         const p = who.find((e) => now - this.rec(e.username).swingAt < 1500)
-        if (p) this.onBroke(p.username, oldB.name)
-      } else if (oldB.name === 'air' || oldB.name === 'cave_air' || oldB.name === 'water' || oldB.name === 'short_grass') {
+        if (p) this.onBroke(p.username, oldB.name, pos)
+      } else if (oldB.name === 'air' || oldB.name === 'cave_air' || oldB.name === 'water' || oldB.boundingBox === 'empty') {
         // Placed: the nearest player holding that block (or its seed, for crops).
         const p = who.find((e) => { const h = e.heldItem?.name; return h && (h === newB.name || (CROPS.test(newB.name) && SEEDS.test(h)) || (newB.name.endsWith('wall_torch') && h === 'torch')) }) || who[0]
-        if (p && now - this.rec(p.username).swingAt < 1500) this.onPlaced(p.username, newB.name)
+        if (p && now - this.rec(p.username).swingAt < 1500) this.onPlaced(p.username, newB.name, pos, newB)
       } else if (oldB.name === 'dirt' || oldB.name === 'grass_block') {
-        if (newB.name === 'farmland') { const p = who[0]; if (p) this.onPlaced(p.username, 'farmland') }
+        if (newB.name === 'farmland') { const p = who[0]; if (p) this.onPlaced(p.username, 'farmland', pos) }
       }
     })
     bot.on('entityHurt', (e, source) => {
@@ -77,8 +77,16 @@ class Activity {
 
   detach () { clearInterval(this.timer) }
 
-  onBroke (name, block) { this.rec(name).broke.push({ name: block, at: this.now() }) }
-  onPlaced (name, block) { this.rec(name).placed.push({ name: block, at: this.now() }) }
+  onBroke (name, block, pos) {
+    this.rec(name).broke.push({ name: block, at: this.now() })
+    if (pos) this.onWork?.(name, 'dug', block, pos) // kept for longer than this glance: handiwork.js
+  }
+
+  onPlaced (name, block, pos, b) {
+    this.rec(name).placed.push({ name: block, at: this.now() })
+    if (pos) this.onWork?.(name, 'built', block, pos, b)
+  }
+
   onHit (name, target) { this.rec(name).hits.push({ target, at: this.now() }) }
 
   /** The best reading for a player: what they're doing, with the details. */

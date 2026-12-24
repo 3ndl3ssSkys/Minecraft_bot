@@ -32,6 +32,7 @@ const { craftByClicks, clickTime, findTime } = require('./crafting')
 const knowledge = require('./knowledge')
 const building = require('./building')
 const { signText } = require('./containers')
+const { walkTo } = require('./trail')
 
 const safe = (fn) => { try { return fn() } catch { return undefined } }
 const { JUNK, VALUABLE } = require('./pickup')
@@ -493,6 +494,9 @@ function travelTimeout (ctx, distance) {
   return Math.min(maxTimeoutMs, baseTimeoutMs + distance * msPerBlock)
 }
 
+/** Walk there: along a way it has gone before when it knows one (trail.js), otherwise by one planned route. */
+const walk = (ctx, goal, target, opts) => walkTo(ctx, goal, target, opts, { ActionError, gotoGoal, goals, throwIfAborted })
+
 function assertTravelDistance (ctx, distance) {
   const max = ctx.config.behavior.maxTravelDistance
   if (distance > max) {
@@ -617,7 +621,7 @@ async function stationFor (ctx, names, { spare = false, skip = [] } = {}) {
     const d = here.distanceTo(pos)
     ctx.log?.info?.(`Going back to ${s.mine ? 'its' : 'the'} ${s.name.replace(/_/g, ' ')} ${Math.round(d)} blocks away instead of making another.`)
     try {
-      await gotoGoal(ctx, new goals.GoalNear(s.x, s.y, s.z, 3), { timeoutMs: travelTimeout(ctx, d), label: `the ${s.name.replace(/_/g, ' ')} you know` })
+      await walk(ctx, new goals.GoalNear(s.x, s.y, s.z, 3), pos, { timeoutMs: travelTimeout(ctx, d), label: `the ${s.name.replace(/_/g, ' ')} you know`, range: 3 })
     } catch (err) {
       if (err.code === 'ABORTED' || ctx.signal?.aborted) throw err
       ctx.log?.debug?.(`station: could not get back to the ${s.name} (${err.code || ''} ${err.message})`)
@@ -737,7 +741,7 @@ function insideOwnBuild (bot, pos) {
 /** Actions that need block breaking or inventory windows — not available through ViaBedrock yet. */
 const { HIDDEN_OK } = require('./hide')
 const ADVENTURE_BLOCKED = new Set(['hide', 'buildNetherPortal', 'plantCrops', 'harvestCrops', 'mineBlock', 'placeBlock', 'planBuilding', 'build', 'cancelBuilding', 'stripMine', 'shelter', 'pillarUp', 'bridge', 'climbOut', 'placeTorch', 'obtainItem', 'parkour'])
-const SPECTATOR_OK = new Set(['moveToPlayer', 'followPlayer', 'chatMessage', 'wait', 'emote', 'knowledge', 'readSigns'])
+const SPECTATOR_OK = new Set(['recall', 'moveToPlayer', 'followPlayer', 'chatMessage', 'wait', 'emote', 'knowledge', 'readSigns'])
 const BEDROCK_UNSUPPORTED = new Set(['setUpChest', 'stockChest', 'writeSign', 'settleIn', 'hide', 'buildNetherPortal', 'brewPotion', 'useAnvil', 'tradeWithVillager', 'enchantItem', 'plantCrops', 'harvestCrops', 'stripMine', 'climbOut', 'shelter', 'dropItems', 'obtainItem', 'mineBlock', 'craftItem', 'smeltItem', 'storeItems', 'takeItems', 'inspectContainer', 'planBuilding', 'build', 'cancelBuilding'])
 
 // Wall-mounted things: place them against the side of a block, not on the floor.
@@ -890,7 +894,7 @@ const ACTIONS = {
       const goal = range < 1
         ? new goals.GoalBlock(Math.floor(target.x), Math.floor(target.y), Math.floor(target.z))
         : new goals.GoalNear(target.x, target.y, target.z, range)
-      await gotoGoal(ctx, goal, { timeoutMs: travelTimeout(ctx, distance), label: fmtPos(target) })
+      await walk(ctx, goal, target, { timeoutMs: travelTimeout(ctx, distance), label: fmtPos(target), range: Math.max(1, range) })
       return `Arrived near ${fmtPos(target)}. Now at ${fmtPos(bot.entity.position)}.`
     }
   },
@@ -1696,13 +1700,25 @@ const ACTIONS = {
   },
 
   takeItems: {
-    description: 'Take items out of a nearby chest or barrel.',
+    description: 'Take items out of a chest or barrel: one you remember holding it, else the nearest.',
     params: { itemName: 'string', count: 'number, optional (default: all of it)' },
     async run (ctx, args) {
       const { bot } = ctx
       const itemName = normalizeName(argString(args, 'itemName'))
-      const block = findNearestBlock(bot, CONTAINERS)
-      if (!block) throw new ActionError('NO_CHEST', 'No chest or barrel within 32 blocks.')
+      // The chest it was sent to, or the nearest one it remembers holding this, or simply the nearest.
+      const sent = [args?.x, args?.y, args?.z].every((n) => Number.isFinite(Number(n)) && n !== null && n !== '') ? { x: Number(args.x), y: Number(args.y), z: Number(args.z) } : null
+      const known = sent || ctx.containers?.holding?.((n) => n === itemName || n.includes(itemName), bot.entity.position, ctx.dimension?.(), { forPlayer: ctx.tasks?.active?.()?.from })[0]
+      let block = null
+      if (known) {
+        const pos = new Vec3(known.x, known.y, known.z)
+        const d = bot.entity.position.distanceTo(pos)
+        if (d > 24) await walk(ctx, new goals.GoalNear(pos.x, pos.y, pos.z, 3), pos, { timeoutMs: travelTimeout(ctx, d), label: 'the chest you remember', range: 3 })
+        block = bot.blockAt(pos)
+        if (block && !CONTAINERS.includes(block.name)) { ctx.containers?.gone?.(pos); ctx.places?.forget?.(pos, ctx.dimension?.()); block = null }
+        if (!block && sent) throw new ActionError('NOT_FOUND', "The chest isn't there any more.")
+      }
+      block ||= findNearestBlock(bot, CONTAINERS)
+      if (!block) throw new ActionError('NO_CHEST', "No chest or barrel within 32 blocks, and you don't remember one with that in it.")
       await goNextTo(ctx, block, block.name)
       const container = await bot.openContainer(block)
       await ctx.uiPause?.('container')
@@ -2498,6 +2514,7 @@ class ActionExecutor {
       risk: this.risk, // () => how much it will risk (mind.riskTolerance; next to nothing on one life)
       oneLife: this.oneLife, // () => playing on one life (mind.hardcore)
       careful: this.careful, // () => one life, or a careful nature
+      recallView: this.recallView, // () => what recall.js picks from
       foresee: this.foresee, // { dig(pos, { asked }), learn(list) }: what breaking a block leads to (understand.js)
       threat: this.threat, // () => threat.js verdicts for what's around (escape.js weighs what it runs from)
       canSee: this.canSee, // (entity) => does it see it right now
@@ -2568,6 +2585,9 @@ require('./farming').install(ACTIONS, { argNumber, argString, ActionError, sleep
 // Brewing and the anvil (stations.js), pets and rides (animals.js), leading a player somewhere (guide.js).
 require('./stations').install(ACTIONS, { argString, ActionError, sleep, gotoGoal, goals, throwIfAborted, stationFor }, SHORT)
 require('./animals').install(ACTIONS, { argString, ActionError, sleep, gotoGoal, goals, findInventoryItem, throwIfAborted }, SHORT)
+// Going back the way it came (trail.js) and thinking back (recall.js).
+require('./trail').install(ACTIONS, { ActionError, gotoGoal, goals, throwIfAborted }, SHORT)
+require('./recall').install(ACTIONS, { ActionError }, SHORT)
 require('./guide').install(ACTIONS, { argString, ActionError, sleep, gotoGoal, goals, throwIfAborted }, SHORT)
 // Steering boats and horses (rideTo, a dismount that works on 1.21.3+): see riding.js. After animals.js, whose mountUp stays.
 require('./riding').install(ACTIONS, { argString, ActionError, sleep, gotoGoal, goals, findInventoryItem, throwIfAborted, collectNearbyDrops }, SHORT)

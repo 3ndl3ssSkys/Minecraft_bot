@@ -34,7 +34,7 @@ function tripOf (action, ctx = {}) {
     return 'mine'
   }
   if (name === 'explore' && (Number(args.distance) || 24) >= 40) return 'explore'
-  if (name === 'moveToBlock' && ctx.distanceTo && ctx.distanceTo(args.x, args.y, args.z) > 80 && !ctx.nearHome?.(args.x, args.y, args.z)) return 'explore'
+  if ((name === 'moveToBlock' || (name === 'goBackTo' && Number.isFinite(Number(args.x)))) && ctx.distanceTo && ctx.distanceTo(args.x, args.y, args.z) > 80 && !ctx.nearHome?.(args.x, args.y, args.z)) return 'explore'
   return null
 }
 

@@ -720,7 +720,8 @@ class TaskManager {
       if (result.ok) {
         t.planRuns++
         const gained = t.item ? this.countItem(t.item) - t.startCount : 0
-        if (t.planRuns >= (t.plan.runs || 5) || (t.item && gained >= Math.max(3, t.commitCount || 0))) { this.finish(t, 'done'); return }
+        const there = name === 'goBackTo' && !/^On the way/.test(String(result.message)) // arrived: no second trip
+        if (there || t.planRuns >= (t.plan.runs || 5) || (t.item && gained >= Math.max(3, t.commitCount || 0))) { this.finish(t, 'done'); return }
       } else if (result.code !== 'ABORTED' && ++t.attempts >= 3) { this.wrapUp(t, result.message || 'it kept not working'); return }
     }
     if (result.ok && ['gather', 'craft'].includes(t.kind) && t.item) {

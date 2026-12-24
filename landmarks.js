@@ -9,7 +9,8 @@
  *
  *   marks     places with a name: a base, a build, a village, a portal, a spot someone named ("let's call this the pit")
  *   country   the kinds of land it has walked through (biomes), one entry per 160 blocks
- *   things    what it put down that somebody may ask about later: chests, signs, beds, doors, campfires, lanterns
+ *   things    single things somebody may ask about later (chests, signs, beds, doors, furnaces...), with who put them
+ *             there: itself, a player it saw do it, or nobody it knows of (`by`: 'me', a name, null)
  *   fallen    where other players died, as well as it could tell (seen, or where it last knew them to be)
  *
  *   spot(pos)      "just past the village, about 40 blocks north-east of it" (with coordinates only when it knows them)
@@ -32,6 +33,9 @@ const LASTING = /^(a village|a nether fortress|a bastion|a spawner|the end porta
 const STEER_BY = /^(a village|a nether fortress|a bastion|a spawner|the end portal|an end city|a ruined portal|a fossil|lava)$/
 // Things it puts down that get asked about.
 const NOTABLE = /^(chest|trapped_chest|ender_chest|barrel|\w*shulker_box|\w+_sign|\w+_bed|bed|\w*campfire|\w*lantern|jukebox|beacon|bell|lodestone|\w+_door|ladder|enchanting_table|anvil|brewing_stand|crafting_table|furnace|blast_furnace|smoker|conduit|respawn_anchor|\w*_banner|flower_pot|scaffolding)$/
+const MAX_THINGS = 240
+/** A player's name inside a pattern: Bedrock names can start with a dot or a star. */
+const plainName = (n) => String(n).toLowerCase().replace(/[^a-z0-9_]/g, '\\$&')
 const NICE = (n) => String(n).replace(/_/g, ' ')
 const article = (n) => (/^(the|a|an|your|my|our|\S+'s) /i.test(n) ? n : `the ${n}`)
 const same = (a, b) => String(a).toLowerCase().replace(/^(the|a|an|our|my|your) /, '') === String(b).toLowerCase().replace(/^(the|a|an|our|my|your) /, '')
@@ -41,7 +45,7 @@ class Landmarks {
     this.places = places
     this.marks = data.marks || [] // { name, kind: base|build|named|sight, x, y, z, dim, at, by? }
     this.country = data.country || [] // { biome, x, z, dim, at, n }
-    this.things = data.things || [] // { name, x, y, z, dim, at, label? }
+    this.things = data.things || [] // { name, x, y, z, dim, at, label?, by? ('me' when missing), put? }
     this.fallen = data.fallen || [] // { player, x, y, z, dim, at, cause, how: 'seen'|'near' }
     this.spawn = data.spawn || null // where it first stood in this world
   }
@@ -72,15 +76,39 @@ class Landmarks {
     if (this.country.length > 80) this.country.sort((a, b) => a.at - b.at).shift()
   }
 
-  /** It put something down that people may ask about. A label is what its sign says. */
-  onThing (name, pos, dim, { label = '', now = Date.now() } = {}) {
+  /**
+   * Something people may ask about stands here. by: who put it down ('me', a player it saw do it), null when it only
+   * came across it. A label is what its sign says.
+   */
+  onThing (name, pos, dim, { label = '', by = 'me', now = Date.now() } = {}) {
     if (!NOTABLE.test(name)) return null
     const p = floor(pos)
-    this.things = this.things.filter((t) => !(t.dim === dim && t.x === p.x && t.y === p.y && t.z === p.z))
-    const t = { name, ...p, dim, at: now, ...(label ? { label } : {}) }
+    const old = this.things.find((t) => t.dim === dim && t.x === p.x && t.y === p.y && t.z === p.z)
+    if (old && old.name === name && by === null) { // seen again: whose it is, it still knows
+      old.at = now
+      if (label) old.label = label
+      return old
+    }
+    if (old) this.things.splice(this.things.indexOf(old), 1)
+    const t = { name, ...p, dim, at: now, by, ...(by === null ? {} : { put: now }), ...(label || old?.label ? { label: label || old.label } : {}) }
     this.things.push(t)
-    if (this.things.length > 120) this.things.shift()
+    if (this.things.length > MAX_THINGS) { // the longest unseen of nobody it knows goes first, then others', then its own
+      const rank = (x) => (x.by === null ? 0 : x.by && x.by !== 'me' ? 1 : 2) + (x.label ? 1 : 0)
+      const worst = this.things.filter((x) => x !== t).sort((a, b) => rank(a) - rank(b) || a.at - b.at)[0]
+      this.things.splice(this.things.indexOf(worst), 1)
+    }
     return t
+  }
+
+  thingAt (pos, dim) {
+    const p = floor(pos)
+    return this.things.find((t) => t.dim === dim && t.x === p.x && t.y === p.y && t.z === p.z) || null
+  }
+
+  /** "your chest", "Sam's bed", "a furnace", with what its sign says. */
+  thingLabel (t) {
+    const whose = t.by === undefined || t.by === 'me' ? 'your' : t.by ? `${t.by}'s` : /^[aeiou]/.test(t.name) ? 'an' : 'a'
+    return `${whose} ${NICE(t.name)}${t.label ? ` ("${t.label}")` : ''}`
   }
 
   forgetThing (pos, dim) {
@@ -183,33 +211,23 @@ class Landmarks {
       const b = this.marks.find((m) => m.kind === 'base' && m.by?.toLowerCase() === speaker.toLowerCase() && m.dim === dim)
       if (b) return at(`${speaker}'s base`, b)
     }
-    // Something it put down: "your chest", "the crafting table", "that sign".
+    // A single thing: "your chest", "sam's bed", "the crafting table", "that sign". Whose, when it's said; else its own first.
     const words = q.trim().split(' ')
+    const owner = this.things.map((t) => t.by).find((b) => b && b !== 'me' && new RegExp(` ${plainName(b)}('s|s)? `).test(q)) || (/ my /.test(q) && speaker) || (/ your /.test(q) ? 'me' : null)
+    const whose = (t) => (t.by === undefined ? 'me' : t.by)
+    const pool = owner ? this.things.filter((t) => String(whose(t)).toLowerCase() === owner.toLowerCase()) : this.things
     for (let n = 3; n >= 1; n--) {
       for (let i = 0; i + n <= words.length; i++) {
         const w = words.slice(i, i + n).join('_').replace(/'s?$/, '')
-        const hit = nearest(this.things.filter((t) => t.name === w || t.name === w.replace(/s$/, '') || (/^(bed|sign|door|lantern|banner)$/.test(w) && t.name.endsWith(`_${w}`)) || (w === 'chest' && t.name === 'barrel' && !this.things.some((x) => x.name === 'chest' && x.dim === dim))))
-        if (hit) return at(`your ${NICE(hit.name)}${hit.label ? ` ("${hit.label}")` : ''}`, hit)
+        const fits = pool.filter((t) => t.name === w || t.name === w.replace(/s$/, '') || (/^(bed|sign|door|lantern|banner)$/.test(w) && t.name.endsWith(`_${w}`)) || (w === 'chest' && t.name === 'barrel' && !pool.some((x) => x.name === 'chest' && x.dim === dim)))
+        const hit = nearest(fits.filter((t) => whose(t) === 'me')) || nearest(fits)
+        if (hit) return at(this.thingLabel(hit), hit)
       }
     }
     if (/ spawn /.test(q)) return at('spawn', this.spawn)
     const land = this.country.filter((c) => c.dim === dim && (q.includes(` ${NICE(c.biome)} `) || (NICE(c.biome).split(' ').at(-1).length > 3 && q.includes(` ${NICE(c.biome).split(' ').at(-1)} `))))
     const c = nearest(land)
     return c ? at(`the ${NICE(c.biome)}`, c) : null
-  }
-
-  /** Lines for the prompts: named places and bases, what it left where, who died where lately. */
-  lines (here, dim, { coords = false, max = 5, now = Date.now() } = {}) {
-    const out = []
-    const say = (p, skip) => this.spot(p, dim, { me: here, coords, skip })
-    for (const m of this.marks.filter((x) => x.dim === dim && x.kind !== 'sight').sort((a, b) => flat(a, here) - flat(b, here)).slice(0, 3)) out.push(`${this.labelOf(m)}: ${say(m, this.labelOf(m))}`)
-    const labelled = this.things.filter((t) => t.dim === dim && t.label && flat(t, here) < 300).slice(-2)
-    for (const t of labelled) out.push(`your ${NICE(t.name)} marked "${t.label}": ${say(t)}`)
-    for (const f of this.fallen.filter((x) => x.dim === dim && now - x.at < 20 * 60000).slice(-2)) {
-      const min = Math.max(0, Math.round((now - f.at) / 60000))
-      out.push(`${f.player} died ${min < 1 ? 'just now' : `${min} min ago`} ${f.how === 'near' ? 'somewhere near' : ''} ${say(f)}${now - f.at < 5 * 60000 && !/lava|void|fell out/.test(f.cause) ? ' (their things may still lie there)' : ''}`.replace(/\s+/g, ' '))
-    }
-    return out.slice(0, max)
   }
 
   toJSON () { return { marks: this.marks, country: this.country, things: this.things, fallen: this.fallen, spawn: this.spawn } }
@@ -240,4 +258,4 @@ function placeFromText (text) {
   return null
 }
 
-module.exports = { Landmarks, placeFromText, LASTING, STEER_BY, NOTABLE, dirOf, dist }
+module.exports = { Landmarks, placeFromText, LASTING, STEER_BY, NOTABLE, dirOf, dist, plainName }

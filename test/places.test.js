@@ -3,6 +3,7 @@
 // Covers: the mental map — picking up the stations it placed when it leaves, home, deaths
 const path = require('path')
 const assert = require('assert')
+const recall = require('../recall')
 const { Places } = require(path.join(__dirname, '..', 'places.js'))
 
 const D = 'overworld'
@@ -59,8 +60,8 @@ const at = (x, y, z) => ({ x, y, z })
   // the prompt line
   const pl2 = new Places({}, () => 1)
   pl2.onPlaced(at(3, 64, 0), 'crafting_table', 'placed', D)
-  const lines = pl2.forPrompt(at(0, 64, 0), D, (p) => `${p.x - 0} east`)
-  assert.match(lines.join(' | '), /your crafting table: 3 east/)
+  const { lines } = recall.pick({ places: pl2, dim: D, me: at(-10, 64, 0), step: 'craft a stone pickaxe' })
+  assert.match(lines.join(' | '), /your crafting table: 15 blocks east/)
 }
 // --- stations: its own and other people's ------------------------------------
 {
@@ -85,9 +86,9 @@ const at = (x, y, z) => ({ x, y, z })
   assert.equal(pl.knownStations(['crafting_table'], at(0, 64, 0), 'the_nether').length, 0)
   assert.deepEqual(pl.knownStations(['crafting_table'], at(-8, 64, 0), D, { skip: ['10,64,0'] }).map((e) => e.x), [-30])
   // What the prompt says about each.
-  const lines = pl.forPrompt(at(0, 64, 0), D, (p) => `at ${p.x}`).join(' | ')
-  assert.match(lines, /your crafting table: at 10/)
-  assert.match(lines, /a furnace \(not yours: free to use when it's empty, leave what's in it\): at -32/)
+  const lines = recall.pick({ places: pl, dim: D, me: at(0, 64, 0), step: 'craft a furnace and smelt iron' }).lines.join(' | ')
+  assert.match(lines, /your crafting table: 10 blocks east/)
+  assert.match(lines, /a furnace \(not yours: free to use when it's empty, leave what's in it\): 30 blocks west/)
   assert.ok(!/crafting table \(not yours/.test(lines), 'one line per kind: the nearest')
   // Its own batch in someone's furnace is its own to collect.
   pl.usingStation(at(-32, 64, 2), D, true)
