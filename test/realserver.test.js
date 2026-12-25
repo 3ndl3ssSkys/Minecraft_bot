@@ -3,7 +3,8 @@
 const assert = require('assert')
 const { EventEmitter } = require('events')
 const { Vec3 } = require('vec3')
-const { ACTIONS } = require('../actions')
+const { ACTIONS, pickExploreAngle } = require('../actions')
+const { outlook } = require('../outlook')
 const { Senses } = require('../senses')
 const { keepOff, bodyReach, roomBehind } = require('../combat')
 const { makeWorld } = require('./tools/simbot')
@@ -93,6 +94,35 @@ test('it keeps a zombie at sword length, not at arm length, when there is room b
   assert.strictEqual(roomBehind(bot, zombie.position), false, 'a drop')
   w.fill(-6, 0, -6, -1, 0, 6, 'lava')
   assert.strictEqual(roomBehind(bot, zombie.position), false, 'lava')
+})
+
+test('looking for wood, it stays on land and goes where the trees are, as far as it can see', () => {
+  // East: a beach, then the sea. West: a hill with woods behind it. North: woods in plain sight, 60 off. South: plains.
+  const names = ['air', 'grass_block', 'water', 'oak_leaves']
+  const top = (x, z) => {
+    if (x > 12 && Math.abs(z) < x) return [62, 2]
+    if (x < -20 && x > -26 && Math.abs(z) < -x) return [90, 1]
+    if (x <= -26 && Math.abs(z) < -x) return [70, 3]
+    if (z < -55 && Math.abs(x) < -z) return [70, 3]
+    return [63, 1]
+  }
+  const stateAt = (p) => { const [y, k] = top(p.x, p.z); return p.y > y ? 0 : p.y === y ? k : 1 }
+  const make = (items) => ({
+    entity: { position: new Vec3(0.5, 64, 0.5) }, game: { dimension: 'overworld' }, inventory: { items: () => items },
+    registry: { blocksByStateId: names.map((name) => ({ name })) }, world: { getBlockStateId: stateAt },
+    blockAt: (p) => ({ name: names[stateAt(p)], boundingBox: stateAt(p) ? 'block' : 'empty' })
+  })
+  const [east, south, west, north] = outlook(make([]), [0, Math.PI / 2, Math.PI, -Math.PI / 2])
+  assert(east.wet > 0.7 && south.wet === 0 && north.trees > 0.1, JSON.stringify([east, south, north]))
+  assert.strictEqual(west.trees, 0, 'the hill hides the woods behind it')
+  let toTrees = 0
+  for (let i = 0; i < 40; i++) {
+    const a = pickExploreAngle(make([]), 40)
+    assert(!(Math.cos(a) > 0.75), 'never out to sea')
+    if (Math.sin(a) < -0.6) toTrees++
+    assert(!(Math.cos(pickExploreAngle(make([{ name: 'oak_log' }]), 40)) > 0.75), 'nor with wood in its pockets')
+  }
+  assert(toTrees > 32, `${toTrees} of 40 toward the trees`)
 })
 
 ;(async () => {

@@ -5769,6 +5769,7 @@ class Agent {
    */
   learnFacts (text, from, chance = 0.4) {
     if (!this.config.intelligence.learn) return
+    if (/\b(is now set to|gamerule|has been (set|changed) to|set the (time|weather|difficulty))\b/i.test(text)) return // what a command answers teaches nothing
     this.reflexes?.learnFromText(text, from)
     // "just dig down and put a block over your head": a way of hiding it didn't know (hide.js).
     const trick = hide.learnFromText(text)

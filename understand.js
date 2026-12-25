@@ -700,7 +700,8 @@ class Mind {
           if (ins.level === 'note' && !careful) continue
           if (!this.knows(ins)) { unknown.push(ins); continue }
           footing.push({ ...ins, cell: c })
-          push(this.think(`foot:${ins.id}:${k}`, 'danger', ins.level === 'deadly' ? 4 : 3, `Careful: ${ins.text}.`, 45000))
+          // Said once for each kind of danger, not at every ledge on the way down a mountain. (`reading` always has it.)
+          push(this.think(`foot:${ins.id}:${ins.level}`, 'danger', ins.level === 'deadly' ? 4 : 3, `Careful: ${ins.text}.`, 30000))
         }
       }
       this.footing = footing.sort((a, b) => RANK[b.level] - RANK[a.level]).slice(0, 3)

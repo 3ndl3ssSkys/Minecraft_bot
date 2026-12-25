@@ -1782,9 +1782,57 @@ Run on the cloud machine's processor, about 100 s an answer; the user's graphics
 - After walking to a new place it refused to look for trees there, because that had "failed twice just now" at the old place (`commonsense.js`). It skipped every other place it came to.
 - A failed craft sent it exploring; now it stops and says so. A pickaxe "in the off hand" goes in the hand.
 
-### Not checked yet
+### Mojang's own 26.1 server
 
-- The vanilla 26.1 server: `test/tools/vanilla.js` runs the real bot on Mojang's `server.jar` and compares with the server's own data (chests, signs, crafting, furnace, bed, caves, swimming, doors, fights, hiding, farming, riding, portal, enchanting, brewing, trading).
+`test/tools/vanilla.js` runs the real bot on Mojang's `server.jar` (the kind the user runs) and asks the server what is true: what lies in its bag, what the sign says, who is dead, how light it is. No plugins. A second player ("Tester") joins where one is needed.
+
+**Works there now** (26.1; chest, crafting, furnace, bed, cave, doors, fights and hiding also on 26.1.2):
+
+| Check | Result |
+| --- | --- |
+| Look into a chest, take things out, put things in | right counts on both sides |
+| Label its own chest with a sign | the sign reads "Wanderers place, come in" |
+| Craft by hand at a table, smelt, sleep in a bed, wear armour | yes; nothing left in the grid |
+| A dug cave with stairs, a ladder shaft and water; out by its own trail | each leg 0.7–3.4 s |
+| Lead a player out of it | 16–17 s, it waits at the end |
+| Natural caves in 4 worlds, 16 to 49 blocks deep | down in 5–46 s, out in 4–21 s, health 20 |
+| Through solid rock to a spot 24 down, and back up | 53–68 s down, 11–13 s up |
+| Doors, hiding, building up, mining, farming, breeding, swimming and diving | yes |
+| A zombie with a sword, with only a pickaxe, and a skeleton | won all three; no hit taken from the zombies |
+| Boat, horse, Nether portal (built, lit, gone through), enchanting, anvil, brewing, trading, handing things over | yes |
+| Moves the server refused ("put back") | none in the last runs |
+
+**What was wrong, and is fixed.** Most of this could not show on the old test server:
+
+| Seen | Cause | Now |
+| --- | --- | --- |
+| Iron ore took 4.5 s with a stone pickaxe, obsidian over a minute | the client library doesn't know the ore tool rules since 1.20.5 | 1.2 s (`libfixes.js`) |
+| It heard a pressure plate at every footstep | the library's sound list is off by one | every sound is right |
+| It saw no enchantment, and digging with an enchanted tool crashed | they moved to a new place in 1.20.5 | read, and counted in dig times |
+| It thought it was dark in daylight | light read back to front since 1.14, missing pieces read as black | 289 of 289 columns right |
+| It never noticed it had left a boat or a horse; it fell through boats | the library doesn't handle either | both fixed |
+| It couldn't get through doors | the route library only opens fence gates | `doors.js` |
+| A sign written over another sign, a torch in a sign's place | such blocks count as "empty" | that spot is taken |
+| "No path" to a bed it stood near | a bed takes you only within 3 blocks | walks right up |
+| It fought zombies at arm's length and got hit | no spacing | at sword's length by skill, back off while the arm recovers |
+| It paced up and down in the mouth of a deep cave | the route library gives up on long ways with digging in mind | `scout.js` looks for a way on foot first, then walks it in legs |
+| It stood still before some ledges for 3.5 s | the library tries four key patterns only | `steps.js` works the step out in its own physics |
+| 4 logs took 33–38 s | whole blocks built at every look; planning toward falling drops | 22 s; less than half the computing |
+| It made a second pickaxe and a second sword | it decided on pockets up to 2 s old | looks again after every action |
+| It used up its only stone pickaxe down a mine and went on with a wooden one | a wooden one counted as a spare | stops, makes a new one there, goes on |
+| Under water it left the drop lying, or "dug" from the surface after coming up for air | walking can't reach drops there; the library counts on when out of reach | swims to it; a breath first when the air won't do; no digging out of reach |
+| On its own scaffolding four up, no way down | no fall over three blocks was allowed, ever | half a heart's fall when there is no other way (never on one life) |
+| Looking for trees, it swam 200 blocks straight out to sea | "somewhere new" was all it asked of a direction | it looks round first: land over water, toward trees in sight (`outlook.js`); on the same world 3 logs after 48 s, before none in 240 s |
+| It remarked on every ledge on the way down a mountain | one thought for each block | one for each kind of danger |
+| Its own chest lid made it suspicious | a real server sends your own noises back | knows its own |
+
+**Left to itself with the real model** (`qwen3:4b-instruct` on this machine's processor, natural terrain, 7 minutes): wooden pickaxe at 52 s, stone pickaxe at 105 s, then down to y 17: 111 cobblestone, 7 coal, 45 raw copper, 2 raw iron. No deaths, no moves refused. The model answered about every 40–90 s here, so most of what it did came from its own rules.
+
+### Not checked
+
+- The user's own PC: the model's speed on its graphics card, the viewer against the real game, days of play.
+- Cave passages flooded to the ceiling: it doesn't find those by itself and digs round them.
+- The End, a stronghold, a real raid, a manhunt or duel with real people, a plugin server, Bedrock.
 
 ## Where it stands now
 
@@ -1794,13 +1842,13 @@ Run on the cloud machine's processor, about 100 s an answer; the user's graphics
 2. Restart Ollama so the `setx` settings apply.
 3. `npm run doctor`, to see the new real timings with the compact prompt.
 4. The local test server is the vanilla 26.1 one (START-HERE step 4: Java 25, Mojang's `server.jar`, EULA, `online-mode=false` on that fresh world only).
-5. `npm start`, then join and talk to it. For §58, place something in sight of it and ask "who built that", then say "lead me out" in a cave. For §57, start with `npm run play` instead and pick a mode. For §56, say "stop!", "behind you!", "come here now", and "come here" from out of sight. For §55, watch the `~` lines (what it makes of where it is) and try `!hardcore on`. For §54, watch the first ten minutes (from Advanced up it should go for iron right after the stone pickaxe), and ask it to "dig a 2x1 shaft", "dig a spiral staircase" or "branch mine for diamonds". For §52, watch it meet a zombie and a skeleton without a sword, get chased until it shuts itself in, get past a wall with dirt in its pockets, craft twice in one area, and look at zombies and villagers in the viewer (§53: the view now draws from the game's own files; say what looks off); then send the log and say which model and level it ran with. For §49, watch it tread water, fight (does it hit, does it crit), mine a row of blocks, and say what looks off. For §48, lead it across a lake and ask it to mine something under water; watch it set off, dig and strafe. For §47, watch how it moves: walk with it, stand next to it, talk to it while it works, walk into it, and let it craft at a table (nothing should be left in the grid). Things from §45 worth trying first: put it in a boat and ask it to sail somewhere; give it a spear and spar; ask it to stay under water.
+5. `npm start`, then join and talk to it. For §59, ask it what is in a chest, ask for iron when its iron lies in a chest, take it down a cave and say "lead me out". For §58, place something in sight of it and ask "who built that", then say "lead me out" in a cave. For §57, start with `npm run play` instead and pick a mode. For §56, say "stop!", "behind you!", "come here now", and "come here" from out of sight. For §55, watch the `~` lines (what it makes of where it is) and try `!hardcore on`. For §54, watch the first ten minutes (from Advanced up it should go for iron right after the stone pickaxe), and ask it to "dig a 2x1 shaft", "dig a spiral staircase" or "branch mine for diamonds". For §52, watch it meet a zombie and a skeleton without a sword, get chased until it shuts itself in, get past a wall with dirt in its pockets, craft twice in one area, and look at zombies and villagers in the viewer (§53: the view now draws from the game's own files; say what looks off); then send the log and say which model and level it ran with. For §49, watch it tread water, fight (does it hit, does it crit), mine a row of blocks, and say what looks off. For §48, lead it across a lake and ask it to mine something under water; watch it set off, dig and strafe. For §47, watch how it moves: walk with it, stand next to it, talk to it while it works, walk into it, and let it craft at a table (nothing should be left in the grid). Things from §45 worth trying first: put it in a boat and ask it to sail somewhere; give it a spear and spar; ask it to stay under water.
 6. Measure the models you have, with Andy-4-micro for comparison: `ollama pull sweaterdog/andy-4:micro-q8_0`, then `npm run compare-models -- qwen3:4b-instruct qwen3:1.7b sweaterdog/andy-4:micro-q8_0`.
 7. For good training data: `npm run record -- --server localhost:25565 --level advanced`, join `localhost:25566`, play, say `goal: ...` in chat (TRAINING.md). Then `npm run analyze-motion`.
 8. For fights (§50): record a few with a friend on the test server the same way, or with Replay Mod on other servers and `npm run record -- --replay "<file>.mcpr"`. Then `npm run analyze-pvp`, and `npm run set -- behavior.pvpProfile data/training/motion/pvp.json`.
 
 **After that:**
-- Watch real play and tune prompts from the real logs. Nothing has run on a real server or with a real model yet; every live test used flying-squid and a mock LLM.
+- Watch real play and tune prompts from the real logs. Since §59 it has run on Mojang's own 26.1 server and with the real model, but only on the cloud machine: not yet a long session on the user's PC.
 - Then the friend's server: FastLogin (SETUP 6D) or the Bedrock fallback.
 
 **Open questions:**

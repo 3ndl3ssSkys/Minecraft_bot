@@ -20,6 +20,7 @@ const { goals } = require('mineflayer-pathfinder')
 const { Vec3 } = require('vec3')
 const { clickableFace, obstacle } = require('./reach')
 const { isWater, airNeeded, submerged, topWater } = require('./swim')
+const { outlook, scoreOf } = require('./outlook')
 const { once } = require('events')
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)]
 
@@ -32,7 +33,7 @@ const { craftByClicks, clickTime, findTime } = require('./crafting')
 const knowledge = require('./knowledge')
 const building = require('./building')
 const { signText } = require('./containers')
-const { walkTo } = require('./trail')
+const { walkTo, openSky } = require('./trail')
 
 const safe = (fn) => { try { return fn() } catch { return undefined } }
 const { JUNK, VALUABLE } = require('./pickup')
@@ -889,19 +890,25 @@ function describeContainer (info) {
 // Where each bot has already explored, so "explore" keeps heading somewhere new instead of random-walking in circles.
 const exploreMemory = new WeakMap()
 
-/** A heading that keeps its general direction but avoids ground already covered. */
+/**
+ * A heading that keeps its general direction but avoids ground already covered and, out in the open, open water. With
+ * no wood in its pockets, trees in sight draw it (outlook.js).
+ */
 function pickExploreAngle (bot, distance) {
   const mem = exploreMemory.get(bot) || { heading: Math.random() * Math.PI * 2, trail: [] }
   exploreMemory.set(bot, mem)
   const p = bot.entity.position
   let best = null
-  for (let i = 0; i < 14; i++) {
-    const a = i === 0 ? mem.heading : mem.heading + (Math.random() - 0.5) * Math.PI * (i < 8 ? 0.7 : 2)
+  const angles = Array.from({ length: 20 }, (_, i) => i === 0 ? mem.heading : i < 8 ? mem.heading + (Math.random() - 0.5) * Math.PI * 0.7 : mem.heading + (i - 7 + Math.random() - 0.5) * Math.PI / 6.5)
+  const open = safe(() => /overworld/.test(String(bot.game?.dimension)) && openSky(bot))
+  const views = open ? safe(() => outlook(bot, angles)) : null
+  const wood = open && !safe(() => bot.inventory.items().some((i) => /_(log|planks|stem)$/.test(i.name)))
+  for (const [i, a] of angles.entries()) {
     const tx = p.x + Math.cos(a) * distance
     const tz = p.z + Math.sin(a) * distance
     const nearest = mem.trail.length ? Math.min(...mem.trail.map((t) => Math.hypot(t.x - tx, t.z - tz))) : distance * 2
     const turn = Math.abs(Math.atan2(Math.sin(a - mem.heading), Math.cos(a - mem.heading)))
-    const score = Math.min(nearest, distance * 2) - turn * distance * 0.25
+    const score = Math.min(nearest, distance * 2) - turn * distance * 0.25 + (views ? scoreOf(views[i], { wood }) * distance : 0)
     if (!best || score > best.score) best = { a, score }
   }
   return best.a

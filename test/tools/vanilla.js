@@ -485,7 +485,7 @@ async function main () {
   const cfg = path.join(dir, 'bot.json')
   fs.writeFileSync(cfg, JSON.stringify({
     server: { host: '127.0.0.1', port: PORT, username: NAME, version: opt('version', false), reconnect: false },
-    llm: { url: opt('llm', 'http://127.0.0.1:9/api/chat'), model: 'qwen3:4b-instruct' }, learning: { file: save }, viewer: { enabled: false }, behavior: { owners: ['Tester'] }, intelligence: { level: opt('level', 'advanced') }, research: { enabled: false }
+    llm: { url: opt('llm', 'http://127.0.0.1:9/api/chat'), model: 'qwen3:4b-instruct', timeoutMs: Number(opt('llm-timeout', 90000)) }, learning: { file: save }, viewer: { enabled: false }, behavior: { owners: ['Tester'] }, intelligence: { level: opt('level', 'advanced') }, research: { enabled: false }
   }))
   process.argv = [process.argv[0], process.argv[1], cfg]
   const { Agent, loadConfig } = require('../../index.js')
