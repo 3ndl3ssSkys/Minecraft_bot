@@ -75,6 +75,27 @@ const quiet = { info () {}, warn () {}, debug () {}, error: console.error }
   console.log('interrupts ok')
 }
 
+// ---- What is worth dropping the work for: danger and real hunger, not a noise or a snack ---------------------
+{
+  const inv = { reason: 'footsteps', pos: new Vec3(9, 64, 0), at: Date.now() }
+  const agent = {
+    bot: { entity: { position: new Vec3(0, 64, 0) }, entities: {}, players: {}, health: 20, food: 20, registry: { foodsByName: { bread: {} } }, inventory: { items: () => [{ name: 'bread', count: 3 }] } },
+    config: { behavior: { autoEat: true, autoEatBelow: 14, fleeHealthBelow: 6, selfDefense: true }, senses: { investigate: true }, mind: { curiosity: 1 } },
+    senses: { perceive: () => [] }, threat: () => ({ list: [] }), intelligence: { level: () => 3 }, investigation: inv,
+    social: { isHostile: () => false }, tasks: { active: () => null }, emotions: { stimulate () {}, dominant: () => ({ label: 'calm' }) }
+  }
+  const brain = Object.assign(Object.create(Brain.prototype), { agent, reflexCooldowns: new Map(), truces: new Map() })
+  assert.equal(brain.reflex(true), null, 'a noise can wait until it is done')
+  assert.ok(!inv.done, 'and is not forgotten over it')
+  assert.equal(brain.reflex()?.action.name, 'moveToBlock', 'then it goes and looks')
+  agent.bot.food = 12
+  assert.equal(brain.reflex(true), null, 'nor for a snack')
+  assert.equal(brain.reflex()?.action.name, 'eatFood')
+  agent.bot.food = 6
+  assert.equal(brain.reflex(true), true, 'too hungry to run is worth it')
+  console.log('worth dropping it for ok')
+}
+
 const main = async () => {
   // ---- 4. A hit is answered after this level's reaction time, not before ---------------------------------------
   const hitRig = (ms, act = true) => {

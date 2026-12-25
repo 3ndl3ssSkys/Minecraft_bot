@@ -68,7 +68,7 @@ Everything learned while building this bot: what it is, how it's put together, w
   - **Built:** `test/tools/vanilla.js` (the real Agent on Mojang's `server.jar`, checked against the server's own data; 38 checks on a flat world, `cavern` / `light` / `alone` on natural terrain), `libfixes.js`, `doors.js`, `climb.js`, `scout.js`, `steps.js`, `outlook.js`.
   - **All checks pass on 26.1**, eight of them also run on 26.1.2: chests, signs, crafting, furnace, bed, caves (dug and natural, down to 49 deep), leading a player out, doors, fights, hiding, digging, farming, breeding, boat, horse, Nether portal, enchanting, anvil, brewing, trading.
   - **Fixed:** what the table in §59 lists (ore speed, sounds, light, enchantments, boats, doors, zombie spacing, bed, deep caves, stale pockets, worn pickaxe, drops under water, ways down, exploring out to sea).
-  - **Real model:** facts about its own chests right after the fixes; short reply form 96 tokens instead of 214. Left alone for 7 minutes in natural terrain: stone pickaxe at 105 s, y 17, 2 raw iron, no deaths.
+  - **Real model:** facts about its own chests right after the fixes; short reply form 96 tokens instead of 214. Left alone for 7 minutes in natural terrain: stone pickaxe at 105 s, y 17, 2 raw iron, no deaths. Without a model, 8 to 10 minutes: iron pickaxe at 4:49–8:46 in 7 of 12 runs over three worlds, and in the last run of each; one death (gravel, fixed since).
   - **Not tested:** the user's PC (model speed there, a long session), cave passages flooded to the ceiling (it digs round them), the End, real people in a manhunt or duel, plugin servers, Bedrock.
   - **Next for the user:** `git pull`, `npm start`, play; send the log with model and level.
 - **Who put what where, the way back, only what matters (HISTORY.md §58):**
@@ -448,7 +448,8 @@ Reflexes (every physics tick, 20/s, no LLM): falls, lava, drowning, hits → tak
 - **What a search leaves out at the first glance must be looked at again** after each step (`mineBlock`'s `sealed`, not `skip`): the bot moves and digs things free.
 - **A current can cancel a swimmer's stroke** (0.014 a tick against 0.014 sideways at 45° into a wall): `swim.alongWall` turns along the rock first.
 - **Opening a cell under gravel or sand brings the whole column down into it:** `skills.dig` waits and digs on (`settle`), and refuses a whole hillside. Walking in at once is how it died in seed 21.
-- **The sky shows at the bottom of its own shaft:** `trail.openSky` also asks for room at head height. Anything that asks "am I outside?" must use it.
+- **The sky shows at the bottom of its own shaft:** `trail.openSky` also asks for sky a few steps away. Anything that asks "am I outside?" must use it.
+- **`Brain.reflex(true)` (the dry run) decides what drops the work in hand:** only danger and real hunger belong there, and it must not use anything up (it once marked a noise as looked into).
 - **A waypoint's "there" radius must reach as far as where the steering stops** (`swim.js` `follow`): a ring between the two leaves it hanging.
 - **Placing a block against a furnace, table, chest or door opens it unless the server already knows shift is down.** The route library presses it too late. `natural.installClicks` does it for every placement (`USED_BY_CLICK`); a stray open window means dead keys and stale pockets (`actions.shut`).
 - **An open side is not "in sight":** `knownOre` (actions.js) asks `senses.canSeeBlock` or `places.seen` for ore further than 6 blocks.

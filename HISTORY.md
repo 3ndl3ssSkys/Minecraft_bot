@@ -1841,12 +1841,13 @@ Run on the cloud machine's processor, about 100 s an answer; the user's graphics
 | The way down ended with "Got carried away from the stone" | a floor that gave way under it counted as a failure of the whole dig | it goes on from where it landed |
 | Looked for sheep and trees at the bottom of its mine | "explore" starts from where it stands | things that live or grow in the open: up first, the way it came (`acquire.upFirst`), and trees overhead count as somewhere to go back to |
 | Buried under a gravel bank and died, digging its stairs | what stood on a cell it opened came down into it, and it walked in; the reflex dug one block of a whole column | it digs what falls until nothing more comes, leaves whole hillsides alone, and when buried steps out from under it first |
-| "You're at the way out", at y 17 | the sky does show, 48 blocks up, from the bottom of its own shaft | walled in at head height isn't outside (`trail.openSky`), and out means out in the open |
+| "You're at the way out", at y 17 | the sky does show, 48 blocks up, from the bottom of its own shaft | outside, the sky shows a few steps away as well (`trail.openSky`), and out means out in the open |
 | Came out in a cave and dug on at the same spot, for nothing | "no ore in sight" always meant digging | ore shows in cave walls: it looks round the cave first |
 | Walked off without its crafting table (2 of 18 times) | one look for the drop, and the first try was the only one | up to three |
 | Left an ore on the sea floor, about 1 dive in 5 | half a block off a waypoint counted neither as there nor as somewhere to steer to, so it hung in the water | that gap is closed (`swim.js` `follow`); a dive that hangs, or a dig it is carried off from, gets one more try |
 | Gave up its way down right over a small cave ("open drops all around") | a step without a floor always meant turning away | a drop of three or less onto a safe floor it can see: down it hops (`skills.landingUnder`) |
 | Stood at the bottom of its shaft for three minutes | its own furnace was the floor there: a block placed on top of a furnace without shift opens the furnace, and with that window open its keys are dead | shift goes down, and out to the server, before any click on something that opens (`natural.installClicks`); a window left open is closed before it walks (check `perch`) |
+| Dropped a dig or a craft with nothing around (seen after leading someone out), and then never looked either | a noise to check out later, or a snack, counted as danger while it worked | it finishes first, then goes to look or eats; only danger or real hunger (6 or less) interrupts |
 | No crafting table from on top of a two-block stump (4 tries, then it walked off) | it looked for ground one below its feet at most | two below is within reach too (check `stump`) |
 | No crafting table at the bottom of a shaft ("server refused") | its own body stood across both cells | back into its own cell first |
 | A stone pickaxe broke a diamond ore it passed (nothing drops) | the ores it passes were never checked against the pickaxe | `understand.takesOre` (every ore and pickaxe of 26.1 compared with the game's data: 133 of 133) |
@@ -1854,7 +1855,17 @@ Run on the cloud machine's processor, about 100 s an answer; the user's graphics
 
 **Left to itself with the real model** (`qwen3:4b-instruct` on this machine's processor, natural terrain, 7 minutes): wooden pickaxe at 52 s, stone pickaxe at 105 s, then down to y 17: 111 cobblestone, 7 coal, 45 raw copper, 2 raw iron. No deaths, no moves refused. The model answered about every 40–90 s here, so most of what it did came from its own rules.
 
-Another world, with the new way of looking for trees, 8 minutes: logs at 48 s, wooden pickaxe at 76 s, stone pickaxe at 172 s, 3 raw iron at 219 s, one ingot, then the cold furnace of the table above. No deaths. **It has not finished an iron pickaxe in one of these short runs yet.**
+Another world, with the new way of looking for trees, 8 minutes: logs at 48 s, wooden pickaxe at 76 s, stone pickaxe at 172 s, 3 raw iron at 219 s, one ingot, then the cold furnace of the table above. No deaths.
+
+**Left to itself on its own rules** (no model, natural terrain, 8 to 10 minutes, three worlds, in between the fixes above): a stone pickaxe after 1–3.5 minutes, and an iron pickaxe after
+
+| World | Iron pickaxe at |
+| --- | --- |
+| 5 (forest) | 4 min 49 s, 8 min 40 s |
+| 99 (hills) | 5 min 24 s twice, 5 min 49 s, 8 min 44 s; not finished in two runs |
+| 21 (bare mountains, few trees) | 8 min 46 s; not finished in three runs, one of them with the only death, under the gravel |
+
+In the last run of each world it got there, without a death. What the slower runs lost their time on is in the table above, and once on a walk back up for wood. The estimate of §54 for this level (4–7 minutes) holds when iron turns up on the way down.
 
 ### Not checked
 

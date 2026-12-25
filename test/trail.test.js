@@ -177,6 +177,12 @@ const helpers = (gotoGoal) => ({ ActionError, gotoGoal, goals, throwIfAborted ()
     assert.equal(openSky(bot), false)
     bot.entity.position = at(0, 63, 0)
     assert.equal(openSky(bot), true, 'one deep: it looks out over the edge')
+    bot.entity.position = at(0, 62, 0)
+    assert.equal(openSky(bot), false, 'two deep: not out yet')
+    const mine = (p) => rock(p) && !(p.z === 0 && p.x > 0 && p.x < 9 && (p.y === 60 || p.y === 61))
+    bot.blockAt = (p) => mine(p) ? { name: 'stone', boundingBox: 'block' } : { name: 'air', boundingBox: 'empty' }
+    bot.entity.position = at(0, 60, 0)
+    assert.equal(openSky(bot), false, 'nor with a corridor leading off')
   }
   // travel gives up honestly when nothing works.
   const stuck = stand(at(0, 65, 0))

@@ -360,21 +360,24 @@ class Trail {
 
 /**
  * Is it out under the open sky (leaves don't count)? The Nether has none. The bottom of a shaft doesn't count either,
- * though the sky shows at the top of it: walled in on all four sides at head height, it still has to climb out.
+ * though the sky shows at the top of it, corridor or not: outside, the sky shows a few steps away as well.
  */
 function openSky (bot) { return Boolean(bot.entity && bot.blockAt) && skyAt(bot, bot.entity.position) }
 
 function skyAt (bot, at) {
   if (/nether/.test(String(bot.game?.dimension))) return false
   const p = new Vec3(Math.floor(at.x), Math.floor(at.y), Math.floor(at.z))
-  const wall = (dx, dz) => { const b = bot.blockAt(p.offset(dx, 1, dz)); return Boolean(b && b.boundingBox === 'block' && !/leaves|glass/.test(b.name)) }
-  if ([[1, 0], [-1, 0], [0, 1], [0, -1]].every(([x, z]) => wall(x, z) || wall(2 * x, 2 * z))) return false
-  for (let dy = 2; dy <= 48; dy++) {
-    const b = bot.blockAt(p.offset(0, dy, 0))
-    if (b && b.boundingBox === 'block' && !/leaves|glass/.test(b.name)) return false
+  const sky = (dx, from, dz) => {
+    for (let dy = from; dy <= 48; dy++) {
+      const b = bot.blockAt(p.offset(dx, dy, dz))
+      if (b && b.boundingBox === 'block' && !/leaves|glass/.test(b.name)) return false
+    }
+    return true
   }
-  return true
+  // At head height: beside a hole one deep, or downhill, that is open air. Two deep it is rock, and it isn't out yet.
+  return sky(0, 2, 0) && AROUND.some(([x, z]) => sky(x, 1, z))
 }
+const AROUND = [[3, 0], [-3, 0], [0, 3], [0, -3], [2, 2], [-2, 2], [2, -2], [-2, -2]]
 
 // --- walking a known way --------------------------------------------------------------------------------------------
 

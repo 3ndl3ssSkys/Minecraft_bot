@@ -5540,16 +5540,17 @@ ${said ? `${name} just said: ${said}
       if (chasedBy(nearest.id) && ready('stand', 6000)) { const s = stand(nearest, false); if (s) return s }
       return make('avoid', `Not taking on that ${nearest.name} like this. Keeping my distance.`, 'nervous', { name: 'retreat', args: { entityId: nearest.id, distance: 10 } })
     }
-    // Something odd we heard or saw with nobody around: go have a careful look.
+    // Something odd we heard or saw with nobody around: go have a careful look, once it is done with what it's at.
     const inv = this.agent.investigation
-    if (inv && !inv.done && config.senses.investigate && Date.now() - inv.at < 60000 && !nearest && ready('investigate', 30000) &&
+    if (!dryRun && inv && !inv.done && config.senses.investigate && Date.now() - inv.at < 60000 && !nearest && ready('investigate', 30000) &&
       !this.agent.tasks.active() && Math.random() < 0.5 + config.mind.curiosity * 0.5) {
       inv.done = true
       this.agent.emotions.stimulate({ fear: 0.05 })
       return make('investigate', `Heard ${inv.reason}. Going to check it out carefully.`, 'nervous', { name: 'moveToBlock', args: { x: inv.pos.x, y: inv.pos.y, z: inv.pos.z, range: 3 } })
     }
 
-    if (b.autoEat && bot.food <= (this.agent.oneLife?.() && bot.health < 18 ? Math.max(b.autoEatBelow, 17) : b.autoEatBelow) && dist > 6 && ready('eat')) {
+    // A snack can wait for the job in hand; too hungry to run can't.
+    if (b.autoEat && (!dryRun || bot.food <= 6) && bot.food <= (this.agent.oneLife?.() && bot.health < 18 ? Math.max(b.autoEatBelow, 17) : b.autoEatBelow) && dist > 6 && ready('eat')) {
       const foods = bot.registry.foodsByName
       const hasFood = bot.inventory.items().some((i) => foods[i.name] && !['rotten_flesh', 'spider_eye', 'poisonous_potato', 'pufferfish'].includes(i.name))
       if (hasFood) return make('eat', 'Getting hungry, time for a snack.', this.agent.emotions.dominant().label, { name: 'eatFood', args: {} })
