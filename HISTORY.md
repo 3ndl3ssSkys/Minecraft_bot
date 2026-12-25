@@ -1861,11 +1861,11 @@ Another world, with the new way of looking for trees, 8 minutes: logs at 48 s, w
 
 | World | Iron pickaxe at |
 | --- | --- |
-| 5 (forest) | 4 min 49 s, 8 min 40 s |
+| 5 (forest) | 4 min 49 s, 8 min 40 s; not finished in one run of 8 minutes (it found its first iron at 7 min 38 s) |
 | 99 (hills) | 5 min 24 s twice, 5 min 49 s, 8 min 44 s; not finished in two runs |
-| 21 (bare mountains, few trees) | 8 min 46 s; not finished in three runs, one of them with the only death, under the gravel |
+| 21 (bare mountains, few trees) | 4 min 32 s, 8 min 46 s; not finished in three runs, one of them with the only death, under the gravel |
 
-In the last run of each world it got there, without a death. What the slower runs lost their time on is in the table above, and once on a walk back up for wood. The estimate of §54 for this level (4–7 minutes) holds when iron turns up on the way down.
+That is 8 of 14 runs, and no deaths since the gravel was fixed. Seen once and not explained: a dig in the last run ended with "Digging aborted"; it went on with the next step at once. What the slower runs lost their time on is in the table above, and once on a walk back up for wood. The estimate of §54 for this level (4–7 minutes) holds when iron turns up on the way down.
 
 ### Not checked
 
