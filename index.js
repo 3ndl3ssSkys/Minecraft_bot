@@ -4355,6 +4355,8 @@ ${said ? `${name} just said: ${said}
     for (const c of agent.mind?.open || []) {
       if (now - (this.chanceTried.get(c.key) || 0) < 10 * 60000) continue
       this.chanceTried.set(c.key, now)
+      const there = safe(() => bot.blockAt(new Vec3(c.pos.x, c.pos.y, c.pos.z))?.name)
+      if (there && c.action.args.blockType && !there.endsWith(c.action.args.blockType)) continue // it already took it on the way
       if (safe(() => agent.foreseeDig(c.pos))?.stop) continue // lava behind it, or over a drop: not worth it
       this.chanceAt = now
       return { source: 'chance', thought: `${c.text.charAt(0).toUpperCase()}${c.text.slice(1)}.`, emotion: 'focused', emotionIntensity: 4, action: { name: c.action.name, args: { ...c.action.args } } }
@@ -6838,6 +6840,7 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
     })
     this.executor.threat = () => this.threat()
     this.executor.recallView = () => this.recallView()
+    this.executor.senses = this.senses
     this.executor.scaffold = (o) => this.scaffoldPolicy(o)
     // The last look before breaking a block (understand.js), and learning from what it didn't see coming.
     this.executor.risk = () => this.risk()

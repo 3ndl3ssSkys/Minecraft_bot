@@ -608,7 +608,7 @@ function chances (v = {}) {
     out.push({
       key: `ore:${name}:${b.nearest.x},${b.nearest.y},${b.nearest.z}`,
       weight,
-      text: `${nice(name)} right there, ${Math.round(b.distance ?? 0)} blocks off: taking it while passing`,
+      text: `${nice(name)} right there, ${Math.round(b.distance ?? 0) > 1 ? `${Math.round(b.distance)} blocks off` : 'beside it'}: taking it while passing`,
       action: { name: 'mineBlock', args: { blockType: name, count: Math.min(8, b.count || 1), maxDistance: Math.max(8, Math.ceil((b.distance ?? 4) + 4)) } },
       pos: b.nearest
     })

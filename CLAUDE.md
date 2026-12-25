@@ -261,7 +261,7 @@ Reflexes (every physics tick, 20/s, no LLM): falls, lava, drowning, hits → tak
 | `doors.js` | `attachDoors(movements, { shut })` (the planner goes through doors and never digs them), `installDoorways(bot)` (opens the next one on the route, waits for it, gives a locked one up for 2 minutes), `fixPath` (points in the gap beside the open leaf), `doorAt`. Closing behind it stays in natural.js. |
 | `climb.js` | Ladders and vines: `fixPath` puts route points beside the ladder, `installClimbing` lets go to slide, jumps to climb, steps off at the top. |
 | `scout.js` | `scout(bot, target)`: A* on foot only (steps of one, drops of three, wading) for spots ≥ 10 above or below; `stairway(from, target)` when there is none (never steeper than 1:1). Used by `trail.upOrDown`, which walks it in legs of ≤ 11. |
-| `outlook.js` | The lay of the land before exploring: `outlook(bot, angles)` → shares of water and trees in sight per heading (a hill hides what is behind it), `scoreOf`. Used by `pickExploreAngle` in the open overworld (3–35 ms a call). |
+| `outlook.js` | The lay of the land before exploring: `outlook(bot, angles)` → shares of water and trees in sight per heading, and how near a cliff is (a hill hides what is behind it), `scoreOf`. Used by `pickExploreAngle` in the open overworld (3–35 ms a call). |
 | `steps.js` | When the feet are kept still before an adjacent plain node: tries more key patterns in the bot's own physics (≤ 12 ms a tick), plays the first that works; an impossible step is left out of routes for 60 s. `bot._steps.stats`. |
 | `test/tools/vanilla.js` | The real-server checks (README there). Add one as `async name (t)`; `t.srv.is / bag / ask` give the server's word. |
 | `trail.js` | `Trail` inside `places.trail`: `step(pos, dim, { sky, now })` (fed twice a second by `Agent.trailTick`), `lift()` (teleport, death, flying), `route(from, to, dim)` → `{ points, length }`, `wayOut`, `whereWas(ms)`, `before(here, dim, { away })`; at most 1,200 points. `whereTo(query)` ("surface", "back", minutes, any name), `travel` (legs of a route or straight, 150 s), `walkTo` (used by moveToBlock / stationFor / takeItems: the known way when > 40 blocks and `worthIt`), action `goBackTo`; `openSky(bot)`. |
@@ -436,6 +436,8 @@ Reflexes (every physics tick, 20/s, no LLM): falls, lava, drowning, hits → tak
 - **The library's `maxDropDown` counts to the floor below:** 4 is a fall of three. `gotoGoal` allows more only when there is no other way.
 - **`bot.inventory` is stale while a window is open:** read the pockets from the window (`window.items()`), as `pickFuel` does.
 - **`GoalLookAtBlock` only ends where the block can be seen in the world as it is now:** something behind plain ground never counts. `mineBlock` digs `GROUND` aside first.
+- **An open side is not "in sight":** `knownOre` (actions.js) asks `senses.canSeeBlock` or `places.seen` for ore further than 6 blocks.
+- **`swim.waterMoves` stops at waterfalls** (three falling blocks above): the climb is slow and drowns it.
 - **`perception.latest` is up to 2 s old.** The loop takes a fresh one after every action; anything that decides on the pockets needs that.
 - **Signs, torches, rails, crops and portals have an "empty" shape:** a free spot needs `PUT_THERE` too.
 - **A bed takes a player within 3 blocks,** a chest within 4.5. Hopping out of water needs headroom. A boat goes only where its whole hull is clear of the bank.

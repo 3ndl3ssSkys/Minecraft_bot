@@ -241,7 +241,11 @@ function waterMoves (m, node, have = [], make = (x, y, z, cost) => ({ x, y, z, c
   const up2 = m.getBlock(node, 0, 2, 0)
   if (!up?.safe || !up2?.safe) return []
   const step = Number.isFinite(m.liquidCost) ? m.liquidCost : 1
-  if (up.liquid) return /lava/.test(up.name || '') ? [] : [make(node.x, node.y + 1, node.z, 1 + step)]
+  if (up.liquid) {
+    // Up a waterfall is slow, its air runs out on the way, and it washes off: a few blocks at most.
+    if ([1, 2, 3].every((i) => { const b = m.getBlock(node, 0, i, 0); return b?.name === 'water' && b.metadata >= 8 })) return []
+    return /lava/.test(up.name || '') ? [] : [make(node.x, node.y + 1, node.z, 1 + step)]
+  }
   const out = []
   for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
     const bank = m.getBlock(node, dx, 0, dz)

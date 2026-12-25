@@ -272,6 +272,9 @@ async function drive (tick, promise, { each = null, max = 3000 } = {}) {
     }
     assert.deepEqual(swim.waterMoves(m, { x: 5, y: TOP - 2, z: 0 }), [{ x: 5, y: TOP - 1, z: 0, cost: 2 }], 'under water: up')
     assert.deepEqual(swim.waterMoves(m, { x: 5, y: TOP, z: 0 }), [], 'at the top in the middle of the pool: nothing to add')
+    const falling = (n) => ({ liquidCost: 1, getBlock: (node, dx, dy) => (dy === 0 || dy <= n ? { name: 'water', liquid: true, safe: true, metadata: dy === 0 ? 0 : 8 } : { name: 'air', liquid: false, safe: true }) })
+    assert.equal(swim.waterMoves(falling(2), { x: 5, y: 10, z: 0 }).length, 1, 'up a little fall')
+    assert.deepEqual(swim.waterMoves(falling(9), { x: 5, y: 10, z: 0 }), [], 'not up a waterfall')
     const out = swim.waterMoves(m, { x: 10, y: TOP, z: 0 })
     assert.deepEqual(out, [{ x: 11, y: TOP + 1, z: 0, cost: 3 }], 'at the bank: out onto it')
     assert.deepEqual(swim.waterMoves(m, { x: 10, y: TOP, z: 0 }, [{ x: 11, y: TOP + 1, z: 0, toBreak: [], toPlace: [] }]), [], 'not twice when the planner has that move already')

@@ -3,7 +3,7 @@
 const assert = require('assert')
 const { EventEmitter } = require('events')
 const { Vec3 } = require('vec3')
-const { ACTIONS, pickExploreAngle } = require('../actions')
+const { ACTIONS, pickExploreAngle, knownOre } = require('../actions')
 const { outlook } = require('../outlook')
 const { Senses } = require('../senses')
 const { keepOff, bodyReach, roomBehind } = require('../combat')
@@ -115,6 +115,7 @@ test('looking for wood, it stays on land and goes where the trees are, as far as
   const [east, south, west, north] = outlook(make([]), [0, Math.PI / 2, Math.PI, -Math.PI / 2])
   assert(east.wet > 0.7 && south.wet === 0 && north.trees > 0.1, JSON.stringify([east, south, north]))
   assert.strictEqual(west.trees, 0, 'the hill hides the woods behind it')
+  assert(west.cliff > 0.5 && south.cliff === 0 && north.cliff === 0, 'a rock face that way')
   let toTrees = 0
   for (let i = 0; i < 40; i++) {
     const a = pickExploreAngle(make([]), 40)
@@ -123,6 +124,23 @@ test('looking for wood, it stays on land and goes where the trees are, as far as
     assert(!(Math.cos(pickExploreAngle(make([{ name: 'oak_log' }]), 40)) > 0.75), 'nor with wood in its pockets')
   }
   assert(toTrees > 32, `${toTrees} of 40 toward the trees`)
+})
+
+test('ore in a cave far below its feet is news to it until it has seen it', () => {
+  const w = makeWorld()
+  w.fill(-8, 20, -8, 8, 63, 8, 'stone'); w.fill(-3, 30, -3, 3, 33, 3, 'air'); w.fill(3, 30, 0, 3, 30, 0, 'iron_ore')
+  w.fill(5, 64, 0, 5, 64, 0, 'iron_ore'); w.fill(8, 64, 8, 8, 64, 8, 'iron_ore')
+  w.raycast = (from, dir, far, match) => { // small steps will do here
+    for (let d = 0; d < far; d += 0.05) { const b = w.getBlock(from.plus(dir.scaled(d))); if (b.name !== 'air' && match(b)) return b }
+    return null
+  }
+  const bot = { entity: { position: new Vec3(0.5, 64, 0.5), eyeHeight: 1.62 }, world: w, blockAt: (p) => w.getBlock(p) }
+  const ctx = { bot, senses: new Senses({ config: { senses: {} }, intelligence: { attention: () => 1 } }), places: { seen: [] }, dimension: () => 'overworld' }
+  assert(knownOre(ctx, new Vec3(5, 64, 0)) && knownOre(ctx, new Vec3(8, 64, 8)), 'in plain view')
+  assert(!knownOre(ctx, new Vec3(3, 30, 0)), 'it has an open side, but nobody looked in there')
+  ctx.places.seen.push({ kind: 'iron ore', x: 0, y: 31, z: 0, dim: 'overworld' })
+  assert(knownOre(ctx, new Vec3(3, 30, 0)), 'it was there before')
+  assert(knownOre(ctx, new Vec3(0, 40, 0)), 'stone is everywhere: no secret')
 })
 
 ;(async () => {

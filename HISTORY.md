@@ -1826,6 +1826,8 @@ Run on the cloud machine's processor, about 100 s an answer; the user's graphics
 | It remarked on every ledge on the way down a mountain | one thought for each block | one for each kind of danger |
 | Smelting stopped after one ingot, and it stood at a cold furnace saying it was "still working" | it put in one kind of fuel once and never looked at the fire again | it feeds the fire as long as something is left, fetches enough beforehand, and says when the fuel is gone (check `fuel`) |
 | 18 s to reach a stone under a bit of dirt right beside it | the route planner counts only what is in view already | it digs plain ground aside first; five stones in 8–9 s |
+| It went for iron ore in a cave 30 blocks below it that it had never seen | "in sight" meant "has an open side somewhere" | ore further than 6 blocks must be in view, or near where it saw that kind before; otherwise it digs for it |
+| Two minutes at a waterfall down a cliff, short of air twice | routes went up falling water | not up more than two blocks of falling water; a rock face counts against a direction when it looks round |
 | Its own chest lid made it suspicious | a real server sends your own noises back | knows its own |
 
 **Left to itself with the real model** (`qwen3:4b-instruct` on this machine's processor, natural terrain, 7 minutes): wooden pickaxe at 52 s, stone pickaxe at 105 s, then down to y 17: 111 cobblestone, 7 coal, 45 raw copper, 2 raw iron. No deaths, no moves refused. The model answered about every 40–90 s here, so most of what it did came from its own rules.

@@ -33,6 +33,7 @@ const { craftByClicks, clickTime, findTime } = require('./crafting')
 const knowledge = require('./knowledge')
 const building = require('./building')
 const { signText } = require('./containers')
+const { sightKind } = require('./places')
 const { walkTo, openSky } = require('./trail')
 
 const safe = (fn) => { try { return fn() } catch { return undefined } }
@@ -299,6 +300,16 @@ function exposed (bot, pos) {
     if (!n || n.boundingBox === 'empty' || /glass|leaves|ice$|slab|stairs|fence|bars|pane|door|trapdoor|torch|ladder|vine|scaffolding/.test(n.name)) return true
   }
   return false
+}
+
+/** Does it know of this ore? Close by, in view, or near where it saw that kind before. (Anything but ore: yes.) */
+function knownOre (ctx, pos) {
+  const { bot } = ctx
+  const name = bot.blockAt(pos)?.name || ''
+  if (!/_ore$|^ancient_debris$/.test(name) || bot.entity.position.distanceTo(pos) <= 6 || !ctx.senses) return true
+  if (ctx.senses.canSeeBlock(bot, pos)) return true
+  const kind = sightKind(name)
+  return Boolean(kind && ctx.places?.seen?.some((s) => s.kind === kind && s.dim === ctx.dimension() && Math.hypot(s.x - pos.x, s.y - pos.y, s.z - pos.z) <= 12))
 }
 
 function resolveBlockIds (bot, rawName) {
@@ -1112,6 +1123,9 @@ const ACTIONS = {
           hidden.forEach((p) => skip.add(p.toString()))
           sealed += hidden.length
           candidates = candidates.filter((p) => !hidden.includes(p))
+          // Ore further off: it must have it in view from here, or have seen some around there before. An open side in a
+          // cave thirty blocks below its feet tells it nothing.
+          while (candidates.length && !knownOre(ctx, candidates[0])) { skip.add(candidates.shift().toString()); sealed++ }
         }
         if (candidates.length === 0) break
         const pos = candidates[0] // findBlocks returns nearest first
@@ -1147,7 +1161,9 @@ const ACTIONS = {
             const dist = bot.entity.position.distanceTo(pos)
             walked = true
             try {
-              if (sunken(bot, block) && await diveFor(ctx, block, block.name)) { /* down beside it */ } else await gotoGoal(ctx, new goals.GoalLookAtBlock(pos, bot.world, { reach: 4 }), {
+              if (sunken(bot, block) && await diveFor(ctx, block, block.name)) { /* down beside it */ } else if (Math.abs(pos.y - bot.entity.position.y) >= 12) {
+                await walk(ctx, new goals.GoalLookAtBlock(pos, bot.world, { reach: 4 }), pos, { timeoutMs: travelTimeout(ctx, dist), label: `${block.name} at ${fmtPos(pos)}`, range: 2 })
+              } else await gotoGoal(ctx, new goals.GoalLookAtBlock(pos, bot.world, { reach: 4 }), {
                 // Close by, it sees soon enough whether it can get at it: a log too high up isn't worth ten seconds of planning.
                 timeoutMs: travelTimeout(ctx, dist), label: `${block.name} at ${fmtPos(pos)}`, thinkMs: 1200 + 150 * dist
               })
@@ -2669,6 +2685,7 @@ class ActionExecutor {
       oneLife: this.oneLife, // () => playing on one life (mind.hardcore)
       careful: this.careful, // () => one life, or a careful nature
       recallView: this.recallView, // () => what recall.js picks from
+      senses: this.senses, // what it can see from here
       foresee: this.foresee, // { dig(pos, { asked }), learn(list) }: what breaking a block leads to (understand.js)
       threat: this.threat, // () => threat.js verdicts for what's around (escape.js weighs what it runs from)
       canSee: this.canSee, // (entity) => does it see it right now
@@ -2770,6 +2787,7 @@ module.exports = {
   describeToolList,
   performGesture,
   pickExploreAngle,
+  knownOre,
   noteExplored,
   normalizeName,
   inventorySummary,
