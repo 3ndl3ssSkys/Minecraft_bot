@@ -18,6 +18,7 @@ const MOB_DROPS = {
   string: ['spider', 'cave_spider'], spider_eye: ['spider'], bone: ['skeleton', 'stray', 'bogged', 'parched'], arrow: ['skeleton', 'stray', 'bogged', 'parched'], breeze_rod: ['breeze'],
   gunpowder: ['creeper'], rotten_flesh: ['zombie', 'husk', 'drowned'], ender_pearl: ['enderman'], slime_ball: ['slime']
 }
+const BURNS = { coal: 8, charcoal: 8, coal_block: 80, blaze_rod: 12, lava_bucket: 100, dried_kelp_block: 20 } // items cooked per piece
 const FUEL = /^(coal|charcoal|coal_block|.*_log|.*_planks|.*_wood|.*_stem|stick|blaze_rod|lava_bucket|dried_kelp_block)$/
 
 const TIER_ORDER = ['wooden', 'stone', 'copper', 'iron', 'golden', 'diamond', 'netherite']
@@ -178,8 +179,9 @@ function nextAcquireStep (o) {
       const sub = nextAcquireStep({ ...o, item: 'furnace', count: 1, depth: depth + 1 })
       return sub && !sub.unknown ? { ...sub, why: `${sub.why} (a furnace to make ${item})` } : sub
     }
-    const fuel = Object.entries(inv).some(([n, c]) => c > (n === input ? need : 0) && FUEL.test(n))
-    if (!fuel) return { name: 'mineBlock', args: { blockType: near.coal_ore ? 'coal_ore' : 'log', count: 3, maxDistance: 48 }, why: `fuel to smelt ${item}` }
+    // Enough to burn for all of it (two sticks cook one item): else the fire dies halfway.
+    const burns = Object.entries(inv).reduce((s, [n, c]) => s + (FUEL.test(n) ? Math.max(0, c - (n === input ? need : 0)) * (BURNS[n] || (n === 'stick' ? 0.5 : 1.5)) : 0), 0)
+    if (burns < need) return { name: 'mineBlock', args: { blockType: near.coal_ore ? 'coal_ore' : 'log', count: near.coal_ore ? 3 : Math.max(3, Math.min(8, Math.ceil((need - burns) / 1.5))), maxDistance: 48 }, why: `fuel to smelt ${item}` }
     return { name: 'smeltItem', args: { itemName: input, count: need, waitSeconds: Math.min(60, 10 * need + 3) }, why: `smelting ${input} into ${item}` }
   }
 

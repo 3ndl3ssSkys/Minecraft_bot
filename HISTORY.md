@@ -1824,6 +1824,8 @@ Run on the cloud machine's processor, about 100 s an answer; the user's graphics
 | On its own scaffolding four up, no way down | no fall over three blocks was allowed, ever | half a heart's fall when there is no other way (never on one life) |
 | Looking for trees, it swam 200 blocks straight out to sea | "somewhere new" was all it asked of a direction | it looks round first: land over water, toward trees in sight (`outlook.js`); on the same world 3 logs after 48 s, before none in 240 s |
 | It remarked on every ledge on the way down a mountain | one thought for each block | one for each kind of danger |
+| Smelting stopped after one ingot, and it stood at a cold furnace saying it was "still working" | it put in one kind of fuel once and never looked at the fire again | it feeds the fire as long as something is left, fetches enough beforehand, and says when the fuel is gone (check `fuel`) |
+| 18 s to reach a stone under a bit of dirt right beside it | the route planner counts only what is in view already | it digs plain ground aside first; five stones in 8–9 s |
 | Its own chest lid made it suspicious | a real server sends your own noises back | knows its own |
 
 **Left to itself with the real model** (`qwen3:4b-instruct` on this machine's processor, natural terrain, 7 minutes): wooden pickaxe at 52 s, stone pickaxe at 105 s, then down to y 17: 111 cobblestone, 7 coal, 45 raw copper, 2 raw iron. No deaths, no moves refused. The model answered about every 40–90 s here, so most of what it did came from its own rules.

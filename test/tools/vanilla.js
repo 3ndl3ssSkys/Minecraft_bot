@@ -144,6 +144,14 @@ const checks = {
     assert(await t.srv.bag('iron_ingot') === 2, `the server should have 2 iron ingots (${said})`)
     return said
   },
+  async fuel (t) { // little to burn: a stick, planks, then nothing. It feeds the fire and says so when it can't
+    t.srv.set(t.place(4, 0, 1), 'furnace[facing=west]')
+    await t.give('raw_iron', 5); await t.give('stick', 1); await t.give('oak_planks', 2)
+    const said = await t.timed('smeltItem', { itemName: 'raw_iron', count: 5, waitSeconds: 60 })
+    const [ingots, raw] = [await t.srv.bag('iron_ingot'), await t.srv.bag('raw_iron')]
+    assert(ingots === 3 && raw === 2 && /fire went out/.test(said), `three cook on that, two come back; the server says ${ingots} and ${raw} (${said})`)
+    return said
+  },
   async bed (t) {
     t.srv.fill(t.place(4, 0, 0), t.place(4, 0, 0), 'white_bed[part=foot,facing=east]'); t.srv.set(t.place(5, 0, 0), 'white_bed[part=head,facing=east]')
     t.srv.cmd('time set 13500'); t.srv.cmd('gamerule advance_time true'); await wait(700)
@@ -238,6 +246,17 @@ const checks = {
     for (let i = 0; i < 6; i++) t.srv.set(t.place(-6 + 2 * i, -13, (i % 3) - 1), 'iron_ore')
     const said = await t.timed('stripMine', { ore: 'stone', count: 12, minutes: 1 })
     assert(await t.srv.bag('cobblestone') >= 8, `the server should have the cobblestone (${said})`)
+    return said
+  },
+  async stone (t) { // stone for a furnace, from a hole in the rock it stands in
+    t.srv.fill(t.place(-5, -7, -5), t.place(5, 1, 5), 'stone'); t.srv.fill(t.place(-1, 0, 0), t.place(1, 2, 0), 'air'); t.srv.fill(t.place(0, -2, 0), t.place(0, -1, 0), 'air'); await wait(800)
+    t.done(() => t.srv.fill(t.place(-5, 0, -5), t.place(5, 1, 5), 'air'))
+    await t.give('stone_pickaxe', 1)
+    const said = await t.timed('mineBlock', { blockType: 'stone', count: 14, exact: true })
+    const got = await t.srv.bag('cobblestone')
+    const stood = t.bot.findBlocks({ matching: t.bot.registry.blocksByName.cobblestone.id, maxDistance: 16, count: 9 }).length
+    assert(got + stood >= 13, `the server should have the cobblestone, it has ${got} and ${stood} stand in the hole; left lying: ${Object.values(t.bot.entities).filter((e) => e.name === 'item').map((e) => e.position.minus(t.bot.entity.position).toString()).join(' ')} (${said})`)
+    assert(!/Could not reach/.test(said), said)
     return said
   },
   async worn (t) { // down a mine with a pickaxe nearly through and wooden ones that take no ore

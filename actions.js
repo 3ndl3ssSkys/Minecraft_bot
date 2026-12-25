@@ -737,7 +737,19 @@ async function diveFor (ctx, block, label) {
 const CONTAINERS = ['chest', 'trapped_chest', 'barrel']
 const FUELS = ['coal', 'charcoal', 'coal_block', 'blaze_rod', 'lava_bucket', 'dried_kelp_block']
 const FUEL_ITEMS_PER_UNIT = { coal: 8, charcoal: 8, coal_block: 80, blaze_rod: 12, lava_bucket: 100, dried_kelp_block: 20 }
+const perFuel = (name) => FUEL_ITEMS_PER_UNIT[name] ?? (name === 'stick' ? 0.5 : 1.5)
+
+/** What it would burn: coal and the like first, then planks, logs, and sticks last. Never what it wants to smelt. */
+function pickFuel (window, except) { // `window`: the open furnace, which knows the pockets better than bot.inventory while it's open
+  const rank = (n) => { const i = FUELS.indexOf(n); return i >= 0 ? i : /_planks$/.test(n) ? 20 : /_log$/.test(n) ? 21 : n === 'stick' ? 22 : 99 }
+  return window.items().filter((i) => i.name !== except && rank(i.name) < 99).sort((a, b) => rank(a.name) - rank(b.name))[0] || null
+}
 const KEEP_WHEN_STORING = /_sword$|_axe$|_pickaxe$|_shovel$|_hoe$|^shield$|^bow$|^crossbow$|^trident$|^mace$|_helmet$|_chestplate$|_leggings$|_boots$|^torch$|^fishing_rod$/
+
+/** Plain ground and rock: what anyone digs aside to get at the block behind it. */
+const GROUND = /^(dirt|coarse_dirt|rooted_dirt|grass_block|podzol|mycelium|mud|moss_block|clay|sand|red_sand|gravel|snow|snow_block|stone|andesite|diorite|granite|calcite|tuff|deepslate|dripstone_block|netherrack|basalt|blackstone|soul_sand|soul_soil|end_stone)$/
+/** Is the block within `reach` of its eyes? */
+const near = (bot, pos, reach) => bot.entity.position.offset(0, 1.62, 0).distanceTo(pos.offset(0.5, 0.5, 0.5)) <= reach
 
 /** Report if the item we were holding broke during an action. */
 function describeToolBreak (ctx, before) {
@@ -1118,6 +1130,19 @@ const ACTIONS = {
 
           // Walk until a face of the block is in reach with a clear line to it (the crosshair can land on it).
           let walked = false
+          // Right beside it with only some ground in the way (dirt on the stone it wants): dig that off, like anyone
+          // would. The route planner counts only what is in view now and would look for a way round it.
+          for (let i = 0; i < 2 && mined < count && !clickableFace(bot, block); i++) {
+            const inWay = near(bot, pos, 4) ? obstacle(bot, block) : null
+            if (!inWay || !GROUND.test(inWay.name) || !near(bot, inWay.position, 4) || (ctx.config.behavior.noGrief && looksPlayerBuilt(bot, inWay))) break
+            if (inWay.position.y < bot.entity.position.y - 0.5 && Math.hypot(inWay.position.x + 0.5 - bot.entity.position.x, inWay.position.z + 0.5 - bot.entity.position.z) < 0.8) break // its own footing
+            if (inWay.harvestTools && !bot.inventory.items().some((i) => inWay.canHarvest(i.type))) break
+            if (ctx.foresee?.dig(inWay.position, { asked: Boolean(task) })?.stop) break
+            await equipToolFor(ctx, inWay)
+            await digWithAbort(ctx, inWay)
+            if (ids.includes(inWay.type)) mined++
+          }
+          if (mined >= count) { if (ctx.config.behavior.autoCollectDrops) await collectNearbyDrops(ctx, pos, 4, 4000).catch(() => {}); break }
           if (!clickableFace(bot, block)) {
             const dist = bot.entity.position.distanceTo(pos)
             walked = true
@@ -1670,35 +1695,47 @@ const ACTIONS = {
           : new ActionError('NO_FURNACE', 'No furnace nearby and none you know of. Craft one from 8 cobblestone (obtainItem furnace) and smeltItem again: it puts it down.')
       }
       let collected = 0
+      let cold = ''
       try {
+        // Feed the fire for `left` more items; false when there is nothing left to burn.
+        const stoke = async (left, except) => {
+          const fuel = pickFuel(furnace, except)
+          if (!fuel) return false
+          await furnace.putFuel(fuel.type, null, Math.min(fuel.count, Math.max(1, Math.ceil(left / perFuel(fuel.name)))))
+          return true
+        }
         if (furnace.outputItem()) { collected += furnace.outputItem().count; await furnace.takeOutput() }
         const input = findInventoryItem(bot, itemName)
         if (input) {
           const n = Math.min(count, inventorySummary(bot)[input.name] || 0)
-          if (!furnace.fuelItem() || furnace.fuel < 0.2) {
-            const fuel = bot.inventory.items().find((i) => FUELS.includes(i.name)) ||
-              bot.inventory.items().find((i) => /_planks$|_log$|^stick$/.test(i.name) && i.name !== input.name)
-            if (!fuel) throw new ActionError('NO_FUEL', 'No fuel (coal, charcoal, planks or logs) in inventory.')
-            const perUnit = FUEL_ITEMS_PER_UNIT[fuel.name] ?? (fuel.name === 'stick' ? 0.5 : 1.5)
-            await furnace.putFuel(fuel.type, null, Math.min(fuel.count, Math.max(1, Math.ceil(n / perUnit))))
-          }
+          if (!furnace.fuelItem() && !await stoke(n, input.name) && !(furnace.fuel > 0)) throw new ActionError('NO_FUEL', 'No fuel (coal, charcoal, planks or logs) in inventory.')
           await furnace.putInput(input.type, null, n)
         } else if (!collected && !furnace.inputItem()) {
           throw new ActionError('MISSING_ITEM', `No "${itemName}" in inventory to smelt.`)
         }
         // Each item takes ~10s; collect as they finish.
         const end = Date.now() + waitSeconds * 1000
+        let out = 0 // seconds without a fire
         while (Date.now() < end && (furnace.inputItem() || furnace.outputItem())) {
           await abortableSleep(1000, signal)
-          const out = furnace.outputItem()
-          if (out) { collected += out.count; await furnace.takeOutput() }
+          const done = furnace.outputItem()
+          if (done) { collected += done.count; await furnace.takeOutput() }
+          const rest = furnace.inputItem()
+          out = rest && !furnace.fuelItem() && !(furnace.fuel > 0) ? out + 1 : 0
+          if (out < 2) continue
+          // The fire is out with things still in there: more fuel, or take them back rather than wait at a cold furnace.
+          out = 0
+          if (await stoke(rest.count, rest.name)) continue
+          cold = ` The fire went out and there is nothing left to burn: took the other ${rest.count} ${rest.name} back. Get fuel (coal, planks or logs).`
+          await furnace.takeInput()
+          break
         }
         // Its own things left working in a furnace that isn't its own: what comes out later is still its own.
         if (!mine) ctx.places?.usingStation?.(block.position, dim, Boolean(furnace.inputItem() || furnace.outputItem()))
       } finally {
         furnace.close()
       }
-      return `Collected ${collected} smelted item(s).${collected < count ? ' The furnace is still working on the rest.' : ''}`
+      return `Collected ${collected} smelted item(s).${cold || (collected < count ? ' The furnace is still working on the rest.' : '')}`
     }
   },
 
