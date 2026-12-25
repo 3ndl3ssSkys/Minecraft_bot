@@ -413,9 +413,11 @@ function durabilityLeft (item) {
  *     change as a failure),
  *   - translation of pathfinder results into ActionError codes.
  */
-async function gotoGoal (ctx, goal, { timeoutMs = 30000, stuckMs = 8000, label = 'destination', dynamic = false, emergency = undefined } = {}) {
+async function gotoGoal (ctx, goal, { timeoutMs = 30000, stuckMs = 8000, label = 'destination', dynamic = false, emergency = undefined, thinkMs = null, until = null } = {}) {
   const { bot, signal } = ctx
   throwIfAborted(signal)
+  const patience = bot.pathfinder.thinkTimeout
+  if (thinkMs) bot.pathfinder.thinkTimeout = Math.min(patience || Infinity, thinkMs)
   // Which of its blocks may go down on the way (spare ones freely, saved ones only when something is after it).
   try { ctx.scaffold?.({ emergency }) } catch { /* keep the last policy */ }
   // Sitting on something: far from a fixed place and steering, it rides there; otherwise it gets off to walk.
@@ -425,7 +427,7 @@ async function gotoGoal (ctx, goal, { timeoutMs = 30000, stuckMs = 8000, label =
     if (goal.isEnd(bot.entity.position.floored())) return 0
   }
 
-  let timer, stuckTimer, onAbort, offPause
+  let timer, stuckTimer, onAbort, offPause, untilTimer
   let lastPos = bot.entity.position.clone()
   let lastMoveAt = Date.now()
   let paused = false
@@ -449,6 +451,7 @@ async function gotoGoal (ctx, goal, { timeoutMs = 30000, stuckMs = 8000, label =
 
     onAbort = () => reject(abortError(signal))
     signal?.addEventListener('abort', onAbort, { once: true })
+    if (until) untilTimer = setInterval(() => { if (until()) resolve() }, 100) // no need to go there any more
 
     on('goal_reached', () => { if (!paused) resolve() })
     on('path_update', (r) => {
@@ -480,8 +483,10 @@ async function gotoGoal (ctx, goal, { timeoutMs = 30000, stuckMs = 8000, label =
   try {
     await done
   } finally {
+    if (thinkMs) bot.pathfinder.thinkTimeout = patience
     clearTimeout(timer)
     clearInterval(stuckTimer)
+    clearInterval(untilTimer)
     signal?.removeEventListener('abort', onAbort)
     offPause?.()
     for (const [ev, fn] of listeners) bot.removeListener(ev, fn)
@@ -1084,7 +1089,8 @@ const ACTIONS = {
             walked = true
             try {
               if (sunken(bot, block) && await diveFor(ctx, block, block.name)) { /* down beside it */ } else await gotoGoal(ctx, new goals.GoalLookAtBlock(pos, bot.world, { reach: 4 }), {
-                timeoutMs: travelTimeout(ctx, dist), label: `${block.name} at ${fmtPos(pos)}`
+                // Close by, it sees soon enough whether it can get at it: a log too high up isn't worth ten seconds of planning.
+                timeoutMs: travelTimeout(ctx, dist), label: `${block.name} at ${fmtPos(pos)}`, thinkMs: 1200 + 150 * dist
               })
             } catch (err) {
               // Under water the walking planner stays at the top: swim over it and dive (swim.js).
@@ -2262,7 +2268,17 @@ async function digWithAbort (ctx, block, face = null) {
   }
 }
 
-/** Walk over item entities near `center`. Returns how many we reached. */
+/** Close enough that it comes to it by itself? */
+const inPickupReach = (bot, e) => {
+  const p = bot.entity.position
+  return Math.abs(e.position.x - p.x) < 1.25 && Math.abs(e.position.z - p.z) < 1.25 && e.position.y > p.y - 0.7 && e.position.y < p.y + 2.2
+}
+
+/**
+ * Pick up what lies near `center`. Returns how many things it got (or got to). A fresh drop is still falling and can't
+ * be picked up for half a second: it waits for that where it stands, walks only to what is out of reach, and stops
+ * walking the moment the thing is gone (picked up on the way, or by somebody else).
+ */
 async function collectNearbyDrops (ctx, center, radius, budgetMs, filter = () => true) {
   const { bot, signal } = ctx
   const end = Date.now() + budgetMs
@@ -2276,10 +2292,18 @@ async function collectNearbyDrops (ctx, center, radius, budgetMs, filter = () =>
       .sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position))[0]
     if (!drop) break
     visited.add(drop.id)
+    const gone = () => !bot.entities[drop.id] || drop.isValid === false
     try {
-      await gotoGoal(ctx, new goals.GoalBlock(Math.floor(drop.position.x), Math.floor(drop.position.y), Math.floor(drop.position.z)), {
-        timeoutMs: Math.min(8000, Math.max(1000, end - Date.now())), stuckMs: 3000, label: 'dropped item'
-      })
+      for (let y = null, i = 0; i < 10 && !gone() && y !== drop.position.y; i++) { y = drop.position.y; await abortableSleep(100, signal) }
+      if (!gone() && inPickupReach(bot, drop)) for (let i = 0; i < 7 && !gone(); i++) await abortableSleep(100, signal)
+      if (!gone()) {
+        const p = drop.position
+        const far = p.distanceTo(bot.entity.position)
+        await gotoGoal(ctx, new goals.GoalNear(Math.floor(p.x), Math.floor(p.y + 0.1), Math.floor(p.z), inPickupReach(bot, drop) ? 0 : 1), {
+          timeoutMs: Math.min(8000, Math.max(1000, end - Date.now())), stuckMs: 3000, label: 'dropped item', thinkMs: 900 + 120 * far, until: () => gone() || p.distanceTo(drop.position) > 2
+        })
+        for (let i = 0; i < 4 && !gone(); i++) await abortableSleep(100, signal)
+      }
       collected++
     } catch (err) {
       if (err.code === 'ABORTED') throw err
@@ -2288,7 +2312,6 @@ async function collectNearbyDrops (ctx, center, radius, budgetMs, filter = () =>
   return collected
 }
 
-/** Small, safe body-language animations. */
 /** Taking in where it is, like anyone who just arrived: one side, the other, behind, and back. Ends when it has. */
 async function lookRound (ctx, end) {
   const { bot, signal } = ctx
@@ -2303,6 +2326,7 @@ async function lookRound (ctx, end) {
   return 'Had a look around.'
 }
 
+/** Small, safe body-language animations. */
 async function performGesture (bot, gesture, signal) {
   const yaw = bot.entity.yaw
   const pitch = bot.entity.pitch

@@ -14,6 +14,7 @@
  *                  the one before it (footsteps on stone as a pressure plate). Checked against the lists the server
  *                  prints itself (test/tools/README.md).
  *   getting off    it never noticed that a rider had left a boat or a horse (watchPassengers).
+ *   blocks         Every look at a block built all of it (quickBlocks).
  *   boats          its physics fell through them (solidBoats).
  */
 
@@ -115,11 +116,54 @@ function withHulls (world, boats) {
   }
 }
 
+/**
+ * Blocks that cost little to look at. The library builds a whole block for every look: its properties, its biome, its
+ * light, what a chest there holds. Planning one route takes hundreds of thousands of looks, and all of that was a
+ * third of the bot's time while it played. Here all blocks of one state share one, and light, biome and contents are
+ * worked out when somebody asks for them.
+ */
+function quickBlocks (Chunk, Block) {
+  const P = Chunk?.prototype
+  if (!P?.getBlock || P._quick || !['getBlockStateId', 'getBiome', 'getBlockLight', 'getSkyLight', 'getBlockEntity'].every((k) => typeof P[k] === 'function')) return Chunk
+  const at = (b) => ({ x: b._x, y: b._y, z: b._z })
+  const late = (name, read) => ({
+    configurable: true,
+    enumerable: true,
+    get () { return read(this._chunk, at(this)) },
+    set (value) { Object.defineProperty(this, name, { value, writable: true, configurable: true, enumerable: true }) }
+  })
+  const parts = {
+    light: late('light', (c, p) => c.getBlockLight(p)),
+    skyLight: late('skyLight', (c, p) => c.getSkyLight(p)),
+    biome: late('biome', (c, p) => Block.fromStateId(0, c.getBiome(p)).biome),
+    entity: late('entity', (c, p) => c.getBlockEntity(p))
+  }
+  const states = new Map()
+  P.getBlock = function (pos) {
+    const id = this.getBlockStateId(pos)
+    let kind = states.get(id)
+    if (!kind) states.set(id, kind = Object.create(Block.fromStateId(id, 0), parts))
+    const b = Object.create(kind)
+    b._chunk = this; b._x = pos.x; b._y = pos.y; b._z = pos.z
+    b.position = null
+    return b
+  }
+  P._quick = true
+  return Chunk
+}
+
 let done = false
-/** Hand the repaired item class to everyone who asks the library for one from now on. */
+/** Hand the repaired classes to everyone who asks the library for one from now on. */
 function install () {
   if (done) return
   done = true
+  const chunkFile = require.resolve('prismarine-chunk')
+  const chunkLoader = require('prismarine-chunk')
+  require.cache[chunkFile].exports = Object.assign((version) => {
+    const registry = typeof version === 'string' ? require('prismarine-registry')(version) : version
+    const Chunk = chunkLoader(registry)
+    try { return registry.type === 'bedrock' ? Chunk : quickBlocks(Chunk, require('prismarine-block')(registry)) } catch { return Chunk }
+  }, chunkLoader)
   const file = require.resolve('prismarine-item')
   const loader = require('prismarine-item')
   const repaired = (version) => {
@@ -146,4 +190,4 @@ function bestTool (bot, block) {
   return best
 }
 
-module.exports = { install, watchPassengers, solidBoats, withHulls, repairRegistry, repairItem, enchantsOf, bestTool }
+module.exports = { install, quickBlocks, watchPassengers, solidBoats, withHulls, repairRegistry, repairItem, enchantsOf, bestTool }

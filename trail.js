@@ -18,6 +18,9 @@
  * Saved inside `places`, packed small. At most MAX_NODES points: the oldest detours go first.
  */
 
+const { scout, stairway } = require('./scout')
+
+const STEEP = 10 // this far up or down, the way is looked for on foot first (scout.js)
 const LEG = 24 // a straight stretch gets a point this often
 const BEND = 1.6 // off the straight line by this much: it turned
 const ON = 2.5 // this close to a known way (and about as high) is on it
@@ -397,7 +400,7 @@ function worthIt (route, from, to, { underground = false } = {}) {
  * (one long route over land that isn't loaded can't be planned). Returns { left, along, legs }: blocks still to go
  * (0 = there), whether it retraced a known way.
  */
-async function travel (ctx, target, { range = 2, trail, dim, underground = false, route = null, budgetMs = 150000, helpers }) {
+async function travel (ctx, target, { range = 2, trail, dim, underground = false, route = null, budgetMs = 150000, inside = 22, helpers }) {
   const { bot, signal } = ctx
   const { gotoGoal, goals, ActionError, throwIfAborted } = helpers
   const me = () => bot.entity.position
@@ -416,7 +419,7 @@ async function travel (ctx, target, { range = 2, trail, dim, underground = false
     let goal
     let far
     if (points && i < points.length) {
-      const k = nextLeg(points, i, me())
+      const k = nextLeg(points, i, me(), { inside })
       const p = points[k]
       const last = k === points.length - 1
       far = dist(me(), p)
@@ -459,7 +462,39 @@ async function walkTo (ctx, goal, target, { timeoutMs, label, range = 2 }, helpe
       return
     }
   }
+  if (Number.isFinite(target.y) && Math.abs(target.y - here.y) >= STEEP && dist(here, target) < 160 && await upOrDown(ctx, target, { label, range }, helpers)) return
   await helpers.gotoGoal(ctx, goal, { timeoutMs, label })
+}
+
+/**
+ * Somewhere far below or above that it has no known way to. On foot through the cave when there is a way (scout.js),
+ * otherwise by a staircase through the rock. Returns false when it is already there or this is no help.
+ */
+async function upOrDown (ctx, target, { label, range }, helpers) {
+  const { bot, signal } = ctx
+  const legs = (points, inside) => travel(ctx, target, { range, trail: null, dim: null, route: { points, length: points.length }, inside, helpers: { ...helpers, label } })
+  for (let tries = 0; tries < 3; tries++) {
+    helpers.throwIfAborted(signal)
+    const here = bot.entity.position.clone()
+    if (dist(here, target) <= range + 1) return true
+    if (Math.abs(target.y - here.y) < 5) return false // near enough in height: the ordinary planner does the rest
+    const way = await scout(bot, target, { range: Math.max(1.5, range), signal })
+    helpers.throwIfAborted(signal)
+    if (!way) break
+    ctx.log?.debug?.(`a way on foot to ${label}: ${way.length} steps (${Math.round(dist(here, target))} blocks straight)`)
+    try {
+      const how = await legs(way.map((p) => ({ ...p, sky: false })), 11)
+      if (how.left <= 0) return true
+    } catch (err) {
+      if (!['NO_PATH', 'STUCK', 'PATH_TIMEOUT'].includes(err.code)) throw err
+    }
+    if (dist(here, bot.entity.position) < 6) break // it isn't getting anywhere this way
+  }
+  const here = bot.entity.position
+  if (Math.abs(target.y - here.y) < STEEP) return false
+  if (!bot.inventory.items().some((i) => /_pickaxe$/.test(i.name))) throw new helpers.ActionError('NO_PATH', `There is no way to ${label} on foot (${Math.round(Math.abs(target.y - here.y))} blocks ${target.y < here.y ? 'down' : 'up'}): it takes a pickaxe to dig there.`)
+  const how = await legs(stairway(here, target), 9)
+  return how.left <= 0
 }
 
 /**
