@@ -26,6 +26,10 @@ assert.equal(parse('when i log back on tell me what you did').when.type, 'join')
 // not requests for later
 for (const t of ['what are you doing later', 'see you later', 'come here', 'bring me 10 iron', 'good night', 'do you have food']) assert.equal(parse(t), null, t)
 
+// what they will do themselves is a promise, not a job
+for (const t of ["i'll bring you a diamond in 5 min", 'ill give u some iron later', 'im gonna give you wood when i get back', 'yeah i will help you tomorrow']) assert.equal(parse(t), null, t)
+assert.equal(parse('bring me a diamond in 5 min').when.type, 'at')
+
 // As a request the task code understands.
 const req = (t) => S.requestOf(parse(t), { from: 'Sam', findItem })
 assert.deepEqual((({ kind, item, count, target, effort, valuable }) => ({ kind, item, count, target, effort, valuable }))(req('when u get some iron can u bring me 10')),

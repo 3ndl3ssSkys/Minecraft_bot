@@ -199,6 +199,14 @@ console.log('pulling out what matters ok')
   obtainResult(o, { name: 'takeItems', args: step.args }, { ok: false, code: 'NOT_FOUND', message: 'empty' })
   assert.equal(o.fails, 0)
   assert.notEqual(obtainMove(o, c).step.name, 'takeItems')
+  // "Any log" (the step's word is just "log"): the logs in its chest will do, and so will planks.
+  for (const wood of ['oak_log', 'birch_planks']) {
+    containers.records['1,64,1'] = { ...at(1, 64, 1), dim: D, contents: { [wood]: 12 }, placedByMe: true, lastSeen: Date.now() }
+    const first = obtainMove(newJob('wooden_pickaxe', 1, { now: 1000 }), { ...c, inv: {}, near: {} }).step
+    assert.deepEqual([first.name, first.args.itemName], ['takeItems', wood])
+    assert.equal(obtainMove(newJob('wooden_pickaxe', 1, { now: 1000 }), { ...c, inv: {}, near: { oak_log: { distance: 12 } } }).step.name, 'mineBlock', 'a tree in sight beats the walk')
+    delete containers.records['1,64,1']
+  }
   // Nothing in it for this job; a tree right here beats a walk for logs.
   assert.notEqual(obtainMove(newJob('white_wool', 1, { now: 1000 }), { ...c, near: {} }).step.name, 'takeItems')
   // Given away or lent out: stays there.
@@ -206,6 +214,47 @@ console.log('pulling out what matters ok')
   assert.equal(containers.holding((n) => n === 'iron_ingot', v.me, D).length, 0)
   delete containers.records['19,64,22'].use
   console.log('chests first ok')
+}
+
+// ---- A question is not a job (a real small model calls them requests) ----
+{
+  const slang = require(path.join(__dirname, '..', 'slang.js'))
+  const asks = (t) => requests.isQuestion(slang.plain(t))
+  for (const t of ['where is your furnace', 'got any iron', 'whose chest is that', 'what have you dug', 'do you know a village', 'yo wya', 'have you got any dias', 'any iron on you', 'did you see any diamonds', 'how many logs do you have', 'are you mining']) assert.equal(asks(t), true, t)
+  for (const t of ['can i have some iron', 'can you get me iron', 'got any iron i can have? i need some', 'get me some iron', 'could u bring me wood', 'what if you build a house', 'how about we go mining', 'why dont you come here', 'where are you, come here', 'do you want to follow me', 'show me where your furnace is', 'got any spare iron', 'come here']) assert.equal(asks(t), false, t)
+  // The form a reply is written on has only the parts the words could hold.
+  const { analysisSchema } = lib('index.js')
+  const parts = (t) => ['request', 'rule', 'promise'].filter((k) => k in analysisSchema(slang.plain(t)).properties)
+  assert.deepEqual(parts('where is your furnace'), [])
+  assert.deepEqual(parts('can you get me some iron'), ['request'])
+  assert.deepEqual(parts("don't break my chest"), ['request', 'rule'])
+  assert.deepEqual(parts("i'll bring you a diamond"), ['request', 'promise'])
+  assert.ok(analysisSchema('hi').required.every((k) => k in analysisSchema('hi').properties))
+  console.log('questions ok')
+}
+
+// ---- What the question is about is said once ----
+{
+  const q = new Places({}, () => 1)
+  q.onOthers('Alex', 'chest', at(12, 64, 5), D)
+  const records = { '12,64,5': { ...at(12, 64, 5), dim: D, contents: { bread: 3 }, lastSeen: Date.now(), classification: { kind: 'unknown', label: 'a chest', reasons: [] } } }
+  const containers = new ContainerIntel({ config: { behavior: {} }, bot: { game: { dimension: D } } }, { records })
+  const lines = recall.forChat({ places: q, containers, dim: D, me: at(20, 64, 5), coords: true, speaker: 'Sam', speakerPos: at(13, 64, 5) }, 'whose chest is that')
+  assert.match(lines[0], /^the chest here: Alex put it there/)
+  assert.ok(!lines.slice(1).some((l) => /12 64 5/.test(l)), lines.join(' | '))
+  // Nothing it knows of near them: not its own chest far away instead.
+  const none = recall.forChat({ places: new Places({}, () => 1), containers, dim: D, me: at(20, 64, 5), coords: true, speaker: 'Sam', speakerPos: at(90, 64, 5) }, 'whose chest is that')
+  assert.match(none[0], /^Sam means a chest near them/)
+  // What lies in its own chest may be said, as long as it says so.
+  containers.records['1,64,1'] = { ...at(1, 64, 1), dim: D, contents: { iron_ingot: 14 }, placedByMe: true, lastSeen: Date.now() }
+  const registry = require('minecraft-data')('1.20.4')
+  const issues = (t) => chatcontext.groundingIssues(registry, t, { inventory: { oak_log: 9 }, stored: containers.stored(), coords: at(0, 0, 0) })
+  assert.deepEqual(issues('yeah got 14 iron ingots in my chest at home'), [])
+  assert.deepEqual(issues("that's mine, got 14 iron ingots in it"), [])
+  assert.match(issues('got 14 iron ingots')[0], /it's in your chest \(14\)/)
+  assert.match(issues('got 64 iron ingots in my chest')[0], /holds 14/)
+  assert.match(issues('i got 5 diamonds')[0], /don't carry any diamond/)
+  console.log('said once ok')
 }
 
 // ---- Asked to go back, or to lead them out ----

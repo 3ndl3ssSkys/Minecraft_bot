@@ -288,6 +288,13 @@ class ContainerIntel {
     return out.sort((a, b) => a.distance - b.distance)
   }
 
+  /** Everything in its own chests, summed up: { iron_ingot: 14 }. */
+  stored () {
+    const out = {}
+    for (const r of Object.values(this.records)) if (r.placedByMe && r.contents && !['share', 'borrow'].includes(r.use)) for (const [n, c] of Object.entries(r.contents)) out[n] = (out[n] || 0) + c
+    return out
+  }
+
   /** It isn't there any more. */
   gone (pos) { delete this.records[key(pos)] }
 

@@ -1741,6 +1741,51 @@ The hits were played into the bot (flying-squid has no PvP damage). "Stop" was n
 
 **Next for the user:** `git pull`, `npm start`. Place something in sight of it and ask "who built that". Take it into a cave and say "lead me out". Send the console output with the model and the level.
 
+## 59. Testing what was never tested: caves, a real model, chests
+
+**The user asked:** "test the untested ones too, like caves and chests"
+
+### Caves with water and ladders (live on flying-squid 1.16.5)
+
+A dug cave with stairs, a corner, a 7-block ladder shaft, water in the floor and a room (`test/tools/harness.js cave`).
+
+| Leg | Before | Now |
+| --- | --- | --- |
+| Down the ladder shaft | 6.5–20 s, or stuck | 2.6–2.9 s |
+| Through the water and out at the bank | stuck | 3.7–3.9 s |
+| The way out, by its own trail | not reached | 11.5–11.6 s |
+| Back in | not reached | 7.6–8.3 s |
+
+- **Ladders** (`climb.js`, new): the route library puts its points inside the ladder block, where the body can't go, and one block too high. Points now lie beside the ladder; the bot lets go to slide down, jumps to climb, and steps off at the top.
+- **Out of water under a low roof** (`swim.js`): hopping out needs headroom. In a tunnel it hit its head for ever. It now sinks a little first, then hops.
+- **Leading a player out** works, and at the end it looks back and waits until they are there (`guide.js`).
+- A tunnel flooded to the ceiling is still not walked through (the route planner doesn't plan under water); going back out from there works.
+
+### A real model (`qwen3:4b-instruct`, the one on the user's PC)
+
+Run on the cloud machine's processor, about 100 s an answer; the user's graphics card is far faster. The facts it was given were right, and what it did with them was not:
+
+| The user's line | What went wrong | Now |
+| --- | --- | --- |
+| "got any iron" | "nah, i don't have any iron ingots yet", with 14 in its chest | "yes, i have 14 iron ingots in my chest at ..." |
+| "can i have some iron" | refused: nothing in its pockets | "sure, i'll get some from my chest in a bit", and a task to do so |
+| "where is your furnace" | read as a job; the reply was made up ("right there, just past the tree") | the real place |
+| "whose chest is that" | gave its own chest 40 blocks away | it looks at what stands near the speaker; when it knows nothing there it says so or asks |
+| "dont break my chest" | "got it", and forgot it | noted as a rule (`etiquette.ruleFromText`) |
+| "ill bring you a diamond in 5 min" | taken as an order for later | a promise |
+
+- **Shorter replies:** a small model fills in every field it is offered. `request`, `rule` and `promise` are now only on the form when the words could hold one (`analysisSchema`): 96 tokens instead of 214 for the same answer. On this machine's processor that was 21 s instead of 76–92 s (part of that is a better cached prompt).
+
+### Found by letting it decide by itself
+
+- It walked off to look for trees with 12 logs in its chest: the job says "any log", the chest check only knew exact kinds.
+- After walking to a new place it refused to look for trees there, because that had "failed twice just now" at the old place (`commonsense.js`). It skipped every other place it came to.
+- A failed craft sent it exploring; now it stops and says so. A pickaxe "in the off hand" goes in the hand.
+
+### Not checked yet
+
+- The vanilla 26.1 server: `test/tools/vanilla.js` runs the real bot on Mojang's `server.jar` and compares with the server's own data (chests, signs, crafting, furnace, bed, caves, swimming, doors, fights, hiding, farming, riding, portal, enchanting, brewing, trading).
+
 ## Where it stands now
 
 **Next for the user:**

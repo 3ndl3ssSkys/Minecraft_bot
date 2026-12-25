@@ -209,8 +209,8 @@ const kindOf = (c) => (c.contents ? `chest|${c.got ? c.pos.x + ',' + c.pos.z : '
 /**
  * The lines for a prompt. Returns { lines, else: "names of what else it knows", n: how many places were weighed }.
  */
-function pick (v, { max = 5, chars = 420, min = 0.4, rest = true, n = needs(v) } = {}) {
-  const all = known(v).map((c) => ({ c, s: score(c, n, v) })).sort((a, b) => b.s - a.s)
+function pick (v, { max = 5, chars = 420, min = 0.4, rest = true, n = needs(v), without = [] } = {}) {
+  const all = known(v).filter((c) => !without.some((w) => c.pos && flat(w, c.pos) < 1.5 && Math.abs((w.y ?? 0) - (c.pos.y ?? w.y ?? 0)) < 2)).map((c) => ({ c, s: score(c, n, v) })).sort((a, b) => b.s - a.s)
   // The best of each kind; nearly equal kinds always in the same order, so a few steps don't shuffle the lines.
   const seen = new Set()
   const best = all.filter((x) => x.s >= min && !seen.has(kindOf(x.c)) && seen.add(kindOf(x.c)))
@@ -255,7 +255,7 @@ function lookup (v, text, { max = 8 } = {}) {
 }
 
 /** Who built, placed or dug what, for a question: by someone, of something, or right where they stand. */
-function worksFor (v, text, max = 3) {
+function worksFor (v, text, max = 3, at = []) {
   const q = low(text)
   const p = v.places
   const now = v.now || Date.now()
@@ -270,9 +270,12 @@ function worksFor (v, text, max = 3) {
   if (here) {
     // Right where they stand: the thing or the work nearest to them, whoever's it is.
     const t = p.landmarks.things.filter((x) => x.dim === v.dim && Math.hypot(x.x - here.x, x.y - here.y, x.z - here.z) <= 8).sort((a, b) => flat(a, here) - flat(b, here))[0]
+    if (t) at.push(t)
     if (t) out.push(`the ${nice(t.name)} here${t.label ? ` ("${t.label}")` : ''}: ${t.by === undefined || t.by === 'me' ? 'you put it there' : t.by ? `${t.by} put it there` : "you don't know who put it there"}, ${agoWords(now - (t.put || t.at))}`)
     const w = hw.works.filter((x) => x.dim === v.dim && here.x >= x.a[0] - 6 && here.x <= x.b[0] + 6 && here.z >= x.a[2] - 6 && here.z <= x.b[2] + 6).sort((a, b) => b.last - a.last)[0]
     if (w) out.push(hw.line(w, 'right here', agoWords(now - w.last)))
+    const named = /\b(chest|barrel|furnace|bed|house|sign|table|door|wall|farm|tower|bridge)\b/.exec(q)?.[1]
+    if (named && !out.some((l) => l.includes(named))) out.push(`${v.speaker || 'they'} mean${v.speaker ? 's' : ''} a ${named} near them, and you know nothing about one there: say so or ask which`)
   }
   if (who || !here) {
     // What was asked about (a wall, planks) when there is such a thing, else whatever they did.
@@ -309,9 +312,11 @@ const WHO_DID = /\b(who|whos|whose)\b.*\b(built|build|made|placed|put|dug|chest|
 
 /** The memory lines for a reply: what the message is about, and who did what when it asks that. */
 function forChat (v, text, { max = 4 } = {}) {
-  const works = WHO_DID.test(low(text)) ? worksFor(v, text, 3) : BEEN.test(low(text)) ? beenLines(v) : []
+  const at = [] // the thing the question is about: said once, not again as "a chest: 16 32 29"
+  const works = WHO_DID.test(low(text)) ? worksFor(v, text, 3, at) : BEEN.test(low(text)) ? beenLines(v) : []
+  if (works.length === 1 && /near them, and you know nothing/.test(works[0])) return works // its own things elsewhere would only mislead
   // The works were the question: next to them only what fits it well.
-  const { lines } = pick({ ...v, text }, { max: Math.max(1, max - works.length), chars: 360, min: works.length ? 1 : 0.5, rest: false })
+  const { lines } = pick({ ...v, text }, { max: Math.max(1, max - works.length), chars: 360, min: works.length ? 1 : 0.5, rest: false, without: at })
   const about = new Set(works.map((l) => l.split(':')[0]))
   return [...works, ...lines.filter((l) => !about.has(l.split(':')[0]))]
 }

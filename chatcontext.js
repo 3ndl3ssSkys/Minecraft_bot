@@ -89,7 +89,7 @@ function factsBlock (v = {}) {
   const sp = v.speaker
   if (sp) {
     const where = sp.distance !== undefined ? `${Math.round(sp.distance)} blocks ${sp.direction || 'away'}${sp.visible === false ? ', out of sight' : ''}` : 'not nearby (you can\'t see them)'
-    lines.push(`${sp.name}: ${where}${sp.holding ? `, holding ${sp.holding.replace(/_/g, ' ')}` : ''}${sp.activity ? `, ${sp.activity}` : ''}.`)
+    lines.push(`${sp.name}: ${where}${sp.holding && !/holding/.test(sp.activity || '') ? `, holding ${sp.holding.replace(/_/g, ' ')}` : ''}${sp.activity ? `, ${sp.activity}` : ''}.`)
   }
   for (const o of (v.others || []).slice(0, 3)) if (o.activity) lines.push(`${o.name} is ${o.activity}.`)
   const inv = Object.entries(v.inventory || {}).sort((a, b) => b[1] - a[1]).slice(0, 20).map(([n, c]) => `${c} ${n.replace(/_/g, ' ')}`)
@@ -163,7 +163,14 @@ function groundingIssues (registry, reply, view = {}) {
     let what = null
     if (items.length) { what = items[0].name.replace(/_/g, ' '); have = inv[items[0].name] || 0 } else if (word) { what = word; have = count(MATERIAL[word] || MATERIAL[word.replace(/s$/, '')]) } else if (FOOD_WORD.test(phrase)) { what = 'food'; have = [...(view.foods || [])].reduce((a, n) => a + (inv[n] || 0), 0) }
     if (have === null) continue
-    if (have === 0) issues.push(`you don't carry any ${what}`)
+    // "14 iron ingots in my chest" is no lie when that is where they are.
+    const stored = items.length ? (view.stored || {})[items[0].name] || 0 : 0
+    if (stored > 0 && stated > have && /\b(chests?|barrel|stash|storage|stored|at home|base|in it|in there|over there)\b/.test(String(reply).toLowerCase())) {
+      if (stated - stored >= 2) issues.push(`your chest holds ${stored} ${what}, not ${stated}`)
+      continue
+    }
+    if (have === 0 && stored > 0) issues.push(`you don't carry any ${what}, it's in your chest (${stored})`)
+    else if (have === 0) issues.push(`you don't carry any ${what}`)
     else if (stated > have && stated - have >= 2) issues.push(`you carry ${have} ${what}, not ${stated}`)
   }
   if (!view.coords && /(-?\d{2,6})[ ,]+(-?\d{1,3})[ ,]+(-?\d{2,6})/.test(reply || '')) issues.push("you don't know any coordinates (give directions and distances instead)")

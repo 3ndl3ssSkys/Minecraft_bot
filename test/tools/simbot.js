@@ -15,7 +15,8 @@ function makeWorld (cells = {}) {
     getBlock (pos) {
       const x = Math.floor(pos.x); const y = Math.floor(pos.y); const z = Math.floor(pos.z)
       const name = cells[key(x, y, z)] || 'air'
-      const b = new Block(mcData.blocksByName[name].id, 0, 0)
+      const m = /^(\w+)\[(.+)\]$/.exec(name) // "ladder[facing=north]"
+      const b = m ? Block.fromProperties(m[1], Object.fromEntries(m[2].split(',').map((kv) => { const [k, v] = kv.split('='); return [k, v === 'true' ? true : v === 'false' ? false : v] })), 0) : new Block(mcData.blocksByName[name].id, 0, 0)
       b.position = new Vec3(x, y, z)
       return b
     }

@@ -170,7 +170,7 @@ async function craftVerified (ctx, recipe, count, table) {
     await craftByHand(ctx, recipe, short(), table)
     await returnGrid(ctx)
   }
-  if (made() <= 0) throw failure || new Error(`the server didn't make any ${name}`)
+  if (made() <= 0) throw new ActionError('CRAFT_FAILED', `The server didn't make any ${name.replace(/_/g, ' ')}${failure ? ` (${failure.message.replace(/^Error: /, '')})` : ''}. What it needed is still in your pockets.`)
   return made()
 }
 
@@ -1175,6 +1175,8 @@ const ACTIONS = {
       if (!dest) dest = ARMOR_SLOTS.find(([re]) => re.test(item.name))?.[1] || 'hand'
       const valid = ['hand', 'off-hand', 'head', 'torso', 'legs', 'feet']
       if (!valid.includes(dest)) throw new ActionError('INVALID_ARGS', `destination must be one of ${valid.join(', ')}.`)
+      // A tool or weapon does nothing in the off hand: whoever says so means "hold it".
+      if (dest === 'off-hand' && /_(pickaxe|axe|shovel|hoe|sword|spear)$/.test(item.name)) dest = 'hand'
       if (dest !== 'hand') await ctx.uiPause?.('equip') // armor and the off-hand go through the inventory screen
       try {
         await bot.equip(item, dest)
@@ -1507,7 +1509,7 @@ const ACTIONS = {
       try {
         made = await craftVerified(ctx, recipe, crafts, table)
       } catch (err) {
-        throw new ActionError('CRAFT_FAILED', `Crafting ${name} failed: ${err.message}`)
+        throw err instanceof ActionError ? err : new ActionError('CRAFT_FAILED', `Crafting ${name} failed: ${err.message}`)
       }
       const have = inventorySummary(bot)[name] || 0
       return `Crafted ${name} x${made}. You now have ${have}.`

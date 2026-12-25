@@ -262,9 +262,18 @@ class TaskManager {
     // Giving away our own stuff: depends on what it is and how much we have.
     if (req.kind === 'give_item') {
       const have = this.countItem(req.item)
-      if (have === 0) return verdict('refuse', 0, `you don't have any ${req.item || 'of that'}`)
+      if (have === 0) {
+        // Not in its pockets, but in a chest of its own it remembers: that is fetching it (chests come first, acquire.js).
+        const inChest = req.item && bot.entity && this.agent.containers?.holding?.((n) => n === req.item, bot.entity.position, String(bot.game?.dimension), { maxDist: 128 })[0]
+        if (!inChest) return verdict('refuse', 0, `you don't have any ${req.item || 'of that'}`)
+        req.kind = 'gather'
+        req.count = Math.min(req.count || 1, inChest.count)
+        req.minutes = Math.round((inChest.distance / 100 + 0.5) * 10) / 10
+        req.effort = effortBucket(req.minutes)
+        req.fetch = `${inChest.label}, ${Math.round(inChest.distance)} blocks away`
+      }
       if (VALUABLE_ITEMS.test(req.item)) base *= 0.45 + 0.6 * (p.generosity ?? 0.5) * liking
-      if (have < req.count) req.count = have
+      if (have && have < req.count) req.count = have
     }
     if (req.kind === 'protect' && req.target.toLowerCase() !== from.toLowerCase()) {
       const t = social.profile(req.target)

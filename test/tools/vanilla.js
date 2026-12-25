@@ -1,0 +1,436 @@
+'use strict'
+/**
+ * The real Agent on Mojang's own server, checked against what the server says (not against the bot's word).
+ *
+ *   node test/tools/vanilla.js --jar <server.jar> [--dir <empty folder>] [--port 25590] [--only chest,craft] [--list]
+ *                              [--level advanced] [--trace] [--keep]
+ *
+ * Starts the server itself (offline mode, a flat world with stone under it), talks to it through its console, and
+ * runs each check in a place of its own. For every check: what the bot reported, what the server's data says, how
+ * long it took, and how often the server put the bot back ("moved wrongly" or a position packet nobody asked for).
+ * The jar comes from Mojang (minecraft.net/download/server); running it means accepting their EULA, so the folder
+ * gets an eula.txt only with --eula. Nothing of Mojang's is part of this repository.
+ */
+const fs = require('fs')
+const os = require('os')
+const path = require('path')
+const { spawn } = require('child_process')
+const { Vec3 } = require('vec3')
+const { obtainResult } = require('../../acquire')
+
+const argv = process.argv.slice(2)
+const opt = (name, def) => { const i = argv.indexOf(`--${name}`); return i < 0 ? def : argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : true }
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const PORT = Number(opt('port', 25590))
+const NAME = 'Wanderer'
+const FEET = -1 // the flat world below: grass at -2
+const LAYERS = [['bedrock', 1], ['stone', 58], ['dirt', 3], ['grass_block', 1]]
+
+// ---- the server ----------------------------------------------------------------------------------------------------
+class Server {
+  constructor (jar, dir) { this.jar = path.resolve(jar); this.dir = dir; this.lines = []; this.waiting = [] }
+
+  async start () {
+    fs.mkdirSync(this.dir, { recursive: true })
+    const flat = JSON.stringify({ layers: LAYERS.map(([block, height]) => ({ block: `minecraft:${block}`, height })), biome: 'minecraft:plains' })
+    if (opt('eula')) fs.writeFileSync(path.join(this.dir, 'eula.txt'), 'eula=true\n')
+    fs.writeFileSync(path.join(this.dir, 'server.properties'), [
+      `server-port=${PORT}`, 'server-ip=127.0.0.1', 'online-mode=false', 'spawn-protection=0', 'difficulty=normal', 'view-distance=8', 'simulation-distance=8', 'sync-chunk-writes=false',
+      'enforce-secure-profile=false', 'allow-flight=false', 'pause-when-empty-seconds=0', 'generate-structures=false', 'spawn-monsters=true', 'level-seed=7', 'gamemode=survival',
+      ...(opt('normal') ? ['level-type=minecraft\\:normal'] : ['level-type=minecraft\\:flat', `generator-settings=${flat.replace(/:/g, '\\:')}`])
+    ].join('\n') + '\n')
+    this.proc = spawn(opt('java', 'java'), ['-Xmx2G', '-jar', this.jar, 'nogui'], { cwd: this.dir })
+    const eat = (chunk) => {
+      for (const l of String(chunk).split('\n').filter((x) => x.trim())) {
+        const text = l.replace(/^\[[^\]]*\] \[[^\]]*\]: /, '')
+        this.lines.push(text)
+        if (opt('log')) console.log('  S>', text.slice(0, 300))
+        for (const w of [...this.waiting]) { const m = w.re.exec(text); if (m) { this.waiting.splice(this.waiting.indexOf(w), 1); w.done(m) } }
+      }
+    }
+    this.proc.stdout.on('data', eat); this.proc.stderr.on('data', eat)
+    this.proc.on('exit', (code) => { this.gone = true; for (const w of this.waiting) w.done(null) })
+    if (!await this.until(/^Done \(/, 180000)) throw new Error(`the server didn't start:\n${this.lines.slice(-15).join('\n')}`)
+    for (const c of ['gamerule advance_weather false', 'gamerule spawn_mobs false', 'gamerule spawn_monsters false', 'gamerule advance_time false', 'gamerule random_tick_speed 3', 'gamerule show_death_messages true', 'weather clear', 'time set 1000']) this.cmd(c)
+  }
+
+  until (re, ms = 3000) {
+    return new Promise((resolve) => {
+      const w = { re, done: (m) => { clearTimeout(t); resolve(m) } }
+      const t = setTimeout(() => { this.waiting = this.waiting.filter((x) => x !== w); resolve(null) }, ms)
+      this.waiting.push(w)
+    })
+  }
+
+  cmd (line) { if (!this.gone) this.proc.stdin.write(line + '\n') }
+  async ask (line, re, ms = 3000) { const p = this.until(re, ms); this.cmd(line); return p }
+  async data (what) { return (await this.ask(`data get ${what}`, /(?:has the following (?:block|entity) data: (.*)|(?:Found no elements|No entity was found|The target block is not).*)$/))?.[1] ?? null }
+  set (p, name, extra = '') { this.cmd(`setblock ${Math.floor(p.x)} ${Math.floor(p.y)} ${Math.floor(p.z)} ${name}${extra}`) }
+  fill (a, b, name) { this.cmd(`fill ${a.x} ${a.y} ${a.z} ${b.x} ${b.y} ${b.z} ${name}`) }
+  async is (p, name) { return Boolean(await this.ask(`execute if block ${Math.floor(p.x)} ${Math.floor(p.y)} ${Math.floor(p.z)} ${name}`, /^Test (passed|failed)/).then((m) => m?.[1] === 'passed')) }
+  /** How many of an item the server thinks a player or a container has. */
+  async count (what, item) {
+    const d = await this.data(what)
+    let n = 0
+    for (const m of String(d || '').matchAll(/\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}/g)) if (m[1].includes(`"minecraft:${item}"`)) n += Number(/\bcount: (\d+)/.exec(m[1])?.[1] || 1)
+    return n
+  }
+
+  bag (item, who = NAME) { return this.count(`entity ${who} Inventory`, item) }
+  stop () { this.cmd('stop'); setTimeout(() => this.proc.kill('SIGKILL'), 15000).unref() }
+}
+
+const assert = (ok, text) => { if (!ok) throw new Error(text) }
+
+// ---- the checks ----------------------------------------------------------------------------------------------------
+// t: { bot, agent, srv, at (feet, floored), run(action, args), give(item, n), obtain(item, n), place(dx, dy, dz) }
+const checks = {
+  async chest (t) { // look into someone's chest, take some, put things into its own
+    const p = t.place(4, 0, 0)
+    t.srv.set(p, 'chest[facing=west]{Items:[{Slot:0b,id:"minecraft:iron_ingot",count:14},{Slot:1b,id:"minecraft:coal",count:20}]}')
+    await wait(500)
+    const seen = await t.run('inspectContainer', { x: p.x, y: p.y, z: p.z })
+    assert(/14/.test(seen) && /iron/.test(seen), `read the chest as: ${seen}`)
+    await t.run('takeItems', { itemName: 'iron_ingot', count: 5 })
+    assert(await t.srv.count(`block ${p.x} ${p.y} ${p.z} Items`, 'iron_ingot') === 9, 'the server should have 9 iron left in the chest')
+    assert(await t.srv.bag('iron_ingot') === 5, 'the server should give it 5 iron')
+    return seen
+  },
+  async stash (t) { // its own chest: put it down, fill it, and later fetch from it when a job needs the thing
+    await t.give('chest', 1); await t.give('iron_ingot', 10); await t.give('cobblestone', 70)
+    const said = await t.run('storeItems', { itemNames: 'iron_ingot, cobblestone' })
+    const rec = Object.values(t.agent.containers.records).find((r) => r.contents?.iron_ingot === 10)
+    assert(rec, `it should remember the chest with 10 iron (${said})`)
+    assert(await t.srv.count(`block ${rec.x} ${rec.y} ${rec.z} Items`, 'cobblestone') === 70, 'the server should have 70 cobblestone in it')
+    assert(await t.srv.bag('iron_ingot') === 0, 'and none left on it')
+    await t.run('moveToBlock', { x: t.at.x + 40, y: t.at.y, z: t.at.z + 6 })
+    const log = await t.obtain('iron_ingot', 4)
+    assert(log.some((l) => l.startsWith('takeItems')), `it should have gone to its chest first: ${log.join(' | ')}`)
+    assert(await t.srv.bag('iron_ingot') >= 4, 'the server should give it the iron')
+    return `${said} Then: ${log.join(' | ')}`
+  },
+  async labels (t) { // a FREE chest with a sign, a sign of its own, reading a sign
+    await t.give('chest', 1); await t.give('oak_sign', 3); await t.give('bread', 40); await t.give('cobblestone', 130)
+    t.agent.places.setHome(t.at, String(t.bot.game.dimension))
+    const said = await t.run('setUpChest', { use: 'share' })
+    const c = t.agent.together.home.chest('share', t.bot.entity.position, String(t.bot.game.dimension))
+    const sign = t.bot.findBlock({ matching: (b) => /sign/.test(b.name), maxDistance: 8 })
+    assert(sign, 'there should be a sign')
+    const text = await t.srv.data(`block ${sign.position.x} ${sign.position.y} ${sign.position.z} front_text.messages`)
+    assert(/free/i.test(text || ''), `the server's sign says ${text}`)
+    const inside = await t.srv.data(`block ${c.x} ${c.y} ${c.z} Items`)
+    assert(/count/.test(inside || ''), `the FREE chest should hold something: ${inside}`)
+    await t.run('writeSign', { text: 'Wanderers place, come in' })
+    const signs = await t.run('readSigns', {})
+    assert(/come in/i.test(signs) && /free/i.test(signs), `reads the signs as: ${signs}`)
+    return `${said} | ${signs}`
+  },
+  async craft (t) { // logs → planks → table → sticks → pickaxe, all by hand in the grids
+    await t.give('oak_log', 6)
+    const log = await t.obtain('wooden_pickaxe', 1)
+    assert(await t.srv.bag('wooden_pickaxe') === 1, `the server should have the pickaxe: ${log.join(' | ')}`)
+    const grid = t.bot.inventory.slots.slice(0, 5).filter(Boolean)
+    assert(!grid.length, `nothing may stay in the crafting grid: ${grid.map((i) => i.name)}`)
+    return `${log.join(' | ')} | by hand: ${JSON.stringify(t.bot._craftStats || {})}`
+  },
+  async smelt (t) {
+    t.srv.set(t.place(4, 0, 1), 'furnace[facing=west]')
+    await t.give('raw_iron', 2); await t.give('coal', 2)
+    const said = await t.run('smeltItem', { itemName: 'raw_iron', count: 2, waitSeconds: 40 })
+    assert(await t.srv.bag('iron_ingot') === 2, `the server should have 2 iron ingots (${said})`)
+    return said
+  },
+  async bed (t) {
+    t.srv.fill(t.place(4, 0, 0), t.place(4, 0, 0), 'white_bed[part=foot,facing=east]'); t.srv.set(t.place(5, 0, 0), 'white_bed[part=head,facing=east]')
+    t.srv.cmd('time set 13500'); t.srv.cmd('gamerule advance_time true'); await wait(700)
+    let slept = null
+    const poll = (async () => { for (let i = 0; i < 40 && !slept; i++) { slept = await t.srv.data(`entity ${NAME} sleeping_pos`) || await t.srv.data(`entity ${NAME} SleepingX`); await wait(400) } })()
+    const said = await t.run('sleepInBed', {})
+    await poll
+    t.srv.cmd('gamerule advance_time false'); t.srv.cmd('time set 1000')
+    assert(slept, `the server never had it in the bed (${said})`)
+    return `${said} | server: sleeping at ${slept}`
+  },
+  async cave (t) { // stairs, corner, ladder, water: in, out the way it knows, back in
+    const way = await require('./cave').digCave(t.at, async (x, y, z, name, state) => t.srv.set({ x, y, z }, name, state ? `[${Object.entries(state).map(([k, v]) => `${k}=${v}`)}]` : ''), { water: 'wade', drop: false })
+    await wait(800)
+    const log = []
+    for (const p of way) log.push(await t.timed('moveToBlock', { ...p, range: 1 }))
+    log.push(await t.timed('goBackTo', { place: 'surface' }))
+    assert(t.bot.entity.position.y >= FEET - 0.1, `should be outside: ${t.bot.entity.position}`)
+    log.push(await t.timed('goBackTo', { place: 'back' }))
+    return log.join(' | ')
+  },
+  async swim (t) { // across a lake 30 long and 6 deep, then something off the bottom
+    t.srv.fill(t.place(4, -7, -6), t.place(34, -1, 6), 'water'); await wait(600)
+    const log = [await t.timed('moveToBlock', { x: t.at.x + 38, y: t.at.y, z: t.at.z, range: 1 })]
+    await t.give('iron_pickaxe', 1)
+    t.srv.set(t.place(28, -7, 0), 'gold_ore'); await wait(300)
+    log.push(await t.timed('mineBlock', { blockType: 'gold_ore', count: 1 }))
+    assert(await t.srv.bag('raw_gold') === 1, `the server should have the raw gold: ${log.join(' | ')}`)
+    log.push(await t.timed('moveToBlock', { x: t.at.x + 38, y: t.at.y, z: t.at.z, range: 1 }))
+    return `${log.join(' | ')} | health ${t.bot.health}`
+  },
+  async doors (t) { // a small room with a door: in, and the door shut behind it
+    const a = t.place(6, 0, -2)
+    t.srv.fill(a, t.place(11, 3, 3), 'oak_planks'); t.srv.fill(t.place(7, 0, -1), t.place(10, 2, 2), 'air')
+    t.srv.set(t.place(6, 0, 0), 'oak_door[half=lower,facing=east]'); t.srv.set(t.place(6, 1, 0), 'oak_door[half=upper,facing=east]'); await wait(500)
+    const log = [await t.timed('moveToBlock', { x: t.at.x + 9, y: t.at.y, z: t.at.z + 1, range: 1 })]
+    await wait(1500)
+    assert(t.bot.entity.position.x > t.at.x + 6.8, 'should be inside')
+    const shut = await t.srv.is(t.place(6, 0, 0), 'oak_door[open=false]')
+    log.push(await t.timed('moveToBlock', { x: t.at.x + 1, y: t.at.y, z: t.at.z, range: 1 }))
+    return `${log.join(' | ')} | door shut behind it: ${shut}`
+  },
+  async fight (t) { // a zombie with a sword, then with only a pickaxe
+    const log = []
+    for (const [weapon, mob] of [['iron_sword', 'zombie'], ['stone_pickaxe', 'zombie'], ['iron_sword', 'skeleton']]) {
+      t.srv.cmd(`clear ${NAME}`); await t.give(weapon, 1); t.srv.cmd('time set 18000'); t.srv.cmd(`effect give ${NAME} instant_health 1 5`)
+      t.srv.cmd(`summon ${mob} ${t.at.x + 7} ${t.at.y} ${t.at.z} {Tags:["foe"],PersistenceRequired:1b}`); await wait(900)
+      const e = Object.values(t.bot.entities).find((x) => x.name === mob)
+      assert(e, `the ${mob} should be there`)
+      const from = t.bot.health
+      const said = await t.timed('attackTarget', { entityId: e.id, maxSeconds: 30 })
+      await wait(500)
+      const alive = await t.srv.ask('execute if entity @e[tag=foe]', /^Test (passed|failed)/)
+      log.push(`${weapon} vs ${mob}: ${said}, health ${from} → ${t.bot.health}, ${alive?.[1] === 'passed' ? 'still alive' : 'dead'}`)
+      t.srv.cmd('kill @e[tag=foe]'); await wait(300)
+    }
+    t.srv.cmd('time set 1000'); t.srv.cmd(`effect give ${NAME} instant_health 1 5`)
+    assert(log.filter((l) => / dead$/.test(l)).length >= 2, log.join(' | '))
+    return log.join(' | ')
+  },
+  async hide (t) { // shut in with a zombie outside: no harm done, and out again
+    await t.give('stone_pickaxe', 1); await t.give('cobblestone', 20); t.srv.cmd('time set 18000')
+    const log = [await t.timed('hide', {})]
+    t.srv.cmd(`summon zombie ${t.at.x + 5} ${t.at.y} ${t.at.z} {Tags:["foe"],PersistenceRequired:1b}`)
+    const from = t.bot.health
+    await wait(12000)
+    const kept = t.bot.health
+    t.srv.cmd('kill @e[tag=foe]'); t.srv.cmd('time set 1000')
+    log.push(await t.timed('comeOut', {}))
+    assert(kept >= from - 0.5, `hurt while shut in: ${from} → ${kept} (${log.join(' | ')})`)
+    return `${log.join(' | ')} | health ${from} → ${kept} with a zombie outside for 12 s`
+  },
+  async build (t) { // bridging, pillaring up, digging down and out: blocks placed from a jump and over an edge
+    t.srv.fill(t.place(4, -9, -3), t.place(12, -1, 3), 'air'); await wait(400)
+    await t.give('cobblestone', 64); await t.give('iron_pickaxe', 1)
+    const log = [await t.timed('moveToBlock', { x: t.at.x + 15, y: t.at.y, z: t.at.z, range: 1 })]
+    log.push(await t.timed('pillarUp', { height: 5 }))
+    log.push(`now ${(t.bot.entity.position.y - FEET).toFixed(1)} up`)
+    return log.join(' | ')
+  },
+  async mine (t) { // a staircase to ore in the stone
+    await t.give('iron_pickaxe', 1); await t.give('torch', 16); await t.give('bread', 5)
+    for (let i = 0; i < 6; i++) t.srv.set(t.place(-6 + 2 * i, -13, (i % 3) - 1), 'iron_ore')
+    const said = await t.timed('stripMine', { ore: 'stone', count: 12, minutes: 1 })
+    assert(await t.srv.bag('cobblestone') >= 8, `the server should have the cobblestone (${said})`)
+    return said
+  },
+  async farm (t) {
+    t.srv.set(t.place(6, -1, 0), 'water'); await t.give('iron_hoe', 1); await t.give('wheat_seeds', 9)
+    const said = await t.timed('plantCrops', { crop: 'wheat', size: 6 })
+    let n = 0
+    for (let x = 1; x <= 11; x++) for (let z = -5; z <= 5; z++) if (t.bot.blockAt(new Vec3(t.at.x + x, t.at.y, t.at.z + z))?.name === 'wheat') n++
+    assert(n >= 4, `only ${n} wheat planted (${said})`)
+    t.srv.cmd(`fill ${t.at.x + 1} ${t.at.y} ${t.at.z - 5} ${t.at.x + 11} ${t.at.y} ${t.at.z + 5} wheat[age=7] replace wheat`); await wait(400)
+    const got = await t.timed('harvestCrops', {})
+    assert(await t.srv.bag('wheat') >= 3, `the server should have wheat (${got})`)
+    return `${said} | ${got}`
+  },
+  async breed (t) {
+    for (const x of [4, 6]) t.srv.cmd(`summon cow ${t.at.x + x} ${t.at.y} ${t.at.z} {Tags:["herd"]}`)
+    await t.give('wheat', 4); await wait(600)
+    const said = await t.timed('breedAnimals', { animal: 'cow' })
+    await wait(4000)
+    const baby = await t.srv.ask('execute if entity @e[type=cow,nbt={Age:-24000},distance=..100]', /^Test (passed|failed)/) // (from the console: any)
+    const young = Object.values(t.bot.entities).filter((e) => e.name === 'cow').length
+    t.srv.cmd('kill @e[type=cow]')
+    assert(young >= 3 || baby?.[1] === 'passed', `no calf (${said})`)
+    return `${said} | cows now: ${young}`
+  },
+  async boat (t) {
+    t.srv.fill(t.place(4, -2, -8), t.place(60, -1, 8), 'water'); await t.give('oak_boat', 1); await wait(800)
+    const log = [await t.timed('rideTo', { x: t.at.x + 63, z: t.at.z, by: 'boat' })]
+    log.push(`ended ${Math.round(Math.abs(t.at.x + 63 - t.bot.entity.position.x))} blocks short`)
+    return log.join(' | ')
+  },
+  async horse (t) {
+    t.srv.cmd(`summon horse ${t.at.x + 4} ${t.at.y} ${t.at.z} {Tame:1b,Tags:["nag"],equipment:{saddle:{id:"minecraft:saddle",count:1}}}`); await wait(800)
+    const log = [await t.timed('mountUp', { target: 'horse' })]
+    log.push(await t.timed('rideTo', { x: t.at.x + 60, z: t.at.z + 5, by: 'horse' }))
+    t.srv.cmd('kill @e[tag=nag]')
+    return log.join(' | ')
+  },
+  async portal (t) {
+    await t.give('obsidian', 14); await t.give('flint_and_steel', 1)
+    const log = [await t.timed('buildNetherPortal', {})]
+    log.push(await t.timed('enterPortal', {}))
+    const dim = await t.srv.data(`entity ${NAME} Dimension`)
+    t.srv.cmd(`execute in minecraft:overworld run tp ${NAME} ${t.at.x} ${t.at.y} ${t.at.z}`); await wait(3000)
+    assert(/nether/.test(dim || ''), `the server has it in ${dim} (${log.join(' | ')})`)
+    return `${log.join(' | ')} | server: ${dim}`
+  },
+  async enchant (t) {
+    const p = t.place(5, 0, 0)
+    t.srv.set(p, 'enchanting_table'); for (let z = -2; z <= 2; z++) t.srv.fill(t.place(7, 0, z), t.place(7, 1, z), 'bookshelf')
+    t.srv.cmd(`experience add ${NAME} 30 levels`); await t.give('lapis_lazuli', 10); await t.give('iron_pickaxe', 1); await wait(500)
+    const said = await t.timed('enchantItem', { itemName: 'iron_pickaxe' })
+    const inv = await t.srv.data(`entity ${NAME} Inventory`)
+    assert(/enchantments/.test(inv || ''), `not enchanted (${said})`)
+    return said
+  },
+  async anvil (t) {
+    t.srv.set(t.place(4, 0, 0), 'anvil'); t.srv.cmd(`experience add ${NAME} 30 levels`)
+    t.srv.cmd(`give ${NAME} iron_pickaxe[damage=200]`); await t.give('iron_ingot', 4); await wait(500)
+    const said = await t.timed('useAnvil', { itemName: 'iron_pickaxe' })
+    const inv = await t.srv.data(`entity ${NAME} Inventory`)
+    assert(!/"minecraft:damage": 200/.test(inv || ''), `still worn (${said}): ${inv}`)
+    return said
+  },
+  async brew (t) {
+    t.srv.set(t.place(4, 0, 0), 'brewing_stand')
+    t.srv.cmd(`give ${NAME} potion[potion_contents={potion:"minecraft:water"}] 3`)
+    for (const [i, n] of [['nether_wart', 1], ['sugar', 1], ['blaze_powder', 1]]) await t.give(i, n)
+    const said = await t.timed('brewPotion', { effect: 'speed' })
+    const inv = await t.srv.data(`entity ${NAME} Inventory`)
+    assert(/swiftness/.test(inv || ''), `no speed potion (${said})`)
+    return said
+  },
+  async trade (t) {
+    t.srv.cmd(`summon villager ${t.at.x + 4} ${t.at.y} ${t.at.z} {Tags:["shop"],NoAI:1b,VillagerData:{profession:"minecraft:farmer",level:2,type:"minecraft:plains"},Offers:{Recipes:[{buy:{id:"minecraft:emerald",count:1},sell:{id:"minecraft:bread",count:6},maxUses:16}]}}`)
+    await t.give('emerald', 3); await wait(700)
+    const said = await t.timed('tradeWithVillager', { want: 'bread', count: 12 })
+    const n = await t.srv.bag('bread')
+    t.srv.cmd('kill @e[tag=shop]')
+    assert(n === 12, `the server has ${n} bread on it (${said})`)
+    return said
+  },
+  async wear (t) { // armour on, shield up in the off hand, the hotbar in order
+    for (const i of ['iron_helmet', 'iron_chestplate', 'shield', 'iron_sword', 'cobblestone']) await t.give(i, 1)
+    const log = [await t.timed('equipItem', { itemName: 'iron_chestplate', destination: 'torso' }), await t.timed('equipItem', { itemName: 'shield', destination: 'off-hand' }), await t.timed('equipItem', { itemName: 'iron_sword' })]
+    const worn = await t.srv.data(`entity ${NAME} equipment`)
+    assert(/iron_chestplate/.test(worn || '') && /shield/.test(worn || ''), `the server has it wearing ${worn}`)
+    return log.join(' | ')
+  },
+  async hand (t) { // things to another player
+    const mate = await t.mate()
+    await t.give('bread', 8)
+    const said = await t.timed('giveItem', { playerName: 'Tester', itemName: 'bread', count: 5 })
+    await wait(2500)
+    const n = await t.srv.bag('bread', 'Tester')
+    assert(n === 5, `Tester has ${n} bread on the server (${said}); Tester stands at ${mate.entity.position}`)
+    return said
+  },
+  async lead (t) { // out of a cave with someone following
+    const way = await require('./cave').digCave(t.at, async (x, y, z, name, state) => t.srv.set({ x, y, z }, name, state ? `[${Object.entries(state).map(([k, v]) => `${k}=${v}`)}]` : ''), { water: 'wade' })
+    await wait(800)
+    for (const p of way) await t.run('moveToBlock', { ...p, range: 1 })
+    const mate = await t.mate({ follow: true })
+    const said = await t.timed('guidePlayer', { playerName: 'Tester', place: 'surface' })
+    return `${said} | Tester ${mate.entity.position.distanceTo(t.bot.entity.position).toFixed(1)} blocks from it, at y ${mate.entity.position.y.toFixed(0)}`
+  }
+}
+
+// ---- running them --------------------------------------------------------------------------------------------------
+async function main () {
+  if (opt('list')) { console.log(Object.keys(checks).join(', ')); return }
+  if (!opt('jar')) { console.log('usage: node test/tools/vanilla.js --jar <server.jar> [--eula] [--only chest,craft] ...'); process.exit(1) }
+  const dir = opt('dir', fs.mkdtempSync(path.join(os.tmpdir(), 'vanilla-')))
+  const srv = new Server(opt('jar'), dir)
+  await srv.start()
+  const save = path.join(dir, 'brain.json')
+  const cfg = path.join(dir, 'bot.json')
+  fs.writeFileSync(cfg, JSON.stringify({
+    server: { host: '127.0.0.1', port: PORT, username: NAME, version: opt('version', false), reconnect: false },
+    llm: { url: opt('llm', 'http://127.0.0.1:9/api/chat'), model: 'none' }, learning: { file: save }, viewer: { enabled: false }, behavior: { owners: ['Tester'] }, intelligence: { level: opt('level', 'advanced') }, research: { enabled: false }
+  }))
+  process.argv = [process.argv[0], process.argv[1], cfg]
+  const { Agent, loadConfig } = require('../../index.js')
+  const verbose = Boolean(opt('verbose'))
+  const quiet = { info: (m) => verbose && console.log('   ·', m), warn: (m) => verbose && console.log('   !', m), error: (m) => { if (!/fetch failed|LLM|Brain loop/.test(String(m))) console.log('   E', m) }, debug: () => {}, mind: () => {}, chat: () => {} }
+  const config = loadConfig(quiet)
+  config.busyWork.enabled = false; config.reactions.enabled = false
+  const agent = new Agent(config, quiet)
+  const spawned = agent.connect().then(() => new Promise((resolve) => agent.bot.once('spawn', resolve)))
+  await Promise.race([spawned, wait(40000).then(() => { throw new Error(`the bot never spawned:\n${srv.lines.slice(-8).join('\n')}`) })])
+  const bot = agent.bot
+  agent.brain.paused = true
+  srv.cmd(`op ${NAME}`)
+  await wait(2500)
+  console.log(`joined ${bot.version} (${bot.game.serverBrand}) at ${bot.entity.position}`)
+
+  let put = 0
+  let expected = 0
+  bot.on('forcedMove', () => { if (Date.now() > expected) put++ })
+  bot.on('kicked', (r) => console.log('KICKED', JSON.stringify(r)))
+  let mate = null
+  const names = opt('only') ? String(opt('only')).split(',') : Object.keys(checks)
+  const failed = []
+  for (const [i, name] of names.entries()) {
+    const at = new Vec3(200 * (i + 1), FEET, 200)
+    agent.executor.abort('next check')
+    while (agent.executor.busy) await wait(50)
+    expected = Date.now() + 4000
+    for (const c of [`clear ${NAME}`, `gamemode survival ${NAME}`, `effect give ${NAME} instant_health 1 5`, `effect give ${NAME} saturation 1 10`, `tp ${NAME} ${at.x}.5 ${at.y} ${at.z}.5 -90 0`]) srv.cmd(c)
+    await wait(3000)
+    for (let k = 0; k < 40 && !bot.blockAt(at.offset(30, -1, 0)); k++) await wait(250)
+    agent.places.trail.lift?.()
+    const run = async (action, args) => {
+      const r = await agent.executor.execute(action, args)
+      if (!r.ok) throw new Error(`${action} [${r.code}] ${r.message}`)
+      return r.message
+    }
+    const t = {
+      bot, agent, srv, at, run,
+      place: (dx, dy, dz) => at.offset(dx, dy, dz),
+      timed: async (action, args) => { const s = Date.now(); const m = await run(action, args); return `${m} (${((Date.now() - s) / 1000).toFixed(1)} s)` },
+      give: async (item, n) => { srv.cmd(`give ${NAME} ${item} ${n}`); for (let k = 0; k < 30 && !bot.inventory.items().some((x) => x.name === item); k++) await wait(100) },
+      obtain: async (item, n) => { // the way Brain gets a thing: step by step, chests first
+        const log = []
+        agent.perception.snapshot()
+        agent.brain.startObtain(item, n)
+        for (let k = 0; k < 40 && agent.brain.obtain; k++) {
+          agent.perception.snapshot()
+          const d = agent.brain.obtainStep()
+          if (!d) break
+          const r = await agent.executor.execute(d.action.name, d.action.args)
+          if (agent.brain.obtain) obtainResult(agent.brain.obtain, d.action, r)
+          log.push(`${d.action.name}${d.action.args?.itemName ? ` ${d.action.args.itemName}` : ''} ${r.ok ? 'ok' : `[${r.code}] ${r.message}`}`)
+        }
+        return log
+      },
+      mate: async ({ follow = false } = {}) => {
+        if (!mate) {
+          mate = require('mineflayer').createBot({ host: '127.0.0.1', port: PORT, username: 'Tester', version: bot.version, auth: 'offline' })
+          await new Promise((resolve) => mate.once('spawn', resolve)); await wait(1000)
+        }
+        const p = bot.entity.position
+        srv.cmd(`clear Tester`); srv.cmd(`tp Tester ${(p.x + (follow ? 0 : 3)).toFixed(1)} ${p.y.toFixed(1)} ${p.z.toFixed(1)}`); await wait(1200)
+        if (follow) {
+          const { pathfinder, Movements, goals } = require('mineflayer-pathfinder')
+          mate.loadPlugin(pathfinder); require('../../climb').installClimbing(mate); require('../../swim').installSwimming(mate)
+          const m = new Movements(mate); m.canDig = false; m.scafoldingBlocks = []; m.allow1by1towers = false; mate.pathfinder.setMovements(m)
+          const trail = []
+          clearInterval(mate._walk)
+          mate._walk = setInterval(() => { trail.push(bot.entity.position.clone()); const to = trail.length > 5 ? trail.shift() : trail[0]; if (mate.entity.position.distanceTo(bot.entity.position) > 3) mate.pathfinder.setGoal(new goals.GoalNear(to.x, to.y, to.z, 1)) }, 400)
+        }
+        return mate
+      }
+    }
+    put = 0
+    const from = srv.lines.length
+    const s = Date.now()
+    let line
+    try { line = `ok   ${name}: ${await Promise.race([checks[name](t), wait(Number(opt('max', 120)) * 1000).then(() => { throw new Error('took too long') })])}` } catch (e) { failed.push(name); line = `FAIL ${name}: ${e.message}` }
+    const odd = srv.lines.slice(from).filter((l) => /moved (wrongly|too quickly)|Kicked|lost connection|was slain|drowned|died|fell|Exception|ERROR/i.test(l))
+    console.log(`${line}\n     ${((Date.now() - s) / 1000).toFixed(1)} s, put back ${put}×${odd.length ? `, server: ${[...new Set(odd)].slice(0, 3).join(' / ').slice(0, 300)}` : ''}`)
+    if (srv.gone || bot._client.ended) { console.log('the connection is gone; stopping'); break }
+  }
+  console.log(`\n${names.length - failed.length} of ${names.length} ok${failed.length ? `; failed: ${failed.join(', ')}` : ''}`)
+  srv.stop()
+  await wait(3000)
+  if (!opt('keep') && !opt('dir')) fs.rmSync(dir, { recursive: true, force: true })
+  process.exit(failed.length ? 1 : 0)
+}
+main().catch((e) => { console.error(e); process.exit(1) })

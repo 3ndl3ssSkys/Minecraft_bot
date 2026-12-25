@@ -14,7 +14,9 @@ These tools are for **live** checks against a local test server.
 | `mock-ollama.js` as the Claude API | The same stand-in also answers `POST /v1/messages` and `GET /v1/models/<id>`: set `"llm": { "provider": "anthropic", "url": "http://localhost:11499", "apiKey": "mock-key", "model": "claude-haiku-5-5" }`. It reports the system prompt as read from the cache after the first time. Nothing reaches the real API. |
 | `test-server.js` | A throwaway local server (flying-squid): superflat world, everyone is op. A third argument `stone` puts 30 blocks of stone under the grass (`node test/tools/test-server.js 25565 1.16.5 stone`; the ground is then at y 32). |
 | `test-player.js` | A second player, "Tester", with modes `idle`, `sneak`, `dig`, `chat`, `chase` and `say` (`LINES="yo|@walk 20|1v1 me"`, `GAP` in ms between lines). |
-| `harness.js` | Drives the real Agent through the scenarios `typing`, `sight`, `hearing`, `nametags`, `fall` (`LEVEL=mediocre` etc.), `startle`, `place`, `craft`, `flee`, `hide` (`METHOD=burrow` etc.), `scaffold` (`CASE=`), `stations`, `camera`, `dig`, `mind` (`LEVEL=`), `mine` (`WAY=`, `LAYOUT=`, `ORE=`, `MINUTES=`, `COUNT=`, `BACK=1`, `TIMES=1`, `TRAPDOORS=1`) and `zoo` (`MOBS=zombie,cow`, `WAIT=90`). Tick-by-tick traces: `HTRACE=1` (hide), `FTRACE=1` (flee), `TRACE=<label>` / `TRACE2=<label>` (camera). |
+| `harness.js` | Drives the real Agent through the scenarios `typing`, `sight`, `hearing`, `nametags`, `fall` (`LEVEL=mediocre` etc.), `startle`, `place`, `craft`, `flee`, `hide` (`METHOD=burrow` etc.), `scaffold` (`CASE=`), `stations`, `camera`, `dig`, `mind` (`LEVEL=`), `mine` (`WAY=`, `LAYOUT=`, `ORE=`, `MINUTES=`, `COUNT=`, `BACK=1`, `TIMES=1`, `TRAPDOORS=1`), `cave` (server with `stone`; `WATER=wade\|dive\|none`, `DROP=1`, `LEAD=1` leads a second player out, `CTRACE=1` prints every tick) and `zoo` (`MOBS=zombie,cow`, `WAIT=90`). Tick-by-tick traces: `HTRACE=1` (hide), `FTRACE=1` (flee), `TRACE=<label>` / `TRACE2=<label>` (camera). |
+| `cave.js` | The cave both `harness.js cave` and `vanilla.js cave` dig: stairs, a corner, a ladder shaft, water in the floor, a room. |
+| `vanilla.js` | The real Agent on Mojang's own server, checked against the server's data instead of the bot's word: chests, signs, crafting, furnace, bed, cave, swimming, doors, fights, hiding, farming, riding, portal, enchanting, brewing, trading, leading someone out. See below. |
 
 ## Running a scenario
 
@@ -92,3 +94,16 @@ flying-squid is a partial server, so some things need a real server.
 - **`/summon <mob>` works** (the mob has no AI). **A `/tp` of ~60 blocks** lands outside the loaded chunks: walk there instead.
 - **Teleport timing:** `/tp` lands a moment late, so scripts that depend on positions should wait after teleporting.
 - **Trapdoors:** it places every trapdoor the same way whatever half of the block was clicked, and doesn't open them. The `mine` scenario's `TRAPDOORS=1` puts the block state a vanilla server would give in with `/setblock` (lower half, facing by the clicked face, open after a click).
+
+## Checking against the real server
+
+flying-squid opens no containers and corrects no moves, so chests, crafting, beds and movement need the real thing:
+
+```bash
+node test/tools/vanilla.js --jar C:\path\to\server.jar --eula
+```
+
+- The jar is Mojang's `server.jar` (minecraft.net/download/server). `--eula` writes `eula=true`, which means you accept their EULA. It needs the Java version that release asks for (26.1: Java 25).
+- It makes its own throwaway world in a temporary folder, on port 25590. It never touches your own server or saves.
+- `--only chest,craft` runs some of the checks, `--list` names them, `--level mediocre` picks the knowledge level, `--verbose` and `--log` show the bot's and the server's lines.
+- Every line says what the bot reported, how long it took, and how often the server put the bot back.

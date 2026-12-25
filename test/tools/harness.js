@@ -3,7 +3,7 @@
  * Live scenario checks against a test server (drives the real Agent by hand).
  *
  *   node test/tools/harness.js <scenario> <config.json>
- *   scenarios: typing | sight | hearing | nametags | fall | startle | place | craft | flee | hide | scaffold | stations | camera | dig | mine | zoo | mind
+ *   scenarios: typing | sight | hearing | nametags | fall | startle | place | craft | flee | hide | scaffold | stations | camera | dig | mine | zoo | mind | cave
  *   (fall: LEVEL=mediocre|complicated|... picks the intelligence level)
  *   (flee: start test-player.js in mode `chase`; FLEE=old runs what retreat did before escape.js; POOL=ahead puts
  *    a lake in the way, POOL=in starts it in the middle of one)
@@ -62,7 +62,93 @@ async function buildWall (bot, target) {
   return { me, step }
 }
 
+/** Puts blocks by command. flying-squid takes a number for the state, vanilla `[facing=north]`: `state` is an object. */
+async function setBlock (bot, x, y, z, name, state = null) {
+  const squid = /squid/i.test(String(bot.game.serverBrand)) || bot.registry.version['<']('1.17')
+  let extra = ''
+  if (state && !squid) extra = `[${Object.entries(state).map(([k, v]) => `${k}=${v}`).join(',')}]`
+  if (state && squid) {
+    let n = 0
+    for (const s of bot.registry.blocksByName[name].states) {
+      const i = state[s.name] === undefined ? (s.type === 'bool' ? 1 : 0) : s.values ? s.values.indexOf(String(state[s.name])) : s.type === 'bool' ? (state[s.name] ? 0 : 1) : Number(state[s.name])
+      n = n * s.num_values + i
+    }
+    extra = ` ${n}`
+  }
+  bot.chat(`/setblock ${x} ${y} ${z} ${name}${extra}`)
+  await wait(55)
+}
+
+/** A second player in this process that walks after the bot, a second behind (no digging, no building). */
+async function joinFollower (bot) {
+  const mineflayer = require('mineflayer')
+  const { pathfinder, Movements, goals } = require('mineflayer-pathfinder')
+  const f = mineflayer.createBot({ host: config.server.host, port: config.server.port, username: 'Follower', version: config.server.version, auth: 'offline' })
+  f.on('error', (e) => console.log('Follower:', e.message))
+  await new Promise((r) => f.once('spawn', r))
+  await wait(1500)
+  f.loadPlugin(pathfinder)
+  const m = new Movements(f); m.canDig = false; m.scafoldingBlocks = []; m.allow1by1towers = false
+  f.pathfinder.setMovements(m)
+  const p = bot.entity.position
+  bot.chat(`/tp Follower ${p.x.toFixed(1)} ${p.y.toFixed(1)} ${p.z.toFixed(1)}`)
+  await wait(1500)
+  const trail = []
+  setInterval(() => {
+    trail.push(bot.entity.position.clone())
+    const to = trail.length > 5 ? trail.shift() : trail[0]
+    if (f.entity.position.distanceTo(bot.entity.position) > 3) f.pathfinder.setGoal(new goals.GoalNear(to.x, to.y, to.z, 1))
+  }, 400)
+  console.log('Follower joined at', f.entity.position.toString(), '| seen by the bot:', Boolean(bot.players.Follower?.entity))
+  return f
+}
+
+/** The cave of cave.js under the bot. */
+async function buildCave (bot, opts) {
+  const start = bot.entity.position.floored()
+  const way = await require('./cave').digCave(start, (x, y, z, name, state) => setBlock(bot, x, y, z, name, state), opts)
+  await wait(1200)
+  return { start, way: way.map((p) => new Vec3(p.x, p.y, p.z)) }
+}
+
 const scenarios = {
+  // Into a cave and out again the way it knows: stairs, a ladder, water, a drop (WATER=, DROP=1), then leading a second
+  // player out of it (LEAD=1: a "Follower" joins from this process and walks after it). Server with "stone".
+  async cave (bot) {
+    const { start, way } = await buildCave(bot, { water: process.env.WATER || 'wade', drop: process.env.DROP === '1' })
+    if (process.env.FROM) { const p = way[Number(process.env.FROM)]; bot.chat(`/tp ${bot.username} ${p.x} ${p.y} ${p.z}`); await wait(1500); way.splice(0, Number(process.env.FROM) + 1) }
+    if (process.env.BLOCKS) { bot.chat(`/give ${bot.username} cobblestone ${process.env.BLOCKS}`); await wait(500) }
+    if (process.env.PICK) { bot.chat(`/give ${bot.username} iron_pickaxe 1`); await wait(500) }
+    const at = () => bot.entity.position.toString().replace(/(\.\d\d)\d+/g, '$1')
+    let dug = 0; let placed = 0
+    const wrap = (k, f) => { const o = bot[k].bind(bot); bot[k] = (...a) => { f(); return o(...a) } }
+    wrap('dig', () => dug++); wrap('_genericPlace', () => placed++)
+    const move = async (label, name, args) => {
+      const t = Date.now(); dug = 0; placed = 0; let top = 0; let last = bot.entity.position.clone(); let len = 0
+      const tick = () => { const p = bot.entity.position; len += p.distanceTo(last); last = p.clone(); top = Math.max(top, 20 - (bot.oxygenLevel ?? 20)) }
+      bot.on('physicsTick', tick)
+      const r = await agent.executor.execute(name, args)
+      bot.removeListener('physicsTick', tick)
+      console.log(`${label}: ${r.ok ? 'ok' : `[${r.code}]`} ${r.message} | ${((Date.now() - t) / 1000).toFixed(1)} s, ${len.toFixed(0)} blocks walked, dug ${dug}, placed ${placed}, now at ${at()}`)
+      return r
+    }
+    if (process.env.CTRACE) { // every n ticks: where it is, what it presses, what the route says
+      let n = 0; let path = []
+      bot.on('path_update', (r) => { path = r.path; console.log(`   path ${r.status}: ${r.path.slice(0, 14).map((q) => `${q.x},${q.y},${q.z}${q.toBreak?.length ? 'b' : ''}${q.toPlace?.length ? 'p' : ''}`).join(' ')}`) })
+      bot.on('path_reset', (why) => console.log('   reset', why))
+      bot.on('physicsTick', () => { if (n++ % Number(process.env.CTRACE)) return; const e = bot.entity; const k = ['forward', 'back', 'left', 'right', 'jump', 'sprint', 'sneak'].filter((c) => bot.getControlState(c)).map((c) => ({ sprint: 'S', sneak: 'c' })[c] || c[0]).join(''); console.log(`   ${at()} v ${e.velocity.x.toFixed(2)} ${e.velocity.y.toFixed(2)} ${e.velocity.z.toFixed(2)} keys ${k} yaw ${(e.yaw * 57.3).toFixed(0)} pitch ${(e.pitch * 57.3).toFixed(0)} ${e.isInWater ? 'water ' : ''}${e.onGround ? 'ground ' : ''}next ${path[0] ? `${path[0].x},${path[0].y},${path[0].z}` : '-'} ${e.isCollidedHorizontally ? 'pushing ' : ''}${bot._climb?.doing || ''}${bot._swim?.state?.ducking ? 'ducking' : ''}`) })
+    }
+    console.log('start', at(), '| entrance and way:', way.map(String).join(' '))
+    for (const p of way) { const r = await move('in', 'moveToBlock', { x: p.x, y: p.y, z: p.z, range: 1 }); if (!r.ok) break }
+    console.log(`trail: ${agent.places.trail.size} points`)
+    let follower = null
+    if (process.env.LEAD === '1') follower = await joinFollower(bot)
+    if (follower) await move('lead', 'guidePlayer', { playerName: 'Follower', place: 'surface' })
+    else await move('out', 'goBackTo', { place: process.env.PLACE || 'surface' })
+    if (follower) console.log('Follower is at', follower.entity.position.toString(), `${follower.entity.position.distanceTo(bot.entity.position).toFixed(1)} blocks from it`)
+    console.log(`from where it began: ${bot.entity.position.distanceTo(start).toFixed(1)} blocks; open sky above it: ${require('../../trail').openSky(bot)}`)
+    if (!follower) await move('back in', 'goBackTo', { place: 'back' })
+  },
   // Understanding: what the Tester is doing (start test-player.js in dig mode), the facts a reply gets, and requests
   // that turn into real actions ("build me a house", "help me").
   async understand (bot) {

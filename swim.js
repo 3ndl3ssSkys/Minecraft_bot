@@ -97,6 +97,19 @@ function striderTerms (level, { onGround = false, swimming = false, speed = 0.1,
   return { drag: f + (0.546 - f) * e, push: 0.02 + ((lib ? 0.7 : speed) - 0.02) * e }
 }
 
+/** The underside of the lowest solid block over a body with its feet here, when it is less than 2.45 up; else null. */
+function roofOver (bot, pos) {
+  let low = null
+  for (const dx of [-0.29, 0.29]) {
+    for (const dz of [-0.29, 0.29]) {
+      for (let y = Math.floor(pos.y + 1.79); y <= Math.floor(pos.y + 2.45); y++) {
+        if (solid(blockAt(bot, pos.x + dx, y, pos.z + dz)) && y >= pos.y + 1.79) { low = low === null ? y : Math.min(low, y); break }
+      }
+    }
+  }
+  return low
+}
+
 /** The y of the top water block above (or at) a point, or null when the point isn't in water. */
 function topWater (bot, x, y, z, max = 48) {
   let cy = Math.floor(y)
@@ -274,7 +287,7 @@ function installSwimming (bot, o = {}) {
   const style = o.style || (() => 'swim')
   const busy = o.busy || (() => false)
   const st = { swimming: false, treading: false, diving: false, dipping: 0, ticks: 0, intent: null, gaspUntil: 0, cameUpAt: 0, surfacing: null }
-  const stats = { swimTicks: 0, dips: 0, treadTicks: 0, dives: 0, gasps: 0, cameUp: 0, bandTicks: 0, wadeTicks: 0, striderTicks: 0 }
+  const stats = { swimTicks: 0, dips: 0, treadTicks: 0, dives: 0, gasps: 0, cameUp: 0, bandTicks: 0, wadeTicks: 0, striderTicks: 0, duckTicks: 0 }
   const modern = () => { try { return !bot.registry?.isOlderThan || !bot.registry.isOlderThan('1.13') } catch { return true } }
   const canSprint = () => (bot.food ?? 20) > 6
   const eyesUnder = () => { const p = bot.entity.position; return submerged(bot, p.x, p.y + (st.swimming ? SWIM_EYES : EYES) - EYE_DIP, p.z) }
@@ -305,6 +318,26 @@ function installSwimming (bot, o = {}) {
   // A key let go in the same tick it was pressed must not still count as pressed (Mineflayer queues a jump on press).
   const set = (k, v) => { if (bot.getControlState(k) !== v) bot.setControlState(k, v); if (k === 'jump' && !v) bot.jumpQueued = false }
 
+  /**
+   * Pushed against a bank under a low ceiling (a flooded tunnel): the game's hop out of the water needs room for the
+   * body 0.6 higher, which it hasn't got while bobbing at the top. Down a little first, then the hop happens.
+   */
+  const duck = () => {
+    const e = bot.entity
+    st.ducking = false
+    if (e.isCollidedHorizontally && !e.onGround && bot.getControlState('forward') && !st.swimming && !st.diving && e.velocity.y < 0.15) {
+      const roof = roofOver(bot, e.position)
+      if (roof !== null && e.position.y + 2.4 > roof - 0.01 && roof - 2.45 > Math.floor(e.position.y) - 0.01) {
+        set('jump', false)
+        set('sneak', true)
+        st.ducking = true
+        stats.duckTicks++
+      }
+    }
+    if (st.ducked && !st.ducking) set('sneak', false)
+    st.ducked = st.ducking
+  }
+
   bot.on('physicsTick', () => {
     const e = bot.entity
     if (!e) return
@@ -321,7 +354,8 @@ function installSwimming (bot, o = {}) {
     // Feet still in the water, though the library has stopped counting it: the game's water tick (see waterBand).
     st.band = on && !inWater && !e.isInLava && !e.onGround && !e.elytraFlying && submerged(bot, e.position.x, e.position.y + 0.001, e.position.z)
     if (st.band) {
-      waterBand(e.velocity, { gravity: bot.physics?.gravity ?? 0.08, waterGravity: bot.physics?.waterGravity ?? 0.005, jump: bot.getControlState('jump') })
+      waterBand(e.velocity, { gravity: bot.physics?.gravity ?? 0.08, waterGravity: bot.physics?.waterGravity ?? 0.005, jump: !st.ducked && bot.getControlState('jump') })
+      if (st.ducked) e.velocity.y -= 0.04 // (the keys as they were held in this tick, not what was pressed since)
       // The game's hop at a bank: pushed against something with room for the body 0.6 higher, out of any liquid.
       if (e.isCollidedHorizontally && roomAt(e.position.x + e.velocity.x, e.position.y + 0.6 + e.velocity.y, e.position.z + e.velocity.z)) e.velocity.y = bot.physics?.outOfLiquidImpulse ?? 0.3
       stats.bandTicks++
@@ -337,6 +371,7 @@ function installSwimming (bot, o = {}) {
       st.outTicks = (st.outTicks || 0) + 1
       // The top of a bob lifts the feet clear for a tick or two: the key stays down, as a player's finger does.
       if (st.treading && (!on || st.outTicks > 8 || e.onGround)) { st.treading = false; safe(() => bot.setControlState('jump', false)) }
+      if (st.ducked) { if (on && st.outTicks <= 8) duck(); else { st.ducked = false; set('sneak', false) } }
       // A kick that carries it clear of the water for a moment doesn't end the swim (for the game it is still
       // touching the water); a few ticks later it is back in.
       if (on && st.swimming && st.outTicks <= 8 && !e.onGround && !e.isInLava && bot.getControlState('forward')) {
@@ -359,7 +394,7 @@ function installSwimming (bot, o = {}) {
     st.swimming = sprint && bot.getControlState('forward') && canSprint() && (st.swimming || under)
     if (sprint && !st.swimming) safe(() => bot.setControlState('sprint', false)) // no sprinting with the head out
     // Sneak sinks (the library leaves that out).
-    if (bot.getControlState('sneak') && !e.onGround) e.velocity.y -= 0.04
+    if (bot.getControlState('sneak') && !e.onGround && !(st.band && st.ducked)) e.velocity.y -= 0.04
     // Depth Strider with the game's numbers, whatever the library made of it (it reads only the old item format,
     // and pushes toward the wrong speed where it does read it).
     const level = st.band ? 0 : strider(bot)
@@ -399,6 +434,7 @@ function installSwimming (bot, o = {}) {
       const top = topWater(bot, p.x, p.y + 0.5, p.z)
       if (submerged(bot, p.x, p.y + 1.62, p.z) && bot.oxygenLevel <= airNeeded(top === null ? 0 : top + 1 - p.y)) comeUp()
     }
+    duck()
     // Treading water: nothing is steering it, so it keeps its head up like anyone waiting in a lake.
     const steered = mine || st.diving || safe(busy) || bot.pathfinder?.isMoving?.() || bot.getControlState('forward') || bot.getControlState('back')
     // Knee-deep (one block of water over solid ground), or standing with its head out: nothing to tread.
@@ -634,4 +670,4 @@ function installSwimming (bot, o = {}) {
 
 function safe (fn) { try { return fn() } catch { return false } }
 
-module.exports = { installSwimming, waterMoves, attachMoves, swimPhysics, planDive, airNeeded, submerged, topWater, isWater, waterAt, strider, SURFACE, RIDE, waterBand, striderTick, EYE_DIP, waterHeight, wadeTick, striderTerms }
+module.exports = { installSwimming, roofOver, waterMoves, attachMoves, swimPhysics, planDive, airNeeded, submerged, topWater, isWater, waterAt, strider, SURFACE, RIDE, waterBand, striderTick, EYE_DIP, waterHeight, wadeTick, striderTerms }

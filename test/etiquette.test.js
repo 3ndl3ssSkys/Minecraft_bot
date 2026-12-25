@@ -5,7 +5,7 @@
 const path = require('path')
 const assert = require('assert')
 const { Vec3 } = require('vec3')
-const { Etiquette, matchTarget } = require(path.join(__dirname, '..', 'etiquette.js'))
+const { Etiquette, matchTarget, ruleFromText } = require(path.join(__dirname, '..', 'etiquette.js'))
 
 const mc = require('minecraft-data')('1.21.4')
 const World = require('prismarine-world')('1.21.4')
@@ -130,4 +130,16 @@ const agent = (personality = {}, etiquette = {}) => ({
   assert.equal(e.rules.length, 1, 'read once')
   assert.match(e.forPrompt(new Vec3(0, 64, 0), 'overworld').join(' '), /Never: no griefing/)
 }
+// A plain "don't break my chest" is a rule even when the model forgets to write it down.
+{
+  const slang = require(path.join(__dirname, '..', 'slang.js'))
+  const rule = (t) => { const r = ruleFromText(slang.plain(t), t); return r && [r.acts[0], r.target, r.here] }
+  assert.deepEqual(rule("don't break my chest"), ['break', 'chest', false])
+  assert.deepEqual(rule('dont touch my chests pls'), ['take', 'chests', false])
+  assert.deepEqual(rule('please never kill my cows'), ['kill', 'cows', false])
+  assert.deepEqual(rule('stop mining here'), ['break', '', true])
+  assert.deepEqual(rule("don't go in my house"), ['enter', 'house', false])
+  for (const t of ["don't worry", 'stop', 'dont kill me lol', "don't take too long", 'dont hit your head', 'never mind', "don't break your pickaxe", 'can you break my chest']) assert.equal(rule(t), null, t)
+}
+
 console.log('All etiquette checks passed')

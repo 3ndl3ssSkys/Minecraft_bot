@@ -62,6 +62,22 @@ function matchTarget (target, name) {
   return false
 }
 
+const FORBID = /^(?:(?:please|hey|yo|bro|dude|ok|oh|and|but|just|also|pls)\b[ ,]*)*(?:do not|dont|don't|never|stop|quit|no more)\s+(?:ever |you ever |go(?:ing)? |come |coming )?(break|breaking|mine|mining|dig|digging|grief|griefing|destroy|destroying|kill|killing|hit|hitting|hurt|hurting|take|taking|steal|stealing|touch|touching|open|opening|loot|looting|enter|entering|in|into|inside|near|burn|burning|place|placing|put|putting)\b\s*(.*)$/
+const VERB_ACT = [[/^(break|min|dig|grief|destroy)/, ['break']], [/^(kill|hit|hurt)/, ['kill']], [/^(tak|steal|touch|open|loot)/, ['take']], [/^(enter|in|near)/, ['enter']], [/^burn/, ['burn']], [/^(plac|put)/, ['place']]]
+const THEIR_THING = /\b(my|our|this|that|these|those|here|the (?:house|base|farm|crops?|animals?|cows?|chests?|wall|build|village|villagers?|pets?|dog|cat|horse|spawn|town))\b/
+
+/**
+ * "do not break my chest" → a rule, when it is said plainly (slang.plain text). A small model answers "got it" and
+ * forgets to fill in the rule, so the words themselves count. Null for anything else ("do not worry", "stop").
+ */
+function ruleFromText (text, said = text) {
+  const t = String(text || '').toLowerCase().replace(/[.!]+$/, '').trim()
+  const m = t.length <= 120 && FORBID.exec(t)
+  if (!m || !THEIR_THING.test(m[2])) return null
+  const target = m[2].replace(/\b(?:my|our|this|that|these|those|the|any|of|on|at|over|please|ok|okay|again|anymore|any more|here|there|from|with|bro|dude)\b/g, ' ').replace(/\s+/g, ' ').trim().split(' ').slice(0, 2).join('_')
+  return { made: true, kind: 'forbid', acts: VERB_ACT.find(([re]) => re.test(m[1]))[1], target, what: String(said).trim().slice(0, 100), here: /\b(here|this|these)\b/.test(m[2]) }
+}
+
 /** Which acts an action is, and what it acts on (for matching rules). */
 function actsOf (name, args, ctx) {
   const at = [args?.x, args?.y, args?.z].every(Number.isFinite) ? new Vec3(args.x, args.y, args.z) : null
@@ -334,4 +350,4 @@ class Etiquette {
 
 function safe (fn) { try { return fn() } catch { return null } }
 
-module.exports = { Etiquette, matchTarget, actsOf, ACTS, BUILT, SIGN_RULES }
+module.exports = { Etiquette, matchTarget, actsOf, ruleFromText, ACTS, BUILT, SIGN_RULES }

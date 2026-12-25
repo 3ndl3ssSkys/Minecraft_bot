@@ -55,7 +55,7 @@ const modes = require('./modes')
 const slang = require('./slang')
 const { Together } = require('./together')
 const habits = require('./habits')
-const { Etiquette } = require('./etiquette')
+const { Etiquette, ruleFromText } = require('./etiquette')
 const mechanics = require('./mechanics')
 const { Network } = require('./network')
 const { Voice, SHOW_ME } = require('./voice')
@@ -69,6 +69,7 @@ const { installSwimming, attachMoves: attachWaterMoves } = require('./swim')
 const { installHands } = require('./hands')
 const { installVanillaClient } = require('./vanilla')
 const { installPose } = require('./pose')
+const { installClimbing } = require('./climb')
 const mining = require('./mining')
 const understand = require('./understand')
 const { materialRank, normalizeName } = require('./util')
@@ -1668,7 +1669,22 @@ const ANALYSIS_SCHEMA = {
       required: ['made', 'kind', 'description', 'item', 'count', 'withinMinutes']
     }
   },
-  required: ['reply', 'emotion', 'emotionIntensity', 'playerEmotion', 'playerIntent', 'trustImpact', 'likeImpact', 'remindsOfTask', 'isRequest', 'request', 'rule', 'promise']
+  required: ['reply', 'emotion', 'emotionIntensity', 'playerEmotion', 'playerIntent', 'trustImpact', 'likeImpact', 'remindsOfTask', 'isRequest']
+}
+
+/**
+ * The form for this message: request, rule and promise are only on it when the words could hold one. A small model
+ * writes every field it is offered, and those three, empty, were two thirds of the time a reply took.
+ */
+function analysisSchema (plain) {
+  const t = String(plain || '').toLowerCase().replace(/['’]/g, '')
+  const { request, rule, promise, ...rest } = ANALYSIS_SCHEMA.properties
+  const extra = {
+    ...(requests.isQuestion(t) ? {} : { request }),
+    ...(/\b(stop|dont|do not|not|no|never|always|only|leave|stay|keep|quit|must|allowed?|off limits|careful|hands off|rules?)\b/.test(t) ? { rule } : {}),
+    ...(/\b(i|ill|im|we|well|let me|gonna)\b/.test(t) ? { promise } : {})
+  }
+  return { ...ANALYSIS_SCHEMA, properties: { ...rest, ...extra } }
 }
 
 const MESSAGE_SCHEMA = {
@@ -2474,20 +2490,20 @@ ${dangerNote ? `${dangerNote}\n` : ''}${mods.talkativeness < 0.6 ? "You're not i
 
 First: are they asking you to DO something in the game (gather or craft something, give them items, come, follow, fight or kill someone/something, protect someone, build, explore...)?
 - If yes: isRequest=true and fill "request" (kind; description in a few words; item as an exact Minecraft id like oak_log or iron_ingot; count; target = the player or mob name if any; effort = how much work it honestly is; risk = how dangerous). Leave reply "" — you'll answer once you've thought about whether you want to.
-- If not: isRequest=false, request kind "other" with empty strings and 0, and write your reply (or "" if it doesn't need one).
+- If not: isRequest=false, no "request" at all, and write your reply (or "" if it doesn't need one).
 - Advice, suggestions and comments are NOT requests ("you should get iron", "maybe mine at night", "nice base"): isRequest=false, and reply to what they actually said. If it fits what you're already doing (see Goal/Doing in your status), agree and say so; if it doesn't, say what you'd rather do first. Never answer a suggestion like a new job.
 - Reply to what was actually said, in context of the recent chat. Don't use stock phrases (gg, lol, ez) unless they truly fit.
 - Questions ("where's your base", "got any iron", "what are you doing", "how do i make X", "can you fly"): answer from the facts you're given (what you carry, where things are, what you're doing, what you know about the things they named). Give the real numbers and places. Never claim to have, know or do something the facts don't show: if you don't know, say so like a player would ("no idea", "haven't found any yet").
 - Say what you see them doing when it matters ("nice wall", "need a hand mining?"); don't narrate everything.
 ${enemy ? `- ${speaker} is an ENEMY right now (you're fighting, or they attacked you). Players don't tell enemies the truth: never reveal your health, what you carry, where your base is or where you're going. Sound confident even if you're hurt. Bluff, taunt or mislead when it helps ("i have a totem", "my friends are coming", "you're one hit"), or say nothing. Only believe a truce if it's real.` : `- Be straight with people who aren't your enemies: the truth usually costs nothing. You can still keep things to yourself (where your valuables are) from people you don't trust.`}
 remindsOfTask: true if they're asking about or reminding you of something they asked before.
-- rule: if they tell you to STOP or NOT do something, or to always/never do something ("stop mining here", "don't kill my cows", "no pvp", "don't break stuff at spawn", "always close the door", "stay out of my house"), made=true: kind forbid/require, what = the rule in a few words, acts = what kind of doing it is about, target = the block/mob/item/player/place ("" if anything), here = only around this spot. Leave reply "" — you'll answer once you've decided. Otherwise made=false, kind "forbid", empty strings, [] and false.
+- rule: if they tell you to STOP or NOT do something, or to always/never do something ("stop mining here", "don't kill my cows", "no pvp", "don't break stuff at spawn", "always close the door", "stay out of my house"), made=true: kind forbid/require, what = the rule in a few words, acts = what kind of doing it is about, target = the block/mob/item/player/place ("" if anything), here = only around this spot. Leave reply "" — you'll answer once you've decided. No such thing said: leave "rule" out.
 
 Then read the other player:
 - playerEmotion / playerIntent: how they seem (banter between friends is "joking", not "rude").
 - trustImpact: does this make them seem more or less SAFE and reliable? -10 serious threat, -3 rude, 0 normal, +2 kind, +4 very kind. Ordinary chat is 0.
 - likeImpact: did YOU, with your personality and interests, enjoy this? This is chemistry, not politeness: funny, interesting, shares your interests, good banter → positive; boring, needy, bossy, annoying, try-hard → negative. Ordinary small talk is 0. Range -5..5.
-- promise: if THEY promise to do something for you (${PROMISE_KINDS.join('|')}), made=true with details; otherwise made=false, kind "other", empty strings and 0s.
+- promise: if THEY promise to do something for you (${PROMISE_KINDS.join('|')}), made=true with details; otherwise leave "promise" out.
 Respond with ONLY the JSON object.`
 
     // What just happened (fights, saves, truces, goals...), so what it says matches what it did.
@@ -2512,7 +2528,7 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
     let out
     try {
       out = await agent.llm.chat([{ role: 'system', content: system }, { role: 'user', content: user }],
-        { schema: ANALYSIS_SCHEMA, priority: PRIORITY.reply, label: 'reply', deep })
+        { schema: analysisSchema(plain), priority: PRIORITY.reply, label: 'reply', deep })
     } finally { clearTimeout(thinking) }
 
     emotions.fromLabel(out.emotion, out.emotionIntensity)
@@ -2548,7 +2564,21 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
     }
     const recalled = out.remindsOfTask ? tasks.recall(speaker) : null
 
+    // The model said "got it" without noting the rule: the words are plain enough.
+    if (!out.rule?.made) { const said = ruleFromText(plain, text); if (said) out.rule = said }
     if (out.rule?.made && (out.rule.what || out.rule.acts?.length)) return this.handleRule(speaker, out.rule, { whisper, message: said.join(' ') })
+    // A question isn't a job ("got any iron", "where is your furnace"), whatever a small model calls it.
+    if (out.isRequest && !recalled && requests.isQuestion(plain) && !requests.wayOrder(plain, this.placeCtx(speaker))) {
+      out.isRequest = false
+      if (!String(out.reply || '').trim()) {
+        const again = await agent.llm.chat([{ role: 'system', content: system }, { role: 'user', content: `${user}\n\nThis is a question, not a request. Set isRequest to false and write your reply: answer it from the facts above.` }],
+          { schema: analysisSchema(plain), priority: PRIORITY.reply, label: 'reply', deep }).catch(() => null)
+        out.reply = String(again?.reply || '').trim()
+      }
+    }
+    // Said it wants something without saying what it is: the words themselves are the description, not "other".
+    if (out.isRequest) out.request ||= { kind: 'other' }
+    if (out.isRequest && !String(out.request.description || '').trim()) out.request.description = plain.slice(0, 120)
     if (out.isRequest && out.request) return this.handleRequest(speaker, out.request, { whisper, message: said.join(' '), dangerNote })
     // "Get out of the cave", "take me home", "go back the way you came": an order it can carry out, however the model read it.
     if (requests.wayOrder(plain, this.placeCtx(speaker))) return this.handleRequest(speaker, { kind: 'other', description: plain.slice(0, 80), item: '', count: 0, target: '', effort: 'small', risk: 'none' }, { whisper, message: text, dangerNote })
@@ -2620,7 +2650,7 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
       const foods = new Set(Object.keys(bot.registry.foodsByName || {}))
       const inv = agent.perception?.latest?.inventory?.items || {}
       const me = bot.entity.position
-      return { inventory: inv, foods, coords: agent.coordsKnown() ? { x: me.x, y: me.y, z: me.z } : null, creative: /creative|spectator/.test(bot.game?.gameMode || '') }
+      return { inventory: inv, stored: agent.containers?.stored?.() || {}, foods, coords: agent.coordsKnown() ? { x: me.x, y: me.y, z: me.z } : null, creative: /creative|spectator/.test(bot.game?.gameMode || '') }
     })
     if (!view) return reply
     const issues = chatcontext.groundingIssues(bot.registry, reply, view)
@@ -2693,10 +2723,11 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
     log.info(`Request from ${speaker}: ${req.kind} "${req.description}" (effort ${req.effort}, risk ${req.risk}) → ${decision.outcome} (chance ${decision.chance}${decision.reason ? `, ${decision.reason}` : ''})`)
     const task = tasks.accept(speaker, decision)
     const way = this.wayTo(speaker, task)
+    const known = this.factLines(speaker, message || req.description)
 
     const what = `${req.description}${req.count > 1 ? ` (${req.count} ${req.item})` : ''}`
     const directive = {
-      comply: `You'll do it. Agree casually — no need to repeat the details.${way ? ` ${way}` : ''}`,
+      comply: `You'll do it. Agree casually — no need to repeat the details.${way ? ` ${way}` : ''}${req.fetch ? ` You don't have it on you, it's in ${req.fetch}: say you'll go get it.` : ''}`,
       partial: `You'll only do part of it: ${decision.commitCount} of the ${req.count} ${req.item} (${decision.reason}). Say it naturally, like "i can grab you ${decision.commitCount} or so".`,
       defer: `You'll do it, but later, not now (${decision.reason}). Say so naturally.`,
       refuse: agent.together?.coldAnswer(speaker, req) || `You're NOT doing it (${decision.reason}). Turn it down the way a real person would, given your mood and how you feel about them — ${personality.refusalStyle}. Don't mention rules, settings or chances.`
@@ -2713,7 +2744,7 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
       {
         role: 'user',
         content: `${speaker} said: "${message || req.description}"\nWhat they want: ${what}\nHow you feel: ${emotions.describe()}\n` +
-          `How you feel about ${speaker}: ${social.relationshipLine(speaker, { notes: 3 })}\nYour status: ${briefStatus(agent.perception?.latest)}\n\nYour decision: ${directive}`
+          `How you feel about ${speaker}: ${social.relationshipLine(speaker, { notes: 3 })}\nYour status: ${briefStatus(agent.perception?.latest)}\n${known}\nYour decision: ${directive}\nSay nothing that isn't true: no places, things or promises beyond what is written here.`
       }
     ], { schema: MESSAGE_SCHEMA, priority: PRIORITY.reply, label: 'request-reply' }).catch(() => ({ message: pick(fallback) }))
     emotions.fromLabel(out.emotion, out.emotionIntensity)
@@ -2811,6 +2842,14 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
   }
 
   /** Say something about a situation in character (used for refused commands, etc.). */
+  /** The one or two things it remembers that fit what was said: without them a short answer gets made up. */
+  factLines (speaker, text) {
+    const agent = this.agent
+    if (!text || agent.social.isHostile(speaker)) return ''
+    const lines = safe(() => recall.forChat(agent.recallView({ speaker, speakerPos: agent.bot.players[speaker]?.entity?.position }), this.plain(text), { max: 3 })) || []
+    return lines.length ? `What you remember that fits: ${lines.join('; ')}.\n` : ''
+  }
+
   async sayNaturally (to, situation, whisper, fallback = null) {
     const agent = this.agent
     const out = await agent.llm.chat([
@@ -5921,9 +5960,12 @@ class Agent {
   watchBlocks (bot) {
     const dim = () => String(bot.game?.dimension)
     const half = (b) => { const p = safe(() => b?.getProperties?.()) || {}; return p.half === 'upper' || p.part === 'head' } // the other half of a door or bed
+    // Behind its back, but close enough to hear, and nobody else is near: whoever stands there did it.
+    const heard = (e, pos) => !e.crouching && bot.entity && pos.distanceTo(bot.entity.position) <= 16 &&
+      !Object.values(bot.players).some((p) => p.entity && p.entity !== e && p.entity !== bot.entity && p.entity.position.distanceTo(pos) < 10)
     this.activity.onWork = (who, did, name, pos, block) => {
       const e = bot.players[who]?.entity
-      if (!e || !this.seesPlayer(e) || half(block)) return
+      if (!e || half(block) || !(this.seesPlayer(e) || heard(e, pos))) return
       if (did === 'built') this.places.onOthers(who, name, pos, dim())
       else this.places.handiwork.dug(who, name, pos, dim())
     }
@@ -5940,12 +5982,12 @@ class Agent {
   }
 
   /** Chests, beds, doors, signs, tables standing around: noted once it sees them, whoever's they are. */
-  noteThings () {
+  noteThings (around = null) {
     const { bot, places, senses } = this
     this._thingIds ||= bot.registry.blocksArray.filter((b) => NOTABLE.test(b.name)).map((b) => b.id)
     const dim = String(bot.game?.dimension)
     let looks = 0
-    for (const p of bot.findBlocks({ matching: this._thingIds, maxDistance: 16, count: 40 })) {
+    for (const p of bot.findBlocks({ matching: this._thingIds, count: 40, ...(around ? { point: around, maxDistance: 8 } : { maxDistance: 16 }) })) {
       const b = bot.blockAt(p)
       const known = b && places.landmarks.thingAt(p, dim)
       if (!b || (known && known.name === b.name)) { if (known) known.at = Date.now(); continue }
@@ -5967,6 +6009,9 @@ class Agent {
     const visible = sp ? seen.some((x) => x.entity === sp && x.how !== 'memory') : false
     const step = goals?.current?.steps?.[goals.current.now]?.text
     const t = tasks.active?.()
+    // "Whose chest is that?": anyone would look over to where they stand.
+    const speakerPos = sp && (visible || sp.position.distanceTo(me) <= 16) ? sp.position : null
+    if (speakerPos && /\b(this|that|these|those|here|there|whose)\b/i.test(message)) safe(() => this.noteThings(speakerPos))
     const others = Object.values(bot.players).filter((p) => p.entity && p.username !== speaker && p.username !== bot.username && p.entity.position.distanceTo(me) < 24)
       .map((p) => ({ name: p.username, activity: describeActivity(this.activity?.of(p.username)) }))
     return {
@@ -5986,7 +6031,7 @@ class Agent {
         step,
         queued: (tasks.queued?.() || []).slice(0, 3).map((q) => `${q.description} for ${q.from}`)
       },
-      places: safe(() => recall.forChat(this.recallView({ speaker, speakerPos: sp && visible ? sp.position : null }), message)) || [],
+      places: safe(() => recall.forChat(this.recallView({ speaker, speakerPos }), message)) || [],
       reading: safe(() => this.mind?.reading(4)) || [],
       thoughts: safe(() => this.mind?.recent(3).map((t) => t.text)) || [],
       notes: [this.spearPractice?.describe(), ...(safe(() => this.together?.notesFor(speaker)) || [])].filter(Boolean),
@@ -7074,6 +7119,7 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
     })
     // The body among other things (natural.js): arrivals that slide to a stop, straight lines over open ground,
     // being pushed by whoever it bumps into, and doors closed behind it.
+    installClimbing(bot) // ladders (climb.js): before the lines are straightened, it puts the route beside the ladder
     installNaturalStop(bot, { enabled: () => config.behavior.naturalStops !== false })
     installSmoothPaths(bot, { enabled: () => config.behavior.straightPaths !== false })
     installBodies(bot, { enabled: () => config.behavior.pushedByOthers !== false })
@@ -7259,4 +7305,4 @@ function main () {
 
 if (require.main === module) main()
 
-module.exports = { Agent, Brain, ChatResponder, Perception, ChatManager, EventReactor, OllamaClient, loadConfig, deepMerge, parsePluginChat, loginFor, fallbackServer, serverMods, errText, stripThinking, sampleDecisionPrompt, usesCompactPrompt, instructionFromText, pruneState, stableFirst, unknownSettings, readJson, buildTrainedPrompt, DEFAULT_CONFIG }
+module.exports = { Agent, Brain, ChatResponder, Perception, ChatManager, EventReactor, OllamaClient, loadConfig, deepMerge, parsePluginChat, loginFor, fallbackServer, serverMods, errText, stripThinking, sampleDecisionPrompt, usesCompactPrompt, instructionFromText, analysisSchema, pruneState, stableFirst, unknownSettings, readJson, buildTrainedPrompt, DEFAULT_CONFIG }

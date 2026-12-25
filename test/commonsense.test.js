@@ -38,6 +38,10 @@ assert.equal(review(act('mineBlock', { blockType: 'coal_ore', count: 3 }), view(
 const skipped = { ...failed, code: 'TRIED_TWICE', message: 'skipped' }
 assert.equal(review(act('mineBlock', { blockType: 'iron_ore', count: 3 }), view({ recent: [failed, skipped, skipped] })), null, 'its own skips are not failures')
 
+const walked = { action: 'explore', args: { distance: 40 }, ok: true }
+assert.equal(review(act('mineBlock', { blockType: 'iron_ore', count: 3 }), view({ recent: [failed, failed, walked] })), null, 'none there says nothing about here')
+assert.equal(review(act('mineBlock', { blockType: 'iron_ore', count: 3 }), view({ recent: [{ ...failed, code: 'NO_TOOL' }, { ...failed, code: 'NO_TOOL' }, walked] })).code, 'TRIED_TWICE', 'walking does not make a pickaxe')
+
 // Plenty of wood already
 assert.equal(review(act('mineBlock', { blockType: 'oak_log', count: 8 }), view({ inv: { oak_log: 20, oak_planks: 40 } })).code, 'ENOUGH')
 assert.equal(review(act('mineBlock', { blockType: 'log', count: 8 }), view({ inv: { birch_log: 30 } })).code, 'ENOUGH')

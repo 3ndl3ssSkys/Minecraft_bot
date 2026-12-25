@@ -26,6 +26,9 @@ const STATIONS = /^(crafting_table|furnace|smoker|blast_furnace)$/
 const PLENTY = [[WOOD, 24, (inv) => sum(inv, /_log$|_stem$/) + sum(inv, /_planks$/) / 4], [/^(stone|cobblestone|cobbled_deepslate|deepslate)$/, 192, (inv) => sum(inv, /^(cobblestone|cobbled_deepslate|stone)$/)], [/^(dirt|grass_block|sand|gravel|netherrack)$/, 128, (inv, b) => inv[b === 'grass_block' ? 'dirt' : b] || 0]]
 const VALUABLE = /diamond|netherite|emerald|totem|elytra|enchanted|golden_apple|beacon|nether_star|shulker|trident|heart_of_the_sea|ancient_debris/
 
+// Failures that are about where it stands, and the actions that end up somewhere else.
+const HERE_ONLY = new Set(['NOT_FOUND', 'NOT_IN_VIEW', 'NO_PATH', 'PATH_TIMEOUT', 'WRONG_PLACE'])
+const TRAVEL = /^(explore|moveToBlock|goBackTo|moveToPlayer|followPlayer|trackPlayer|rideTo|enterPortal|stripMine|climbOut)$/
 const GUARD_CODES = new Set(['TRIED_TWICE', 'ALREADY_HAVE', 'ENOUGH', 'NOT_HUNGRY', 'NOT_NIGHT', 'ALREADY_DONE', 'ALREADY_HERE', 'VALUABLE', 'RULE', 'NOT_YOURS', 'KNOWN'])
 const sum = (inv, re) => Object.entries(inv).filter(([n]) => re.test(n)).reduce((a, [, c]) => a + (Number(c) || 0), 0)
 const nice = (n) => String(n).replace(/_/g, ' ')
@@ -58,7 +61,10 @@ function review (decision, v) {
   const wants = v.wants || (() => false)
 
   // --- the same thing failing again and again -------------------------------------------------------------
-  const recent = (v.recent || []).slice(-4)
+  // "None here" says nothing about the next place: after a walk it may look again.
+  const all = (v.recent || []).slice(-4)
+  const walked = all.findLastIndex((a) => a.ok && TRAVEL.test(a.action))
+  const recent = all.filter((a, i) => i > walked || !HERE_ONLY.has(a.code))
   // Real failures only: its own "skipped" verdicts and interruptions don't count.
   const sameFails = recent.filter((a) => a.action === name && sameArgs(a.args, args) && !a.ok && !GUARD_CODES.has(a.code) && a.code !== 'ABORTED' && a.code !== 'INTERRUPTED')
   if (sameFails.length >= 2) {

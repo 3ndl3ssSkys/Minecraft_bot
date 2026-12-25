@@ -164,4 +164,14 @@ tasks.tasks.push(old); tasks.lastTick = Date.now() - 60000; tasks.tick()
 assert.ok(old.age > 5 && old.status !== 'forgotten' && tasks.tasks.includes(old), 'a task made hours ago (on the clock) but only minutes ago (in play time) is still remembered')
 old.status = 'queued'; old.age = 179.9; tasks.lastTick = Date.now() - 60000; tasks.tick()
 assert.ok(!tasks.tasks.includes(old), 'after 3 hours of actually playing it fades')
+// "Can i have some iron": none in its pockets, but its own chest holds some: it goes and gets it. Nobody's chest: no.
+inv.length = 0
+const ask = { kind: 'give_item', description: 'some iron', item: 'iron_ingot', count: 20, effort: 'small', risk: 'none' }
+assert.equal(tasks.appraise('Boss', ask).outcome, 'refuse')
+agent.containers = { holding: (want) => (want('iron_ingot') ? [{ x: 40, y: 64, z: 0, item: 'iron_ingot', count: 14, label: 'your chest', distance: 40 }] : []) }
+const fetch = tasks.appraise('Boss', ask)
+assert.deepEqual([fetch.req.kind, fetch.req.count, fetch.req.fetch], ['gather', 14, 'your chest, 40 blocks away'])
+assert.notEqual(fetch.reason, "you don't have any iron_ingot")
+assert.equal(tasks.appraise('Boss', { ...ask, item: 'diamond' }).outcome, 'refuse')
+delete agent.containers
 console.log('\nALL TASK CHECKS PASSED')

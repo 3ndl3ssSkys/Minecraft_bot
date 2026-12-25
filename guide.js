@@ -67,7 +67,16 @@ function install (ACTIONS, h, SHORT = {}) {
         const reached = await gotoGoal(ctx, goal, { timeoutMs: 40000, label }).then(() => true, (e) => { if (e.code === 'ABORTED') throw e; return false })
         if (!reached) points = null // blocked since: straight there from here
         if (next.last && Math.hypot(dest.x - me().x, dest.z - me().z) <= 6) {
-          return `Led ${name} to ${label}.`
+          // There first: look back and let them catch up before calling it done.
+          for (let i = 0; i < 40; i++) {
+            const e = them()
+            if (e && e.position.distanceTo(me()) <= 7) break
+            if (e) await bot.lookAt(e.position.offset(0, 1.6, 0), false).catch(() => {})
+            await sleep(500)
+            throwIfAborted(ctx)
+          }
+          const e = them()
+          return e && e.position.distanceTo(me()) <= 12 ? `Led ${name} to ${label}.` : `You're at ${label}, but ${name} is still ${e ? `${Math.round(e.position.distanceTo(me()))} blocks` : 'some way'} behind.`
         }
         // Are they keeping up? Look back and wait a little; three times left behind and it stops.
         let e = them()

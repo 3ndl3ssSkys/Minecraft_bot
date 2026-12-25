@@ -228,4 +228,16 @@ function fillIn (pending, answer, { findItem = () => null, players = [] } = {}) 
   return null
 }
 
-module.exports = { planFor, wayFor, wayOrder, pickPrompt, checkPick, missing, fillIn, QUESTION }
+const ASKING = /^(?:(?:and|so|but|ok|hey|yo|oh|wait|hm+|also|bro|um+)\b[ ,]*)*(?:where|what|who|whose|when|why|how|which|is|are|was|were|did|does|has|had|do (?:you|we|they)|have (?:you|we|they)|got any|any)\b/
+const WANTS = /\b(?:can|could|will|would|wanna|want to|please|(?:can|could|may) i (?:have|get|borrow|take|use)|i (?:need|want)|give|bring|get me|grab|hand|lend|spare|show|teach|help|take me|lead|for me|with me|to me|come|follow|let us|how about|what about|why do not (?:you|we)|what if)\b/
+
+/**
+ * Is this only a question ("where is your furnace", "got any iron", "what did you dig")? A small model likes to call
+ * those requests: then a good answer is thrown away and a task called "other" is made. Reads slang.plain text.
+ */
+function isQuestion (text) {
+  const t = String(text || '').toLowerCase().replace(/['’]/g, '').trim()
+  return ASKING.test(t) && !WANTS.test(t)
+}
+
+module.exports = { isQuestion, planFor, wayFor, wayOrder, pickPrompt, checkPick, missing, fillIn, QUESTION }

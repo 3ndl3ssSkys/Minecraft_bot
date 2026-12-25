@@ -323,12 +323,16 @@ function obtainMove (o, c) {
       : { ore, minutes: (c.tier ?? 0) >= 4 ? 3 : 2, count: Math.max(1, Math.min(32, Number(pend.args.count) || 3)) }
     return { step: { name: 'stripMine', args, why: ore === 'stone' ? 'no stone in sight: digging down to it' : `no ${ore} ore in sight: digging down for some` } }
   }
-  if (o.fails >= 2) {
+  // None in sight: looking a second time from the same spot finds no more.
+  const none = o.lastCode === 'NOT_FOUND' && pend?.name === 'mineBlock'
+  if (o.fails >= (none ? 1 : 2)) {
     o.fails = 0
+    // The crafting itself went wrong twice: another place won't help with that.
+    if (o.lastCode === 'CRAFT_FAILED') return { stop: `You couldn't make ${what} just now: ${o.lastError}` }
     // Like a player: first back to where it saw some (the forest it walked past), then a look somewhere new.
     const back = c.goBack?.(pend?.args?.blockType || o.item)
     if (back) return { step: back }
-    if (++o.explores > 3) return { stop: `You couldn't get ${what}: ${o.lastError || 'nothing worked'}.` }
+    if (++o.explores > (none ? 5 : 3)) return { stop: `You couldn't get ${what}: ${o.lastError || 'nothing worked'}.` }
     return { step: { name: 'explore', args: { distance: 40 }, why: `looking somewhere else (for ${what})` } }
   }
   const count = o.flex ? (inv[o.item] || 0) + (o.count - have) : o.count
@@ -358,7 +362,9 @@ function obtainMove (o, c) {
  */
 function inStore (o, step, missing, c) {
   const list = []
-  const here = step && (step.name === 'craftItem' || step.name === 'smeltItem' || (step.name === 'mineBlock' && c.near?.[step.args?.blockType]))
+  const near = c.near || {}
+  const seen = (b) => near[b] || (b === 'log' && Object.keys(near).some((n) => /_(log|stem)$/.test(n)))
+  const here = step && (step.name === 'craftItem' || step.name === 'smeltItem' || (step.name === 'mineBlock' && seen(step.args?.blockType)))
   if (o.flex !== 'food' && o.flex !== 'bed') list.push({ want: (n) => n === o.item, count: Math.max(1, missing), far: step?.name === 'craftItem' ? 24 : here ? 32 : 128 })
   if (o.flex === 'food') list.push({ want: (n) => READY_FOOD.test(n), count: Math.max(1, o.count), far: 128 })
   if (here || !step) return list
@@ -366,7 +372,7 @@ function inStore (o, step, missing, c) {
   const count = Math.max(1, Number(step.args?.count) || 1)
   const metal = name.match(/(iron|gold|copper)(_ore)?$/)?.[1]
   if (metal) list.push({ want: (n) => n === `${metal}_ingot`, count, far: 128 }, { want: (n) => n === `raw_${metal}`, count, far: 128 })
-  else if (/_log$|_stem$/.test(name)) list.push({ want: (n) => /_(log|stem)$/.test(n), count, far: 96 })
+  else if (/(^|_)(log|stem|wood)$/.test(name)) list.push({ want: (n) => /_(log|stem)$/.test(n), count, far: 96 }, { want: (n) => /_planks$/.test(n), count: count * 4, far: 96 })
   else if (/_ore$/.test(name)) list.push({ want: (n) => n === { lapis: 'lapis_lazuli' }[name.replace(/^deepslate_|_ore$/g, '')] || n === name.replace(/^deepslate_|_ore$/g, ''), count, far: 128 })
   else if (/^(stone|cobblestone)$/.test(name)) list.push({ want: (n) => n === 'cobblestone', count, far: 48 })
   else if (name) list.push({ want: (n) => n === name, count, far: 96 })

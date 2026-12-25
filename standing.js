@@ -56,6 +56,9 @@ const tidy = (t) => t.replace(/\s+/g, ' ')
   .replace(/^(?:can|could|would|will) (?:you|we)(?: please)?\s+/, '').replace(/^(?:please|just|maybe)\s+/, '')
   .replace(/\s+please$/, '').replace(/^[\s,]+|[\s,]+$/g, '').trim()
 
+// "i'll bring you a diamond in 5 min" is what they will do: a promise, not a job.
+const THEIRS = /^(?:(?:ok|yeah|yes|sure|hey|yo|bro|and|then|alright)\b[ ,]*)*(?:i|we)(?:'ll|'m| will| am| can| might| may| could| shall)?(?: going to| gonna| probably| just| maybe| also| try to)* (?:bring|give|get|make|come|go|be|help|build|meet|join|log|hop|do|send|trade|show|drop|leave|craft|mine|grab|fetch|be back)\b/
+
 /**
  * The "when" in a request (plain English: slang.plain first).
  * @param {{ now?: number, findItem?: (text: string) => string|null }} o
@@ -69,7 +72,7 @@ function parse (text, { now = Date.now(), findItem = () => null } = {}) {
   const act = TELL.test(t) || REMIND.test(t) ? 'say' : 'task'
   const said = (rest) => tidy(rest.replace(TELL, ' ').replace(REMIND, ' ').replace(/^\s*(?:to|that|about)\b/, ' '))
   // "what are you doing later" is a question, not a job for later.
-  const make = (when, rest, repeat = again) => (act === 'task' && QUESTION.test(rest) ? null : { when, repeat: Boolean(repeat), act, rest: act === 'say' ? said(rest) : rest })
+  const make = (when, rest, repeat = again) => (act === 'task' && (QUESTION.test(rest) || THEIRS.test(rest)) ? null : { when, repeat: Boolean(repeat), act, rest: act === 'say' ? said(rest) : rest })
   let m
 
   // Keep something in stock: "make sure we always have torches", "keep the chest stocked with food".

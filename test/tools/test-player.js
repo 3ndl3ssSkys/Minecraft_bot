@@ -43,6 +43,7 @@ bot.once('spawn', async () => {
         for (let i = 0; i < count; i++) {
           const item = bot.inventory.items().find((x) => x.name === n)
           const under = bot.blockAt(from.offset(2, -1, i - Math.floor(count / 2)))
+          if (under && bot.blockAt(under.position.offset(0, 1, 0))?.boundingBox === 'block') { from.x++; i--; if (from.x > bot.entity.position.x + 5) break; continue } // taken: the next row
           if (!item || !under) { console.log(`nothing to place (${n})`); break }
           try { await bot.equip(item, 'hand'); await Promise.race([bot.placeBlock(under, new Vec3(0, 1, 0)), wait(900)]); console.log('placed', n) } catch (e) { console.log('place failed', e.message) }
           await wait(500)
