@@ -952,6 +952,11 @@ const itemLabel = (item) => {
   return left === null ? `${item.name}${item.count > 1 ? ` x${item.count}` : ''}` : `${item.name} (${Math.round((left / item.maxDurability) * 100)}% durability)`
 }
 
+/** Has this block a side that isn't against another full block (so that a player could see it at all)? */
+function openSide (bot, pos) {
+  return [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].some((d) => { const b = bot.blockAt(pos.offset(...d), false); return b && b.boundingBox !== 'block' })
+}
+
 class Perception {
   constructor (agent) {
     this.agent = agent
@@ -1026,7 +1031,8 @@ class Perception {
       if (!block) return
       const dist = bot.entity.position.distanceTo(pos)
       const k = `${pos.x},${pos.y},${pos.z}`
-      let visible = dist <= 3 || this.agent.senses.canSeeBlock(bot, pos)
+      // Right beside it, anything with a side in the open is noticed. Sealed in the rock it isn't, however near.
+      let visible = (dist <= 3 && (!realistic || openSide(bot, pos))) || this.agent.senses.canSeeBlock(bot, pos)
       if (visible) this.blockMemory.set(k, { name: block.name, at: Date.now() })
       else if (realistic) {
         const m = this.blockMemory.get(k)
@@ -6012,11 +6018,12 @@ class Agent {
       const bot = this.bot
       if (!bot?.entity || String(bot.game?.dimension) !== dim) return
       const ids = bot.registry.blocksArray.filter((b) => sightKind(b.name) === kind).map((b) => b.id)
-      // What it can see from here, or the very block it remembers. Not what is hidden in the rock.
+      // What it can see from here, or what lies open close to where it saw some (the same measure mineBlock's knownOre
+      // goes by: the one behind its back is still known). Not what is hidden in the rock.
       safe(() => this.places.onTaken(name, pos, dim, (spot) => {
         const at = new Vec3(spot.x, spot.y, spot.z)
         if (ids.includes(bot.blockAt(at, false)?.type)) return at
-        return bot.findBlocks({ point: at, matching: ids, maxDistance: SIGHT_MERGE, count: 24 }).find((p) => this.senses.canSeeBlock(bot, p)) || null
+        return bot.findBlocks({ point: at, matching: ids, maxDistance: SIGHT_MERGE, count: 24 }).find((p) => p.distanceTo(at) <= 12 ? openSide(bot, p) : this.senses.canSeeBlock(bot, p)) || null
       }))
     }, 1500))
     this._taken.get(kind).unref?.()

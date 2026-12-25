@@ -1139,7 +1139,7 @@ const ACTIONS = {
       let failures = 0
       const failureNotes = []
       const maxFailures = 3
-      let sealed = 0 // matches buried in rock, out of sight
+      const sealed = new Set() // matches buried in rock or out of sight; looked at anew each time (it moves, and digs things free)
 
       while (mined < count && failures < maxFailures) {
         throwIfAborted(signal)
@@ -1157,12 +1157,11 @@ const ACTIONS = {
         // Realistic sight: only blocks with a side open to the air can be known about (no ores through solid rock).
         if (ctx.config.senses?.realisticSight !== false && !(ctx.config.intelligence?.allowXray && ctx.intel?.can?.('seeThroughWalls', 'senses'))) {
           const hidden = candidates.filter((p) => !exposed(bot, p))
-          hidden.forEach((p) => skip.add(p.toString()))
-          sealed += hidden.length
+          hidden.forEach((p) => sealed.add(p.toString()))
           candidates = candidates.filter((p) => !hidden.includes(p))
           // Ore further off: it must have it in view from here, or have seen some around there before. An open side in a
           // cave thirty blocks below its feet tells it nothing.
-          while (candidates.length && !knownOre(ctx, candidates[0])) { skip.add(candidates.shift().toString()); sealed++ }
+          while (candidates.length && !knownOre(ctx, candidates[0])) sealed.add(candidates.shift().toString())
         }
         if (candidates.length === 0) break
         const pos = candidates[0] // findBlocks returns nearest first
@@ -1269,7 +1268,7 @@ const ACTIONS = {
       const notes = failureNotes.length ? ` Notes: ${[...new Set(failureNotes)].slice(0, 3).join(' | ')}` : ''
       if (mined === 0) {
         throw new ActionError(failures ? 'MINING_FAILED' : 'NOT_FOUND',
-          failures ? `Could not mine any ${blockType}.${notes}` : `No ${blockType} in sight within ${maxDistance} blocks${sealed ? ' (any there may be is buried in rock where you can\'t see it: for ores, stripMine digs to them)' : ''}.`)
+          failures ? `Could not mine any ${blockType}.${notes}` : `No ${blockType} in sight within ${maxDistance} blocks${sealed.size ? ' (any there may be is buried in rock where you can\'t see it: for ores, stripMine digs to them)' : ''}.`)
       }
       return `Mined ${mined}/${count} ${blockType}.${notes}`
     }

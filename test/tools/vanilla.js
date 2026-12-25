@@ -244,13 +244,17 @@ const checks = {
   async forget (t) { // it remembers where it saw iron, and no longer once it has taken the last of it
     const seen = () => t.agent.places.seen.find((x) => x.kind === 'iron ore' && Math.abs(x.x - t.at.x) < 24)
     t.agent.places.seen = t.agent.places.seen.filter((x) => x.kind !== 'iron ore')
-    t.srv.set(t.place(4, 0, 0), 'iron_ore'); t.srv.set(t.place(4, 0, 2), 'iron_ore'); await t.give('stone_pickaxe', 1)
+    // The second one stands behind a wall: out of sight from where it takes the first.
+    t.srv.set(t.place(4, 0, 0), 'iron_ore'); t.srv.set(t.place(4, 0, 4), 'iron_ore'); t.srv.fill(t.place(0, 0, 2), t.place(8, 2, 2), 'stone'); await t.give('stone_pickaxe', 1)
     for (let k = 0; k < 20 && !seen(); k++) { t.agent.noteSightings(t.agent.perception.snapshot()); await wait(300) }
     assert(seen(), 'it should have noticed the iron ore in front of it')
     await t.timed('mineBlock', { blockType: 'iron_ore', count: 1, exact: true }); await wait(2500)
     const left = t.bot.findBlock({ matching: t.bot.registry.blocksByName.iron_ore.id, maxDistance: 16 })
     assert(left && seen() && seen().z === left.position.z, `one is left and it should remember that one: ${JSON.stringify(seen())}`)
-    const said = await t.timed('mineBlock', { blockType: 'iron_ore', count: 1, exact: true }); await wait(2500)
+    const said = await t.timed('mineBlock', { blockType: 'iron_ore', count: 1, exact: true })
+    // One sealed in the ground under its feet: no player could know of it.
+    const p = t.bot.entity.position.floored(); t.srv.set({ x: p.x, y: p.y - 3, z: p.z }, 'iron_ore'); await wait(2500)
+    assert(!t.agent.perception.snapshot().nearbyBlocks.iron_ore, 'it should not know of iron sealed in the ground')
     assert(!seen(), `both are gone, it still remembers ${JSON.stringify(seen())}`)
     return said
   },
