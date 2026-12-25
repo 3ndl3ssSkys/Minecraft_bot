@@ -33,6 +33,7 @@ function install (ACTIONS, h, SHORT = {}) {
 
   ACTIONS.guidePlayer = {
     description: 'Lead a player to a place you know: "home", "bed", "farm", "portal", "surface" (out of a cave), "back" (the way you came), something you remember seeing ("village", "trees", "iron", "cows"...), or coordinates. You walk ahead and wait for them to keep up.',
+    maxMs: () => 900000, // it stops by itself after 60 legs, or when they stop following
     params: { playerName: 'string', place: 'string: home | bed | farm | portal | village | trees | iron | ... | "x y z"' },
     async run (ctx, args) {
       const { bot } = ctx

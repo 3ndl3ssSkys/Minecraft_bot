@@ -421,13 +421,15 @@ function install (ACTIONS, h, SHORT = {}) {
     }
   }
 
+  const STAY = { min: 5, max: 600, def: 60 }
   ACTIONS.stayHidden = {
+    maxMs: (args) => argNumber(args, 'maxSeconds', STAY) * 1000 + 20000,
     description: 'Stay shut in until it is quiet outside (no monster close for a while), or for maxSeconds. Only while hiding.',
     params: { maxSeconds: 'number, optional (default 60)' },
     async run (ctx, args) {
       const { bot, signal } = ctx
       if (!stillHidden(bot)) { bot._hidden = null; throw new ActionError('NOT_HIDDEN', 'You are not shut in anywhere.') }
-      const max = argNumber(args, 'maxSeconds', { min: 5, max: 600, def: 60 }) * 1000
+      const max = argNumber(args, 'maxSeconds', STAY) * 1000
       const t0 = Date.now()
       let quietSince = null
       const near = () => Object.values(bot.entities).filter((e) => e.kind === 'Hostile mobs' && e.position && e.position.distanceTo(bot.entity.position) < 12)

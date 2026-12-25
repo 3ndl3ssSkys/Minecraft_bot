@@ -16,6 +16,7 @@
  */
 
 const { Vec3 } = require('vec3')
+const { ORE_WORTH, takesOre } = require('./understand')
 
 const solid = (b) => Boolean(b && b.boundingBox === 'block')
 const open = (b) => Boolean(b && b.boundingBox === 'empty' && !/water|lava/.test(b.name))
@@ -74,7 +75,7 @@ function install (ACTIONS, h, SHORT = {}) {
   }
 
   /** Break the block at pos if there is one (best tool), refusing to open into lava or water. */
-  const dig = async (ctx, pos, { check = true } = {}) => {
+  const dig = async (ctx, pos, { check = true, aim = null } = {}) => {
     const { bot } = ctx
     const b = bot.blockAt(pos)
     if (!b || b.boundingBox === 'empty') return true
@@ -83,7 +84,7 @@ function install (ACTIONS, h, SHORT = {}) {
     // Feet down first: the game digs five times slower in the air, and a step down a staircase is a short fall.
     for (let i = 0; i < 24 && !bot.entity.onGround && !bot.entity.isInWater && bot.entity.velocity.y < 0; i++) await sleep(25)
     await equipToolFor(ctx, b).catch(() => {})
-    await digWithAbort(ctx, b)
+    await digWithAbort(ctx, b, null, aim)
     return true
   }
 
@@ -377,17 +378,24 @@ function install (ACTIONS, h, SHORT = {}) {
   }
 
   /** Ores showing around it (a face in the open, within reach, no lava or water on them): dig them. */
-  const takeOres = async (ctx, found) => {
+  const takeOres = async (ctx, found, { wanted = null, slack = 1 } = {}) => {
     const { bot } = ctx
+    const inv = {}
+    for (const i of bot.inventory.items()) inv[i.name] = (inv[i.name] || 0) + i.count
+    const takes = (name) => takesOre(name, { inv, pickRank: pickTier(bot), tier: ctx.intel?.level?.('knowledge') ?? 7, wanted: Boolean(wanted?.test(name)), slack })
     const here = bot.entity.position.floored()
     const seen = bot.findBlocks({ matching: (b) => ORES.test(b.name), maxDistance: 4, count: 6 })
       .map((pos) => bot.blockAt(pos))
       .filter((b) => b && [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].some((d) => open(bot.blockAt(b.position.offset(...d))))) // only ores it can see
     let n = 0
     for (const b of seen) {
-      if (b.position.distanceTo(here) > 4.5 || hazardAround(bot, b.position)) continue
+      if (b.position.distanceTo(here) > 4.5 || !takes(b.name) || hazardAround(bot, b.position)) continue
       try {
-        if (await dig(ctx, b.position)) { found[b.name] = (found[b.name] || 0) + 1; n++ }
+        if (await dig(ctx, b.position)) {
+          found[b.name] = (found[b.name] || 0) + 1; n++
+          const gives = ORE_WORTH.find(([re]) => re.test(b.name))?.[1]
+          if (gives) inv[gives] = (inv[gives] || 0) + 1 // still on its way to the pockets
+        }
       } catch (err) { if (err.code === 'ABORTED') throw err }
     }
     return n
@@ -398,6 +406,7 @@ function install (ACTIONS, h, SHORT = {}) {
    * under one half, looks at what that uncovered, then digs the other and drops one block. False when something
    * under it says stop (lava, water, a drop, bedrock): the staircase takes over from there.
    */
+  const SHAFT_LEAN = 0.15
   const shaftLevel = async (ctx, dx, dz, st) => {
     const { bot } = ctx
     const A = bot.entity.position.floored()
@@ -408,20 +417,24 @@ function install (ACTIONS, h, SHORT = {}) {
     }
     if (!solid(bot.blockAt(B.offset(0, -1, 0))) || !solid(bot.blockAt(A.offset(0, -1, 0)))) return false // not a floor to start from
     // On the line, so each half of the body has its own block under it. Without that this is just digging the
-    // block it stands on.
-    if (!await toPoint(bot, A.x + 0.5 + dx * 0.5, A.z + 0.5 + dz * 0.5)) { st.why = 'could not line up between the two blocks'; return false }
+    // block it stands on. A little to this side of it, facing the other: this block is then straight down and the
+    // other one just ahead, and the crosshair goes a few degrees between them instead of half a turn each time.
+    const at = 0.5 - SHAFT_LEAN
+    if (!await toPoint(bot, A.x + 0.5 + dx * at, A.z + 0.5 + dz * at)) { st.why = 'could not line up between the two blocks'; return false }
     const a = A.offset(0, -1, 0)
     const b = B.offset(0, -1, 0)
+    // A point on the top of the block, `d` past the line between the two.
+    const top = (d) => new Vec3(A.x + 0.5 + dx * (0.5 + d) + (dx ? 0 : bot.entity.position.x - A.x - 0.5), A.y, A.z + 0.5 + dz * (0.5 + d) + (dz ? 0 : bot.entity.position.z - A.z - 0.5))
     bot.setControlState('sneak', true) // a held shift keeps the feet on the half that is still there
     try {
-      if (!await dig(ctx, a)) return false
+      if (!await dig(ctx, a, { aim: top(-0.06) })) return false
       st.dug++
       await sleep(120)
       if (bot.entity.position.y < A.y - 0.5) return true // slipped into the half it opened: the next level mends the shaft
       // What was under it: this is the whole point of the second block.
       const under = bot.blockAt(a.offset(0, -1, 0))
       if (!solid(under) || DANGER.test(under.name)) { st.why = open(under) ? 'a cave under the shaft' : 'water or lava under the shaft'; return false }
-      if (!await dig(ctx, b)) return false
+      if (!await dig(ctx, b, { aim: top(0.3) })) return false
       st.dug++
     } finally { bot.setControlState('sneak', false) }
     return landed(bot, A.y - 1)
@@ -503,7 +516,9 @@ function install (ACTIONS, h, SHORT = {}) {
     return Math.hypot(target.x - bot.entity.position.x, target.z - bot.entity.position.z) < 0.4
   }
 
+  const DIG_MINUTES = { min: 0.5, max: 10, def: 3 }
   ACTIONS.stripMine = {
+    maxMs: (args) => argNumber(args, 'minutes', DIG_MINUTES) * 60000 + 60000, // and a minute for the last tunnel and picking up
     description: 'Mine for an ore the way players do. It gets down to the best depth for the ore (this world version) and works that level, ' +
       'checking for lava, taking the ores it uncovers and placing torches. It picks how by itself from what it knows and carries ' +
       '(staircase, spiral staircase, 2x1 shaft; then a tunnel, side branches, poke holes or a 1x1 crawl tunnel) and says why. ' +
@@ -527,7 +542,7 @@ function install (ACTIONS, h, SHORT = {}) {
       const need = MATERIAL_RANK[NEEDS[ore]] ?? 0
       if (pickTier(bot) < need) throw new ActionError('NO_SUITABLE_TOOL', `${ore} needs at least a ${NEEDS[ore]} pickaxe (obtainItem ${NEEDS[ore]}_pickaxe).`)
       const modern = Boolean(bot.registry.blocksByName.deepslate)
-      const minutes = argNumber(args, 'minutes', { min: 0.5, max: 10, def: 3 })
+      const minutes = argNumber(args, 'minutes', DIG_MINUTES)
       const end = Date.now() + minutes * 60000
       const tier = ctx.intel?.level?.('knowledge') ?? 7
       const asked = { way: mining.WAYS[String(args.way || '').toLowerCase()] ? String(args.way).toLowerCase() : null, layout: mining.LAYOUTS[String(args.layout || '').toLowerCase()] ? String(args.layout).toLowerCase() : null }
@@ -599,7 +614,7 @@ function install (ACTIONS, h, SHORT = {}) {
       const worth = (e) => ore === 'stone' || plan.layout === 'tunnel' || plan.layout === 'branch' || !rubble(e)
       /** After every step: ores showing in the walls, and when it is counting, the pieces they dropped. */
       const look = async ({ pickUp = true } = {}) => {
-        const n = await takeOres(ctx, found)
+        const n = await takeOres(ctx, found, { wanted: ore === 'stone' ? null : new RegExp(ore), slack: Number.isFinite(oreWanted) ? 0.5 : 2 })
         if (n && pickUp && (Number.isFinite(oreWanted) || plan.layout === 'poke') && h.collectNearbyDrops) await h.collectNearbyDrops(ctx, bot.entity.position, 5, 3000, worth).catch((err) => { if (err.code === 'ABORTED') throw err })
         else if (n) await sleep(300)
         return n
@@ -643,11 +658,15 @@ function install (ACTIONS, h, SHORT = {}) {
           const crawling = Boolean(bot._pose?.crawling?.())
 
           // --- straight down, one way or the other -----------------------------------------------------------
+          // Past whatever stopped the shaft, a few stairs further down: back to the quicker way.
+          if (memo.noDrop && plan.way === 'shaft' && memo.stopY - p.y >= 5 && (memo.stops || 0) < 6) memo.noDrop = false
           if (down && !crawling && !memo.noDrop && (plan.way === 'shaft' || plan.way === 'straight')) {
             const ok = plan.way === 'shaft' ? await shaftLevel(ctx, dx, dz, st) : await straightLevel(ctx, st)
             if (!ok) {
               memo.noDrop = true
-              notes.push(`${st.why || 'something under it'} at y ${Math.floor(bot.entity.position.y)}: stairs from there`)
+              memo.stopY = Math.floor(bot.entity.position.y); memo.stops = (memo.stops || 0) + 1
+              if (memo.stops <= 2) notes.push(`${st.why || 'something under it'} at y ${memo.stopY}: stairs ${plan.way === 'shaft' ? 'past it' : 'from there'}`)
+              st.why = null
             }
             await look({ pickUp: false })
             continue
@@ -676,7 +695,8 @@ function install (ACTIONS, h, SHORT = {}) {
           const next = p.offset(dx, down ? -1 : up ? 1 : 0, dz)
           const cells = down ? [p.offset(dx, 1, dz), p.offset(dx, 0, dz), next] : up ? [p.offset(0, 2, 0), next.offset(0, 1, 0), next] : [next.offset(0, 1, 0), next]
           let ok = true
-          for (const c of cells) { if (!await dig(ctx, c)) { ok = false; break } st.dug++ }
+          for (const c of cells) { const was = solid(bot.blockAt(c)); if (!await dig(ctx, c)) { ok = false; break } if (was) st.dug++ }
+          if (ok && !DANGER.test(bot.blockAt(next.offset(0, -1, 0))?.name || '') && !solid(bot.blockAt(next.offset(0, -1, 0)))) memo.holes = (memo.holes || 0) + 1 // nothing to stand on there: a drop, not a liquid
           if (!ok || !solid(bot.blockAt(next.offset(0, -1, 0))) || DANGER.test(bot.blockAt(next.offset(0, -1, 0))?.name || '')) {
             // Lava/water ahead, bedrock, or a hole: don't go there.
             turn(); continue
@@ -706,17 +726,17 @@ function install (ACTIONS, h, SHORT = {}) {
       memo.told = true
       if (plan.unknown) notes.push(`you don't know how to do a "${plan.unknown}"${plan.missing ? ` (${plan.missing})` : ''}`)
       const back = y < memo.startY - 3
-        ? (plan.way === 'shaft' || plan.way === 'straight') && !memo.noDrop ? ' The way back up is the shaft: pillarUp or climbOut.' : ' The way back up is the staircase behind you.'
+        ? (plan.way === 'shaft' || plan.way === 'straight') && !memo.stops ? ' The way back up is the shaft: pillarUp or climbOut.' : memo.stops && plan.way === 'shaft' ? ' The way back up is the way you came: pillarUp in the shafts, stairs between them.' : ' The way back up is the staircase behind you.'
         : ''
       const noteText = notes.length ? ` (${notes.join('; ')})` : ''
       if (ore === 'stone') {
         const got = stoneHeld() - (stoneWanted - stoneCount)
-        if (got <= 0) throw new ActionError('NOT_FOUND', `Dug ${dug} blocks down and still no stone${turns >= 6 ? ' (water or lava in the way)' : ''}. Try another spot.`)
+        if (got <= 0) throw new ActionError('NOT_FOUND', `${dug ? `Dug ${dug} blocks and still no stone` : 'Could not start digging down here'}${turns >= 6 ? (memo.holes >= turns / 2 ? ' (a drop on every side)' : ' (water or lava in the way)') : ''}. Try another spot.`)
         return `Dug down to stone (y ${y}): ${got} cobblestone.${back}${noteText}`
       }
       const oreText = Object.entries(found).map(([n, c]) => `${c} ${n}`).join(', ') || 'no ores yet'
       const gained = Number.isFinite(oreWanted) ? `; ${enough() ? 'you have what you came for' : `${Math.max(0, oreWanted - oreHeld())} more to find`}` : ''
-      return `Mined for ${ore} at y ${y} (best around y ${targetY}): dug ${dug} blocks, ${oreText}${gained}${torches ? `, placed ${torches} torches` : ''}${turns >= 6 ? '; kept hitting lava or water, try somewhere else' : ''}.${how}${back}${noteText}`
+      return `Mined for ${ore} at y ${y} (best around y ${targetY}): dug ${dug} blocks, ${oreText}${gained}${torches ? `, placed ${torches} torches` : ''}${turns >= 6 ? (memo.holes >= turns / 2 ? '; open drops all around, try somewhere else' : '; kept hitting lava or water, try somewhere else') : ''}.${how}${back}${noteText}`
     }
   }
 

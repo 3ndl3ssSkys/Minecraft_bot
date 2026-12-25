@@ -190,6 +190,19 @@ async function main () {
     assert.ok(took >= DIG_PAUSE_MS + bot.digTime - 30, `the next block waits its five ticks (${took} ms)`)
     assert.strictEqual(v.stats.digPauses, 1)
 
+    // the crosshair goes to the next block during the pause, not after it
+    const { Vec3 } = require('vec3')
+    let lookedAt = null
+    bot.lookAt = async (p) => { lookedAt = { p, at: Date.now() }; await sleep(150) }
+    const t2 = Date.now()
+    await bot.dig({ position: new Vec3(3, 60, -2) }, true)
+    assert.ok(lookedAt && lookedAt.at - t2 < 50 && lookedAt.p.equals(new Vec3(3.5, 60.5, -1.5)), 'turns to it at once')
+    assert.ok(Date.now() - t2 < DIG_PAUSE_MS + 100 + 90, 'and the turn is not added to the pause')
+    lookedAt = null
+    await bot.dig({ position: new Vec3(3, 60, -2) }, 'ignore')
+    assert.strictEqual(lookedAt, null, 'unless it was told where to look')
+    delete bot.lookAt
+
     // blocks that break at once have no pause
     bot.digTime = 0
     await sleep(DIG_PAUSE_MS + 20)

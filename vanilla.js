@@ -209,7 +209,12 @@ function installVanillaClient (bot, opts = {}) {
         if (wait > 0) {
           const gen = digGen
           stats.digPauses++
-          await sleep(wait)
+          // The crosshair moves on during the pause, like anyone's with the button held down, not after it.
+          const [block, force, face] = args
+          const aim = force !== 'ignore' && block?.position?.offset && typeof bot.lookAt === 'function'
+            ? block.position.offset(0.5 + (face?.x || 0) * 0.5, 0.5 + (face?.y || 0) * 0.5, 0.5 + (face?.z || 0) * 0.5)
+            : null
+          await Promise.all([sleep(wait), aim ? Promise.resolve(bot.lookAt(aim, force)).catch(() => {}) : null])
           if (gen !== digGen) throw new Error('Digging aborted')
         }
       }

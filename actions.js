@@ -2384,7 +2384,7 @@ async function footing (bot, maxMs = 1500) {
 }
 
 /** bot.dig that stops digging when the action is aborted. */
-async function digWithAbort (ctx, block, face = null) {
+async function digWithAbort (ctx, block, face = null, aim = null) { // aim: a point on the block to look at instead of its middle
   const { bot, signal } = ctx
   const onAbort = () => bot.stopDigging()
   await footing(bot)
@@ -2399,7 +2399,8 @@ async function digWithAbort (ctx, block, face = null) {
     if (e && e.position.offset(0, e.eyeHeight || 1.62, 0).distanceTo(centre) > 6) { away = true; bot.stopDigging() }
   }, 100)
   try {
-    await bot.dig(block, true, face || 'auto') // face: the side it can see (reach.js), so it never digs through another block
+    if (aim) await bot.lookAt(aim, true)
+    await bot.dig(block, aim ? 'ignore' : true, face || 'auto') // face: the side it can see (reach.js), so it never digs through another block
   } catch (err) {
     if (signal?.aborted) throw abortError(signal)
     if (bot._swim?.state?.surfacing || Date.now() - (bot._swim?.state?.cameUpAt || 0) < 4000) throw new ActionError('OUT_OF_AIR', `Ran out of air digging the ${block.name} under water and came up to breathe.`)
@@ -2750,8 +2751,11 @@ class ActionExecutor {
       signal: controller.signal
     }
 
-    // Global safety net on top of each action's own timeouts.
-    const hardTimeout = setTimeout(() => controller.abort('hard timeout'), this.config.loop.maxActionMs)
+    // Global safety net on top of each action's own timeouts. One that is meant to take longer (a long dig, a long
+    // ride) says so with `maxMs(args)`: cut off at the general limit, its report of what it did was lost.
+    let own = 0
+    try { own = Number(action.maxMs?.(args && typeof args === 'object' ? args : {})) || 0 } catch { /* a bad argument: run() says so */ }
+    const hardTimeout = setTimeout(() => controller.abort('hard timeout'), Math.max(this.config.loop.maxActionMs, own))
 
     try {
       const message = await action.run(ctx, args && typeof args === 'object' ? args : {})

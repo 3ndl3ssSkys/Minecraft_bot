@@ -742,6 +742,7 @@ function install (ACTIONS, h, SHORT = {}) {
 
   ACTIONS.rideTo = {
     description: 'Travel by boat or on horseback, steering it yourself. Fast over water: a boat you are in, one next to you, or one you carry (put on the water, picked up again after). Fast over land: a horse, donkey, mule or camel you tamed, with a saddle on. Where: x and z, a place you know ("home", "the village"), or a player.',
+    maxMs: () => 720000, // the ride itself has its own limit, by distance (at most 10 minutes)
     params: { x: 'number, optional', z: 'number, optional', place: 'optional: a place you know', playerName: 'optional: go to this player', by: 'optional: boat | horse' },
     async run (ctx, args) {
       const { bot } = ctx

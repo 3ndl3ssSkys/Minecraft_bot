@@ -241,6 +241,21 @@ const checks = {
     log.push(`now ${(t.bot.entity.position.y - FEET).toFixed(1)} up`)
     return log.join(' | ')
   },
+  async shaft (t) { // a 2x1 shaft past a cave pocket, coal and a diamond in its walls, with a stone pickaxe
+    t.srv.fill(t.place(-12, -20, -12), t.place(12, -1, 12), 'stone')
+    t.srv.fill(t.place(-2, -6, -2), t.place(2, -5, 2), 'air')
+    for (const y of [-3, -11]) t.srv.fill(t.place(-2, y, -2), t.place(2, y, 2), 'coal_ore')
+    t.srv.fill(t.place(-12, -9, -12), t.place(12, -9, 12), 'diamond_ore'); await wait(1500)
+    await t.give('stone_pickaxe', 3); await t.give('torch', 8)
+    const y0 = t.bot.entity.position.y; const began = Date.now(); let left = null
+    const watch = setInterval(() => { const y = t.bot.entity.position.y; if (y0 - y >= 11 && left === null) left = (Date.now() - began) / 1000 }, 100)
+    t.done(() => clearInterval(watch))
+    const said = await t.timed('stripMine', { ore: 'iron', minutes: 1, count: 3, way: 'shaft' })
+    const [coal, diamonds] = [await t.srv.bag('coal'), await t.srv.bag('diamond')]
+    assert(left !== null, `11 levels in a minute, it got ${(y0 - t.bot.entity.position.y).toFixed(0)} (${said})`)
+    assert(diamonds === 0 && coal > 0 && coal <= 20, `coal for its needs and no more: ${coal} coal, ${diamonds} diamonds`)
+    return `${said} | 11 levels down after ${left.toFixed(1)} s, now at ${(t.bot.entity.position.y - y0).toFixed(0)}, ${coal} coal`
+  },
   async mine (t) { // a staircase to ore in the stone
     await t.give('iron_pickaxe', 1); await t.give('torch', 16); await t.give('bread', 5)
     for (let i = 0; i < 6; i++) t.srv.set(t.place(-6 + 2 * i, -13, (i % 3) - 1), 'iron_ore')
@@ -624,7 +639,10 @@ async function main () {
     for (const [y1, y2, what] of opt('normal') ? [] : [[-15, -6, 'stone'], [-5, -3, 'dirt'], [-2, -2, 'grass_block'], [-1, 7, 'air']]) {
       for (const x of [-8, 33]) srv.fill(at.offset(x, y1 - at.y, -20), at.offset(x + 40, y2 - at.y, 20), `${what} strict`)
     }
+    // It may have dropped into a hole an earlier run left here, and the ground has just closed around it.
+    if (!opt('normal')) srv.cmd(`tp ${NAME} ${at.x}.5 ${at.y} ${at.z}.5 -90 0`)
     await wait(1200)
+    agent.lastHurtAt = 0
     let first = true
     const run = async (action, args) => {
       // Building the place made noises nobody was seen making: not something for it to go and look into.

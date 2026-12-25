@@ -245,6 +245,7 @@ function install (ACTIONS, h, SHORT = {}) {
   }
 
   ACTIONS.fightDragon = {
+    maxMs: () => 240000, // fights for 150 s a call, after getting ready
     description: 'Fight the ender dragon (in the End). Shoots the healing crystals off the towers, climbs to the caged ones, then arrows at the dragon in the air and the sword on its head when it lands. One call is a few minutes of the fight: call it again until the dragon is dead.',
     params: {},
     async run (ctx) {

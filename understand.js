@@ -571,6 +571,8 @@ function conditions (v = {}) {
 // ---------------------------------------------------------------------------------------------------------------------
 
 /** Ore by what it gives, the pickaxe it needs (rank: 0 wood .. 4 diamond) and how much is plenty. */
+/** The pickaxe an ore needs to give anything (ranks as in util.materialRank: stone 1, iron 2, diamond 4). */
+const ORE_RANK = [[/ancient_debris/, 4], [/^nether_/, 0], [/(diamond|emerald|redstone|gold)_ore$/, 2], [/(iron|copper|lapis)_ore$/, 1]]
 const ORE_WORTH = [
   [/(^|_)diamond_ore$/, 'diamond', 2, 5, 0, 64],
   [/^ancient_debris$/, 'ancient_debris', 4, 5, 5, 16],
@@ -582,6 +584,22 @@ const ORE_WORTH = [
   [/(^|_)redstone_ore$/, 'redstone', 2, 2, 3, 32],
   [/^nether_quartz_ore$/, 'quartz', 0, 2, 3, 32]
 ]
+
+/**
+ * Does it take this ore while digging past it? Never one its pickaxe gets nothing out of (a diamond under a stone
+ * pickaxe is gone for good), and not more of a common one than it has a use for. A beginner takes every ore it sees.
+ * @param {string} name the ore's block name
+ * @param {object} v { inv, pickRank, tier, wanted?: is it what it came for, slack?: times the usual amount }
+ */
+function takesOre (name, { inv = {}, pickRank = -1, tier = 7, wanted = false, slack = 1 } = {}) {
+  if (pickRank < (ORE_RANK.find(([re]) => re.test(name))?.[1] ?? 0)) return false
+  const row = ORE_WORTH.find(([re]) => re.test(name))
+  if (wanted || tier < 2) return true
+  const gives = row ? row[1] : /copper/.test(name) ? 'raw_copper' : null
+  if (!gives) return true
+  const plenty = (row ? row[5] : 16) * slack
+  return (inv[gives] || 0) + (gives === 'coal' ? (inv.charcoal || 0) : 0) + (gives === 'raw_iron' ? (inv.iron_ingot || 0) : 0) + (gives === 'raw_gold' ? (inv.gold_ingot || 0) : 0) < plenty
+}
 
 /**
  * What is worth stopping for among the things in sight.
@@ -807,5 +825,5 @@ const cap = (s) => { const t = String(s || ''); return t.charAt(0).toUpperCase()
 
 module.exports = {
   Mind, worldOf, fakeWorld, dropBelow, fallDamage, ifBroken, ifPlaced, ifUsed, standing, readScene, sceneOf, conditions, chances,
-  SCENES, SCENE_BLOCKS, TOUCHY, EFFECTS, BIOMES, ORE_WORTH, FALLS, NEEDS_FLOOR
+  SCENES, SCENE_BLOCKS, TOUCHY, EFFECTS, BIOMES, ORE_WORTH, takesOre, FALLS, NEEDS_FLOOR
 }

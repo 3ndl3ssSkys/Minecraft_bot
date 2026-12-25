@@ -277,4 +277,21 @@ console.log('== the planning benchmark: who gets iron when ==')
   console.log('ok')
 }
 
+{ // which ores it takes on the way: never one its pickaxe wastes, and a common one only while it has a use for it
+  const { takesOre } = require('../understand')
+  assert.equal(takesOre('deepslate_diamond_ore', { pickRank: 1 }), false, 'a stone pickaxe would waste it')
+  assert.equal(takesOre('deepslate_diamond_ore', { pickRank: 2 }), true)
+  assert.equal(takesOre('gold_ore', { pickRank: 1, tier: 0 }), false)
+  assert.equal(takesOre('coal_ore', { pickRank: 0, inv: { coal: 11 }, slack: 0.5 }), true)
+  assert.equal(takesOre('coal_ore', { pickRank: 0, inv: { coal: 12 }, slack: 0.5 }), false, 'enough coal for a trip after iron')
+  assert.equal(takesOre('coal_ore', { pickRank: 0, inv: { coal: 40 }, wanted: true }), true, 'unless coal is what it came for')
+  assert.equal(takesOre('coal_ore', { pickRank: 0, inv: { coal: 40 }, tier: 0 }), true, 'a beginner takes them all')
+}
+{ // an action that is meant to take longer than the general limit says so
+  const { ACTIONS } = require('../actions')
+  assert.ok(ACTIONS.stripMine.maxMs({ minutes: 3 }) > 180000 && ACTIONS.stripMine.maxMs({}) > 180000)
+  assert.ok(ACTIONS.stripMine.maxMs({ minutes: 10 }) >= 600000)
+  assert.ok(ACTIONS.stayHidden.maxMs({ maxSeconds: 600 }) > 600000 && ACTIONS.rideTo.maxMs({}) > 600000 && ACTIONS.guidePlayer.maxMs({}) > 600000)
+}
+
 console.log('\nAll mining checks passed')
