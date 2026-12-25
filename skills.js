@@ -16,7 +16,7 @@
  */
 
 const { Vec3 } = require('vec3')
-const { ORE_WORTH, takesOre } = require('./understand')
+const { ORE_WORTH, takesOre, FALLS } = require('./understand')
 
 const solid = (b) => Boolean(b && b.boundingBox === 'block')
 const open = (b) => Boolean(b && b.boundingBox === 'empty' && !/water|lava/.test(b.name))
@@ -81,6 +81,11 @@ function install (ACTIONS, h, SHORT = {}) {
     if (!b || b.boundingBox === 'empty') return true
     if (/bedrock|barrier|end_portal_frame|reinforced/.test(b.name)) return false
     if (check && hazardAround(bot, pos)) return false
+    // A bank of sand or gravel on top of it: a few blocks are dug as they come down, a whole hillside isn't. Straight
+    // over its own head even three are too many.
+    const load = loadOver(bot, pos)
+    const me = bot.entity.position.floored()
+    if (load > (pos.x === me.x && pos.z === me.z && pos.y > me.y ? 2 : 6)) return false
     // Feet down first: the game digs five times slower in the air, and a step down a staircase is a short fall.
     for (let i = 0; i < 24 && !bot.entity.onGround && !bot.entity.isInWater && bot.entity.velocity.y < 0; i++) await sleep(25)
     await equipToolFor(ctx, b).catch(() => {})
@@ -88,7 +93,40 @@ function install (ACTIONS, h, SHORT = {}) {
       if (err.code !== 'OUT_OF_REACH') throw err
       return false // the floor gave way or it was pushed: it is somewhere else now, and whatever digs goes on from there
     }
-    return true
+    return settle(ctx, pos)
+  }
+
+  /** How many blocks of sand or gravel stand on this cell, ready to come down when it opens. */
+  const loadOver = (bot, pos) => {
+    let n = 0
+    while (n < 24 && FALLS.test(bot.blockAt(pos.offset(0, n + 1, 0))?.name || '')) n++
+    return n
+  }
+
+  /**
+   * What stood on the cell it just opened comes down into it: wait for it and dig that away too, until nothing more
+   * falls. Walking in before that is how it was buried, and died, under a gravel bank. False when more comes down
+   * than it cares to dig.
+   */
+  const settle = async (ctx, pos) => {
+    const { bot } = ctx
+    const coming = () => loadOver(bot, pos) > 0 || Object.values(bot.entities || {}).some((e) => e.name === 'falling_block' && Math.abs(e.position.x - pos.x - 0.5) < 0.6 && Math.abs(e.position.z - pos.z - 0.5) < 0.6 && e.position.y > pos.y - 0.5)
+    if (!coming()) return true
+    const end = Date.now() + 30000
+    for (let quiet = 0; Date.now() < end && quiet < 3;) {
+      throwIfAborted(ctx.signal)
+      const own = bot.blockAt(bot.entity.position.offset(0, 1.62, 0)) // straight overhead: it lands on its own head
+      const hit = [own, bot.blockAt(pos)].find((b) => b && FALLS.test(b.name))
+      if (hit) {
+        quiet = 0
+        await equipToolFor(ctx, hit).catch(() => {})
+        try { await digWithAbort(ctx, hit) } catch (err) { if (err.code === 'ABORTED') throw err; return false }
+        continue
+      }
+      quiet = coming() ? 0 : quiet + 1
+      await sleep(50)
+    }
+    return !FALLS.test(bot.blockAt(pos)?.name || '') && !coming()
   }
 
   /** Walk a short straight line to the centre of a cell (no pathfinding: it's right there). */

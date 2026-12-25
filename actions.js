@@ -259,6 +259,7 @@ async function placeNearby (ctx, itemName) {
   const { bot } = ctx
   if (!findInventoryItem(bot, itemName)) throw new ActionError('MISSING_ITEM', `No "${itemName}" in inventory.`)
   const base = bot.entity.position.floored()
+  await backInCell(bot, base)
   let tries = 0
   let lastErr = null
   // A placement the server doesn't confirm (lag, protection plugins, a spot it won't allow) is retried on another spot.
@@ -300,6 +301,30 @@ async function placeNearby (ctx, itemName) {
   }
   const left = inventorySummary(bot)[normalizeName(itemName)] || 0
   throw new ActionError('PLACE_FAILED', `Couldn't put the ${itemName.replace(/_/g, ' ')} down here${lastErr ? ` (${lastErr.message})` : ''}. You still carry ${left}: don't make another. Move to open, flat ground (or somewhere you're allowed to build) and try again.`)
+}
+
+/**
+ * Back to the middle of its own cell. On the line between the two halves of its shaft the body is in the only free
+ * cell there is, and the server puts nothing into a cell with a body in it.
+ */
+async function backInCell (bot, cell, ms = 700) {
+  const e = bot.entity
+  const off = () => Math.max(Math.abs(cell.x + 0.5 - e.position.x), Math.abs(cell.z + 0.5 - e.position.z))
+  if (off() <= 0.19 || !e.onGround) return
+  if (SIDES.filter(([, y]) => !y).filter((d) => bot.blockAt(cell.offset(...d))?.boundingBox === 'block').length < 2) return // room enough elsewhere
+  const end = Date.now() + ms
+  try {
+    while (off() > 0.12 && Date.now() < end) {
+      bot._exactUntil = Date.now() + 300
+      await bot.lookAt(new Vec3(cell.x + 0.5, e.position.y + 1.6, cell.z + 0.5), true)
+      bot.setControlState('sneak', true)
+      bot.setControlState('forward', true)
+      await sleep(40)
+    }
+  } finally {
+    bot.setControlState('forward', false)
+    bot.setControlState('sneak', false)
+  }
 }
 
 /** Dig out a plain block beside it, at foot or head height, that has something under it. Returns the hole or null. */

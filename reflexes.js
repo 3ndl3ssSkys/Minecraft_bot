@@ -25,6 +25,7 @@
 const { Vec3 } = require('vec3')
 const combat = require('./combat')
 const { reactionAt } = require('./intelligence')
+const { FALLS } = require('./understand')
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const safe = (fn) => { try { return fn() } catch { return undefined } }
@@ -1034,9 +1035,20 @@ class Reflexes {
   async unstuck (block) {
     const bot = this.bot
     const canDig = this.agent.config.server.platform !== 'bedrock' && block.diggable && block.hardness < 3
-    if (canDig) { await bot.dig(block, true).catch(() => {}); return }
+    const inHead = () => { const b = bot.blockAt(bot.entity.position.offset(0, 1.62, 0)); return b?.boundingBox === 'block' ? b : null }
     const spot = this.safeSpot(2)
-    await this.moveTo(spot, 30, { jump: true })
+    // Buried by sand or gravel: more of it stands on top, so out from under it (one step, back where it came from)
+    // comes before digging. Only shut in on every side does it dig, and then until its head is free.
+    if (FALLS.test(block.name) && spot && Math.hypot(spot.x - bot.entity.position.x, spot.z - bot.entity.position.z) < 1.8) {
+      await this.moveTo(spot, 16, { sprint: false })
+      if (!inHead()) return
+    }
+    if (!canDig) return this.moveTo(spot, 30, { jump: true })
+    for (let i = 0; i < 12; i++) {
+      const b = inHead()
+      if (!b) { await sleep(250); if (!inHead()) return; continue } // the next one is on its way down
+      if (b.hardness >= 3 || await bot.dig(b, true).then(() => false, () => true)) return
+    }
   }
 
   async runFrom (pos, ticks) {

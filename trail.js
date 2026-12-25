@@ -18,6 +18,7 @@
  * Saved inside `places`, packed small. At most MAX_NODES points: the oldest detours go first.
  */
 
+const { Vec3 } = require('vec3')
 const { scout, stairway } = require('./scout')
 
 const STEEP = 10 // this far up or down, the way is looked for on foot first (scout.js)
@@ -357,11 +358,17 @@ class Trail {
   }
 }
 
-/** Is the open sky above it (leaves don't count)? The Nether has none. */
-function openSky (bot) {
-  const e = bot.entity
-  if (!e || !bot.blockAt || /nether/.test(String(bot.game?.dimension))) return false
-  const p = e.position.floored()
+/**
+ * Is it out under the open sky (leaves don't count)? The Nether has none. The bottom of a shaft doesn't count either,
+ * though the sky shows at the top of it: walled in on all four sides at head height, it still has to climb out.
+ */
+function openSky (bot) { return Boolean(bot.entity && bot.blockAt) && skyAt(bot, bot.entity.position) }
+
+function skyAt (bot, at) {
+  if (/nether/.test(String(bot.game?.dimension))) return false
+  const p = new Vec3(Math.floor(at.x), Math.floor(at.y), Math.floor(at.z))
+  const wall = (dx, dz) => { const b = bot.blockAt(p.offset(dx, 1, dz)); return Boolean(b && b.boundingBox === 'block' && !/leaves|glass/.test(b.name)) }
+  if ([[1, 0], [-1, 0], [0, 1], [0, -1]].every(([x, z]) => wall(x, z) || wall(2 * x, 2 * z))) return false
   for (let dy = 2; dy <= 48; dy++) {
     const b = bot.blockAt(p.offset(0, dy, 0))
     if (b && b.boundingBox === 'block' && !/leaves|glass/.test(b.name)) return false
@@ -552,6 +559,10 @@ function install (ACTIONS, helpers, SHORT) {
       // "Back" is the spot it leaves now (carrying on with a trip it hasn't finished doesn't move that).
       if (trail && trail.goingTo !== target.label) { trail.left = { x: Math.floor(here.x), y: Math.floor(here.y), z: Math.floor(here.z), dim, at: Date.now() }; trail.goingTo = target.label }
       const how = await travel(ctx, target, { range, trail, dim, underground, route: target.route, helpers: { ...helpers, label: target.label } })
+      // Out means out: two deep in the mouth of its own shaft is near the way out, not outside.
+      if (!(how.left > 0) && target.label === 'the way out') {
+        for (let i = 0; i < 2 && !openSky(bot); i++) await helpers.gotoGoal(ctx, { x: target.x, y: target.y, z: target.z, isEnd: (n) => skyAt(bot, n), heuristic: (n) => Math.max(0, target.y - n.y), hasChanged: () => false, isValid: () => true }, { timeoutMs: 12000, label: target.label }).catch((err) => { if (err.code === 'ABORTED') throw err })
+      }
       if (trail && !(how.left > 0)) trail.goingTo = null
       if (how.left > 0) return `On the way to ${target.label}: about ${how.left} blocks left${how.along ? ', going back the way you came' : ''}. goBackTo again to carry on.`
       return `You're at ${target.label}${how.along ? ' (went the way you know)' : ''}.`

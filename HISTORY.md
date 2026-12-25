@@ -1840,6 +1840,9 @@ Run on the cloud machine's processor, about 100 s an answer; the user's graphics
 | Swam on the spot beside a rock for a minute | it steered straight at a point round the corner: the wall took most of the stroke and a current cancelled the rest | along the rock first, then round it (`swim.js` `alongWall`); same spot: 3 s |
 | The way down ended with "Got carried away from the stone" | a floor that gave way under it counted as a failure of the whole dig | it goes on from where it landed |
 | Looked for sheep and trees at the bottom of its mine | "explore" starts from where it stands | things that live or grow in the open: up first, the way it came (`acquire.upFirst`), and trees overhead count as somewhere to go back to |
+| Buried under a gravel bank and died, digging its stairs | what stood on a cell it opened came down into it, and it walked in; the reflex dug one block of a whole column | it digs what falls until nothing more comes, leaves whole hillsides alone, and when buried steps out from under it first |
+| "You're at the way out", at y 17 | the sky does show, 48 blocks up, from the bottom of its own shaft | walled in at head height isn't outside (`trail.openSky`), and out means out in the open |
+| No crafting table at the bottom of a shaft ("server refused") | its own body stood across both cells | back into its own cell first |
 | A stone pickaxe broke a diamond ore it passed (nothing drops) | the ores it passes were never checked against the pickaxe | `understand.takesOre` (every ore and pickaxe of 26.1 compared with the game's data: 133 of 133) |
 | From the top of a tree, "can't reach" the logs right under it; then no room for the crafting table in the trunk's hole | a log wrapped in leaves can't be seen from anywhere; no free spot beside it | gets beside it, clears the leaves; digs one plain block out for the table (check `tree`) |
 

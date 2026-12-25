@@ -65,7 +65,7 @@ Everything learned while building this bot: what it is, how it's put together, w
   - Next for the user: `git pull`, play, send the log (the "Thought for" lines show where the time goes).
 - **The real server and a real model (HISTORY.md §59):**
   - The user: "test the untested ones too, like caves and chests".
-  - **Built:** `test/tools/vanilla.js` (the real Agent on Mojang's `server.jar`, checked against the server's own data; 34 checks on a flat world, `cavern` / `light` / `alone` on natural terrain), `libfixes.js`, `doors.js`, `climb.js`, `scout.js`, `steps.js`, `outlook.js`.
+  - **Built:** `test/tools/vanilla.js` (the real Agent on Mojang's `server.jar`, checked against the server's own data; 36 checks on a flat world, `cavern` / `light` / `alone` on natural terrain), `libfixes.js`, `doors.js`, `climb.js`, `scout.js`, `steps.js`, `outlook.js`.
   - **All checks pass on 26.1**, eight of them also run on 26.1.2: chests, signs, crafting, furnace, bed, caves (dug and natural, down to 49 deep), leading a player out, doors, fights, hiding, digging, farming, breeding, boat, horse, Nether portal, enchanting, anvil, brewing, trading.
   - **Fixed:** what the table in §59 lists (ore speed, sounds, light, enchantments, boats, doors, zombie spacing, bed, deep caves, stale pockets, worn pickaxe, drops under water, ways down, exploring out to sea).
   - **Real model:** facts about its own chests right after the fixes; short reply form 96 tokens instead of 214. Left alone for 7 minutes in natural terrain: stone pickaxe at 105 s, y 17, 2 raw iron, no deaths.
@@ -444,6 +444,9 @@ Reflexes (every physics tick, 20/s, no LLM): falls, lava, drowning, hits → tak
 - **A boat just put down sits on the edge of a cell the planner won't start from:** `riding.startCell` takes the next one out.
 - **Running more than two of these servers at once on four cores makes checks fail** (`boat`, `stone`: everything runs late). Two at a time.
 - **A log wrapped in leaves has no spot that sees it:** `mineBlock` gets within 2 of a block with no open side, then `digAside`. `placeNearby` digs one block out (`makeRoom`) when there is no free spot.
+- **Near is not "in sight" either:** `nearbyBlocks` once counted everything within 3 blocks as seen, also ore sealed in the rock beside a shaft (`openSide` decides now). It knew of ore no player could see and climbed 45 blocks back for it.
+- **What a search leaves out at the first glance must be looked at again** after each step (`mineBlock`'s `sealed`, not `skip`): the bot moves and digs things free.
+- **A current can cancel a swimmer's stroke** (0.014 a tick against 0.014 sideways at 45° into a wall): `swim.alongWall` turns along the rock first.
 - **An open side is not "in sight":** `knownOre` (actions.js) asks `senses.canSeeBlock` or `places.seen` for ore further than 6 blocks.
 - **`swim.waterMoves` stops at waterfalls** (three falling blocks above): the climb is slow and drowns it.
 - **`perception.latest` is up to 2 s old.** The loop takes a fresh one after every action; anything that decides on the pockets needs that.

@@ -170,6 +170,14 @@ const helpers = (gotoGoal) => ({ ActionError, gotoGoal, goals, throwIfAborted ()
   assert.equal(worthIt({ length: 400 }, at(0, 20, 0), at(100, 20, 0), { underground: true }), true)
   assert.equal(openSky(stand(deep, { roof: true })), false)
   assert.equal(openSky(stand(deep, { roof: false })), true)
+  { // the bottom of its own shaft isn't outside, though the sky shows at the top of it
+    const bot = stand(at(0, 60, 0), { roof: false })
+    const rock = (p) => p.y < 64 && !(p.x === 0 && p.z === 0)
+    bot.blockAt = (p) => rock(p) ? { name: 'stone', boundingBox: 'block' } : { name: 'air', boundingBox: 'empty' }
+    assert.equal(openSky(bot), false)
+    bot.entity.position = at(0, 63, 0)
+    assert.equal(openSky(bot), true, 'one deep: it looks out over the edge')
+  }
   // travel gives up honestly when nothing works.
   const stuck = stand(at(0, 65, 0))
   await assert.rejects(travel({ bot: stuck }, at(200, 65, 0), { trail: new Trail(), dim: D, helpers: helpers(async () => { throw new ActionError('NO_PATH', 'x') }) }), /Couldn't get any closer than 200/)

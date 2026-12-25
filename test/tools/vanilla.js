@@ -273,6 +273,36 @@ const checks = {
     assert(diamonds === 0 && coal > 0 && coal <= 20, `coal for its needs and no more: ${coal} coal, ${diamonds} diamonds`)
     return `${said} | 11 levels down after ${left.toFixed(1)} s, now at ${(t.bot.entity.position.y - y0).toFixed(0)}, ${coal} coal`
   },
+  async pit (t) { // at the bottom of its own 2x1 shaft: put a table down, make something, and out at the top again
+    t.srv.fill(t.place(-9, -20, -9), t.place(9, -1, 9), 'stone'); await wait(1200)
+    t.agent.places.stations = []; await t.give('iron_pickaxe', 1); await t.give('oak_log', 3); await t.give('cobblestone', 20)
+    const log = [await t.timed('stripMine', { ore: 'iron', minutes: 0.35, count: 3, way: 'shaft' })]
+    const deep = t.at.y - t.bot.entity.position.y
+    assert(deep >= 5, `only ${deep.toFixed(1)} down (${log[0]})`)
+    log.push(await t.timed('craftItem', { itemName: 'stone_pickaxe', count: 1 }))
+    assert(await t.srv.bag('stone_pickaxe') === 1, `the server should have the pickaxe (${log.join(' | ')})`)
+    log.push(await t.timed('goBackTo', { place: 'surface' }))
+    assert(t.bot.entity.position.y >= t.at.y - 1.1, `it should be out at the top: ${(t.at.y - t.bot.entity.position.y).toFixed(1)} below (${log.join(' | ')})`)
+    return `${deep.toFixed(0)} down | ${log.slice(1).join(' | ')}`
+  },
+  async gravel (t) { // stairs down that begin under a bank of gravel: it comes down into every step; and buried by it outright
+    t.srv.fill(t.place(-9, -12, -9), t.place(9, 1, 9), 'stone'); t.srv.fill(t.place(-9, 2, -9), t.place(9, 5, 9), 'gravel')
+    t.srv.set(t.place(0, 2, 0), 'stone')
+    t.srv.fill(t.at, t.place(0, 1, 0), 'air'); t.srv.cmd(`tp ${NAME} ${t.at.x + 0.5} ${t.at.y} ${t.at.z + 0.5}`)
+    t.done(() => { t.srv.fill(t.place(-9, 0, -9), t.place(9, 5, 9), 'air') })
+    await wait(1200); await t.give('stone_pickaxe', 2); await t.give('stone_shovel', 1)
+    t.agent.lastHurtAt = 0; let low = 20
+    const watch = setInterval(() => { low = Math.min(low, t.bot.health) }, 50); t.done(() => clearInterval(watch))
+    const said = await t.timed('stripMine', { ore: 'iron', minutes: 0.6, count: 3, way: 'staircase' })
+    assert(low === 20, `it should not have been buried on the way: health down to ${low} (${said})`)
+    assert(t.bot.entity.position.y < t.at.y - 3, `it should have got under the gravel: ${t.bot.entity.position.y - t.at.y} (${said})`)
+    // Buried: gravel dropped on its head, with a way out beside it.
+    const p = t.bot.entity.position.floored()
+    t.srv.fill(p, p.offset(1, 7, 0), 'air'); t.srv.fill(p.offset(0, 4, 0), p.offset(0, 7, 0), 'gravel'); await wait(6000)
+    const eyes = t.bot.blockAt(t.bot.entity.position.offset(0, 1.62, 0))
+    assert(eyes.boundingBox === 'empty' && t.bot.health >= 14, `buried: its head is in ${eyes.name}, health ${t.bot.health}`)
+    return `${said} | no harm on the way down; buried on purpose and out again at health ${t.bot.health}`
+  },
   async mine (t) { // a staircase to ore in the stone
     await t.give('iron_pickaxe', 1); await t.give('torch', 16); await t.give('bread', 5)
     for (let i = 0; i < 6; i++) t.srv.set(t.place(-6 + 2 * i, -13, (i % 3) - 1), 'iron_ore')
@@ -320,7 +350,8 @@ const checks = {
     const step = t.agent.brain.choreStep(t.agent.executor.availableTools())
     assert(step?.action.args.itemName === 'stone_pickaxe', `next would be ${JSON.stringify(step?.action)}`)
     const made = await t.timed(step.action.name, step.action.args)
-    assert(await t.srv.bag('stone_pickaxe') === 2, `two on the server now (${made})`)
+    const n = await t.srv.bag('stone_pickaxe')
+    assert(n === 2, `two on the server now, not ${n} (${made}): ${n === 2 ? '' : await t.srv.data(`entity ${NAME} Inventory`)}`)
     return `${said} | ${made}`
   },
   async farm (t) {
