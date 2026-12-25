@@ -139,4 +139,21 @@ test('light lands where the server sent it, and pieces it leaves out are filled 
   assert.strictEqual(at(nether, 1, 1, 1), 0, 'no sky light at all: none')
 })
 
+test('a body against a wall stays outside it, also where the sum of its edge comes out a hair over', () => {
+  const file = require.resolve('prismarine-physics/lib/aabb')
+  delete require.cache[file]
+  const Box = require('prismarine-physics/lib/aabb') // a copy of its own: as the library has it, then repaired
+  const wall = new Box(-90, 75, -2, -89, 76, -1)
+  const body = (x, y, z) => new Box(-0.3, 0, -0.3, 0.3, 1.8, 0.3).offset(x, y, z)
+  assert(-2.3 + 0.3 > -2, 'the sum that is a hair over')
+  assert.strictEqual(wall.computeOffsetZ(body(-89.7, 75.42, -2.3), 0.016), 0.016, 'as the library has it: into the wall')
+  fixes.touchingWalls(Box)
+  assert(Math.abs(wall.computeOffsetZ(body(-89.7, 75.42, -2.3), 0.016)) < 1e-9, 'stopped at the wall')
+  assert.strictEqual(wall.computeOffsetZ(body(-89.7, 75.42, -2.5), 0.016), 0.016, 'free to go up to it')
+  assert(Math.abs(wall.computeOffsetZ(body(-89.7, 75.42, -2.5), 0.5) - 0.2) < 1e-9, 'and no further')
+  assert.strictEqual(wall.computeOffsetZ(body(-89.7, 76, -2.3), 0.1), 0.1, 'over it once it is up there')
+  assert.strictEqual(wall.computeOffsetY(body(-89.7, 76.2, -2.3), -0.5), -0.5, 'and the seam of a wall holds nobody up')
+  assert(Math.abs(wall.computeOffsetY(body(-89.7, 76.2, -2.2), -0.5) + 0.2) < 1e-9, 'where it does stand on it, it lands')
+})
+
 console.log(`${n} passed`)

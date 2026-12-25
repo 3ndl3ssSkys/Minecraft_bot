@@ -1829,8 +1829,14 @@ Run on the cloud machine's processor, about 100 s an answer; the user's graphics
 | It went for iron ore in a cave 30 blocks below it that it had never seen | "in sight" meant "has an open side somewhere" | ore further than 6 blocks must be in view, or near where it saw that kind before; otherwise it digs for it |
 | Two minutes at a waterfall down a cliff, short of air twice | routes went up falling water | not up more than two blocks of falling water; a rock face counts against a direction when it looks round |
 | Its own chest lid made it suspicious | a real server sends your own noises back | knows its own |
+| It hopped on the spot against a step for over a minute, up a plain slope | against a wall its edge can come out a hair inside it (−2.3 + 0.3 = −1.9999999999999998). The physics library then saw no wall and pushed it in; the server put it back every tick without a word | touching counts as touching, as in the game (`libfixes.js`, `touchingWalls`); the same walk takes 12–13 s, no move refused |
+| It never got over a gap by laying blocks: it backed into the wall behind it until it gave up (35–38 s) | the route library asks for the same look every tick, and the eased camera started its turn over each time | a repeated look goes on with the turn, the feet wait for it (`look.js`); five blocks of missing floor in 5.8 s (check `gap`, which the old code fails) |
+| Every other time, "no open water to steer through" with 60 blocks of it ahead | put down at the bank, the boat settles a hair over a block's edge, and that cell is too close to the bank to plan from | it plans from the nearest cell that will do (`riding.startCell`) |
+| From the top of a tree, "can't reach" the logs right under it; then no room for the crafting table in the trunk's hole | a log wrapped in leaves can't be seen from anywhere; no free spot beside it | gets beside it, clears the leaves; digs one plain block out for the table (check `tree`) |
 
 **Left to itself with the real model** (`qwen3:4b-instruct` on this machine's processor, natural terrain, 7 minutes): wooden pickaxe at 52 s, stone pickaxe at 105 s, then down to y 17: 111 cobblestone, 7 coal, 45 raw copper, 2 raw iron. No deaths, no moves refused. The model answered about every 40–90 s here, so most of what it did came from its own rules.
+
+Another world, with the new way of looking for trees, 8 minutes: logs at 48 s, wooden pickaxe at 76 s, stone pickaxe at 172 s, 3 raw iron at 219 s, one ingot, then the cold furnace of the table above. No deaths. **It has not finished an iron pickaxe in one of these short runs yet.**
 
 ### Not checked
 

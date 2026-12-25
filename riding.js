@@ -249,6 +249,18 @@ const landLink = (a, b) => b.y - a.y <= 1.001 && a.y - b.y <= 3.5
 const waterLink = (a, b) => a.y === b.y
 
 /**
+ * The cell to plan from: its own, or when that one is too close to a bank or a wall for the planner (a boat just put
+ * down sits right at the edge of such a cell), the nearest one beside it that will do.
+ */
+function startCell (pos, cell, stand) {
+  if (stand(cell.x, cell.z, cell.y)) return cell
+  const off = (c) => Math.hypot(c.x + 0.5 - pos.x, c.z + 0.5 - pos.z)
+  const beside = []
+  for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) if (dx || dz) beside.push({ x: cell.x + dx, z: cell.z + dz, y: cell.y })
+  return beside.filter((c) => stand(c.x, c.z, c.y)).sort((a, b) => off(a) - off(b))[0] || cell
+}
+
+/**
  * A* over columns. start: { x, z, y } (cell), goal: { x, z } (a point). Returns { path: [{ x, z, y }], reached },
  * the path ending at the cell closest to the goal when it can't be reached (out of sight, or blocked), or null.
  */
@@ -440,7 +452,7 @@ class Rider {
         if (fixes.length >= 12) throw new RideError('NO_CONTROL', boat ? 'The server keeps pulling the boat back: you are not the one steering it.' : 'It does not answer the reins: it needs a saddle (and to be tamed) to be steered.')
         if (isPaused?.()) { send(idle); await this.sleep(50); continue }
         if (!path || idx >= path.length || stuck > 20 || (partial && now - planAt > 4000)) {
-          const plan = findPath({ start: cellOf(), goal: target, near: Math.max(1.5, near - 0.5), stand, link })
+          const plan = findPath({ start: startCell(s, cellOf(), stand), goal: target, near: Math.max(1.5, near - 0.5), stand, link })
           planAt = now; stuck = 0
           if (!plan || plan.path.length < 2) {
             if (plan && !plan.reached && dist() <= near + 6) break // as close as it gets
@@ -830,4 +842,4 @@ function install (ACTIONS, h, SHORT = {}) {
   SHORT.dismount = 'get off what you are riding'
 }
 
-module.exports = { install, Rider, RideError, findPath, waterStand, landStand, landLink, waterLink, boatStep, boatKeys, steedStep, moveSteed, steedSpeed, collides, supportTop, vehicleKind, getOff, beforeWalking, goalPoint, BOAT, STEED, steedSize, swimLevel, installIdleRiding, FLOATERS }
+module.exports = { install, Rider, RideError, findPath, startCell, waterStand, landStand, landLink, waterLink, boatStep, boatKeys, steedStep, moveSteed, steedSpeed, collides, supportTop, vehicleKind, getOff, beforeWalking, goalPoint, BOAT, STEED, steedSize, swimLevel, installIdleRiding, FLOATERS }

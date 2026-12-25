@@ -328,6 +328,18 @@ async function main () {
     assert.equal(idle2.state(), null)
     for (const x of [idle, idle2, idle3]) x.stop()
   }
+  // A boat just put down sits right at the bank (204.98 instead of 205.02): it plans from the next cell out, not "no water".
+  {
+    const pool = waterStand((p) => ({ name: p.y === 62 ? (p.x >= 204 && p.x < 260 && p.z >= 190 && p.z < 210 ? 'water' : 'grass_block') : p.y < 62 ? 'stone' : 'air', boundingBox: p.y < 62 || (p.y === 62 && !(p.x >= 204 && p.x < 260 && p.z >= 190 && p.z < 210)) ? 'block' : 'empty' }))
+    const at = { x: 204, z: 200, y: 62 }
+    const goal = { x: 250.5, z: 200.5 }
+    assert.equal(findPath({ start: at, goal, stand: pool, link: waterLink }), null, 'too close to the bank to plan from')
+    const from = riding.startCell({ x: 204.98, z: 200.4 }, at, pool)
+    assert.deepEqual(from, { x: 205, z: 200, y: 62 })
+    assert.ok(findPath({ start: from, goal, stand: pool, link: waterLink }).reached)
+    assert.deepEqual(riding.startCell({ x: 210.5, z: 200.5 }, { x: 210, z: 200, y: 62 }, pool), { x: 210, z: 200, y: 62 }, 'its own cell where that will do')
+    assert.deepEqual(riding.startCell({ x: 100.5, z: 100.5 }, { x: 100, z: 100, y: 62 }, pool), { x: 100, z: 100, y: 62 }, 'and no water is still no water')
+  }
   console.log('steering tests passed')
 }
 main().catch((e) => { console.error(e); process.exit(1) })

@@ -278,6 +278,14 @@ function installHumanInput (bot, o = {}) {
       finish()
       return raw.call(bot, yaw, pitch, force)
     }
+    // The route library backing up to an edge to bridge a gap asks for the same look every tick. Carry on with the turn
+    // that is under way: started over each time, with the moment a big turn takes to begin, it never came round and
+    // the bot walked backwards into a wall instead.
+    if (!force && job?.goal && Date.now() - job.asked < 150 && Math.abs(wrap(yaw - job.goal.yaw)) < 0.6 && Math.abs(pitch - job.goal.pitch) < 0.4) {
+      job.asked = Date.now()
+      job.again = true
+      return job.done
+    }
     finish()
     // A timed click (a block under its own feet mid-jump) sets bot._exactUntil: Mineflayer's own look before the
     // click is not forced, and eased it arrives after the window has closed.
@@ -293,10 +301,12 @@ function installHumanInput (bot, o = {}) {
     lastLookAt = Date.now()
     const pts = planFlick(bot.entity.yaw, bot.entity.pitch, yaw, pitch, skill(), force ? 0.6 : 1)
     if (pts.length === 1) return raw.call(bot, yaw, pitch, force)
-    return new Promise((resolve) => {
-      job = { pts, i: 0, resolve }
+    const done = new Promise((resolve) => {
+      job = { pts, i: 0, resolve, goal: { yaw, pitch }, asked: Date.now() }
       setTimeout(() => { if (job?.resolve === resolve) finish() }, 3000).unref?.() // physics stops on death: never hang
     })
+    job.done = done
+    return done
   }
 
   bot.on('physicsTick', () => {
@@ -432,6 +442,8 @@ function installHumanInput (bot, o = {}) {
     if (job) {
       const [y, p] = job.pts[job.i++]
       send(y, p)
+      // (Backing up to an edge: the feet wait until the back is turned to it.)
+      if (job.again && bot.pathfinder?.isMoving?.() && Math.abs(wrap(job.goal.yaw - y)) > 35 * DEG) for (const c of ['forward', 'back']) bot.setControlState(c, false)
       if (job.i >= job.pts.length) finish()
       return
     }

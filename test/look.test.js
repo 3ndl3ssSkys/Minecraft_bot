@@ -83,6 +83,33 @@ async function settles () {
   assert.ok(Date.now() - t0 < 400 && Math.abs(c.entity.yaw - 2) < 1e-6 && Math.abs(c.entity.pitch - 0.3) < 1e-6)
 }
 
+// The route library backing up to an edge asks for the same look every tick, with "back" down: the camera has to come
+// round all the same, and the feet wait until it nearly has.
+async function backsUpToAnEdge () {
+  const b = new EventEmitter()
+  const keys = {}
+  b.entity = { yaw: 0, pitch: 0, position: { x: 0, y: 64, z: 0 } }
+  b.look = async (yaw, pitch) => { b.entity.yaw = yaw; b.entity.pitch = pitch }
+  b.setControlState = (k, v) => { keys[k] = v }
+  b.getControlState = (k) => Boolean(keys[k])
+  b.pathfinder = { isMoving: () => true, isBuilding: () => true, isMining: () => false }
+  require(path.join(__dirname, '..', 'look.js')).installHumanInput(b, { skill: () => 0.6 })
+  let early = 0; let took = 0
+  for (let i = 0; i < 40 && !took; i++) {
+    b.look(170 * DEG + i * 0.002, -1.421, false); b.setControlState('back', true) // (as moveToEdge does)
+    b.emit('physicsTick')
+    const off = Math.abs(170 * DEG - b.entity.yaw)
+    if (keys.back && off > 50 * DEG) early++
+    if (off < 8 * DEG) took = i + 1
+    await new Promise((r) => setTimeout(r, 5))
+  }
+  assert.ok(took && took < 35, `turned round (${took} ticks, now at ${(b.entity.yaw / DEG).toFixed(0)}°)`)
+  assert.ok(early <= 1, `and no walking backwards before that (${early} ticks)`)
+  b.setControlState('back', true); b.emit('physicsTick')
+  for (let i = 0; i < 12; i++) { b.look(171 * DEG, -1.421, false); b.setControlState('back', true); b.emit('physicsTick') }
+  assert.ok(keys.back, 'then it backs up')
+}
+
 // Tracking: follows where the target was a moment ago; a master keeps up better than a beginner.
 async function track (skill) {
   const b = new EventEmitter()
@@ -179,6 +206,7 @@ async function headWhileWalking () {
 
 ;(async () => {
   await settles()
+  await backsUpToAnEdge()
   await headWhileWalking()
   const eb = await track(0.08)
   const em = await track(0.97)

@@ -196,7 +196,35 @@ function trueLight (Chunk) {
 
 let done = false
 /** Hand the repaired classes to everyone who asks the library for one from now on. */
+/**
+ * A body against a wall. Its edge is worked out as position + 0.3, and that sum is often a hair over: -2.3 + 0.3 is
+ * -1.9999999999999998. The library then took the body for being inside the wall already, found nothing to stop it and
+ * pushed it on into the block; the server put it back without a word, every tick, for as long as it kept pushing (and
+ * the seam of a wall could hold it up in a fall). The game lets things touch within a ten-millionth of a block.
+ */
+const TOUCH = 1e-7
+function touchingWalls (AABB) {
+  const axes = { X: ['minX', 'maxX'], Y: ['minY', 'maxY'], Z: ['minZ', 'maxZ'] }
+  for (const axis of ['X', 'Y', 'Z']) {
+    const [lo, hi] = axes[axis]
+    const [[aLo, aHi], [bLo, bHi]] = Object.keys(axes).filter((k) => k !== axis).map((k) => axes[k])
+    AABB.prototype[`computeOffset${axis}`] = function (body, move) {
+      if (body[aHi] - TOUCH <= this[aLo] || body[aLo] + TOUCH >= this[aHi] || body[bHi] - TOUCH <= this[bLo] || body[bLo] + TOUCH >= this[bHi]) return move
+      if (move > 0) {
+        const gap = this[lo] - body[hi]
+        return gap >= -TOUCH ? Math.min(gap, move) : move
+      }
+      if (move < 0) {
+        const gap = this[hi] - body[lo]
+        return gap <= TOUCH ? Math.max(gap, move) : move
+      }
+      return move
+    }
+  }
+}
+
 function install () {
+  touchingWalls(require('prismarine-physics/lib/aabb'))
   if (done) return
   done = true
   const chunkFile = require.resolve('prismarine-chunk')
@@ -232,4 +260,4 @@ function bestTool (bot, block) {
   return best
 }
 
-module.exports = { install, quickBlocks, trueLight, watchPassengers, solidBoats, withHulls, repairRegistry, repairItem, enchantsOf, bestTool }
+module.exports = { install, quickBlocks, trueLight, watchPassengers, solidBoats, withHulls, touchingWalls, repairRegistry, repairItem, enchantsOf, bestTool }

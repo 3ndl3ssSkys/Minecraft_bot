@@ -116,7 +116,7 @@ const checks = {
     await t.give('chest', 1); await t.give('oak_sign', 3); await t.give('bread', 40); await t.give('cobblestone', 130)
     t.agent.places.setHome(t.at, String(t.bot.game.dimension))
     const said = await t.run('setUpChest', { use: 'share' })
-    const c = t.agent.together.home.chest('share', t.bot.entity.position, String(t.bot.game.dimension))
+    const c = t.agent.together.home.chests.at(-1) // the one just put down (a world used before remembers older ones)
     const sign = t.bot.findBlock({ matching: (b) => /sign/.test(b.name), maxDistance: 8 })
     assert(sign, 'there should be a sign')
     const text = await t.srv.data(`block ${sign.position.x} ${sign.position.y} ${sign.position.z} front_text.messages`)
@@ -258,6 +258,18 @@ const checks = {
     assert(got + stood >= 13, `the server should have the cobblestone, it has ${got} and ${stood} stand in the hole; left lying: ${Object.values(t.bot.entities).filter((e) => e.name === 'item').map((e) => e.position.minus(t.bot.entity.position).toString()).join(' ')} (${said})`)
     assert(!/Could not reach/.test(said), said)
     return said
+  },
+  async gap (t) { // a walled walkway with five blocks of its floor missing: over it by laying blocks
+    t.srv.fill(t.place(2, 0, -1), t.place(16, 7, 1), 'stone'); t.srv.fill(t.place(3, 5, 0), t.place(15, 7, 0), 'air')
+    t.srv.fill(t.place(7, 0, 0), t.place(11, 4, 0), 'air')
+    t.done(() => t.srv.fill(t.place(2, 0, -1), t.place(16, 7, 1), 'air'))
+    t.srv.cmd(`tp ${NAME} ${t.at.x + 4}.5 ${t.at.y + 5} ${t.at.z}.5`); await wait(800)
+    await t.give('cobblestone', 32)
+    const said = await t.timed('moveToBlock', { x: t.at.x + 14, y: t.at.y + 5, z: t.at.z, range: 1 })
+    assert(t.bot.entity.position.x > t.at.x + 12, `should be across (${said})`)
+    let laid = 0
+    for (let x = 7; x <= 11; x++) if (await t.srv.is(t.place(x, 4, 0), 'cobblestone')) laid++
+    return `${said} | laid ${laid}`
   },
   async tree (t) { // on top of a tree with empty hands: logs through the leaves, and a crafting table in the hole it makes
     const persist = 'oak_leaves[persistent=true]'
@@ -590,7 +602,7 @@ async function main () {
         const off = Math.atan2(-at.x, -at.z) - bot.entity.yaw
         console.log(`   foe ${foe.position.distanceTo(p).toFixed(2)} away, ${(Math.atan2(Math.sin(off), Math.cos(off)) * 180 / Math.PI).toFixed(0)}° off to the side, ${((Math.atan2(at.y, Math.hypot(at.x, at.z)) - bot.entity.pitch) * 180 / Math.PI).toFixed(0)}° up, holding ${bot.heldItem?.name}, ${JSON.stringify(bot._vanilla?.stats)}, health ${bot.health}`)
       }
-      const keys = Object.entries(bot.controlState).filter(([, v]) => v).map(([k]) => k).join('+')
+      const keys = ['forward', 'back', 'left', 'right', 'jump', 'sprint', 'sneak'].filter((k) => bot.getControlState(k)).join('+') + (bot.pathfinder.isMining() ? ' (route: digging)' : bot.pathfinder.isBuilding() ? ' (route: placing)' : '')
       console.log(`   ${((Date.now() - t0) / 1000).toFixed(1)}s ${p.x.toFixed(2)} ${p.y.toFixed(2)} ${p.z.toFixed(2)} ${bot.entity.onGround ? 'ground' : 'air'}${bot.entity.isInWater ? ' water' : ''} yaw ${(bot.entity.yaw * 180 / Math.PI).toFixed(0)} pitch ${(bot.entity.pitch * 180 / Math.PI).toFixed(0)} [${keys}] air ${bot.oxygenLevel} ${bot._climb?.doing || ''} ${bot._swim?.state?.mode || ''} ${bot.vehicle ? 'in ' + bot.vehicle.name : ''} ${bot.targetDigBlock ? 'digging ' + bot.targetDigBlock.name : ''} next ${n ? `${n.x},${n.y},${n.z}` : '-'}`)
     }, 200)
   }
