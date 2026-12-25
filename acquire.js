@@ -282,7 +282,7 @@ function woodBefore (o, c) {
     o.wooded = true
     return { name: 'mineBlock', args: { blockType: tree, count: Math.max(1, Math.ceil((8 - worth) / 4)) }, why: 'wood for sticks, a table and the furnace before going down: there are no trees underground' }
   }
-  if ((c.tier ?? 0) >= 4 && !o.woodTrip) {
+  if ((c.tier ?? 0) >= 4 && !o.woodTrip && (o.digs || 0) <= 1) { // from the top, not back up from the bottom of the mine
     o.woodTrip = true
     const back = c.goBack?.('oak_log')
     if (back) return { ...back, why: 'back to the trees for wood before going down' }
@@ -336,6 +336,12 @@ function nextMove (o, c) {
     if ((o.oreLooks || 0) < looks) {
       o.oreLooks = (o.oreLooks || 0) + 1
       return { step: { name: 'explore', args: { distance: 40 }, why: `looking for ${ore} ore showing somewhere (a cliff, a cave)` } }
+    }
+    // The last dig came out in a cave, with drops on every side: ore shows in cave walls, so it looks round there first.
+    if (o.cave && can('explore') && (o.caves || 0) < 5) {
+      o.cave = false
+      o.caves = (o.caves || 0) + 1
+      return { step: { name: 'explore', args: { distance: 24 }, why: `a cave: looking round it for ${ore}` } }
     }
     if (++o.digs > 6) return { stop: `You dug for ${ore} for a long while and found none.` }
     // Someone who has been down a mine before takes wood along: sticks, a table and something to burn are all up here.
@@ -410,6 +416,7 @@ function obtainResult (o, action, result, now = Date.now()) {
     o.fails = 0
     o.lastCode = null
     if (o.pending?.then) o.then = o.pending.then
+    if (action.name === 'stripMine') o.cave = /open drops all around/.test(result.message || '')
     if (action.name === 'smeltItem') o.smelt = { input: action.args.itemName, at: now }
   } else if (action.name === 'takeItems' && result.code !== 'ABORTED') {
     // That chest was a dead end; getting it the ordinary way hasn't failed yet.

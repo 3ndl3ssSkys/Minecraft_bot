@@ -796,6 +796,7 @@ async function diveFor (ctx, block, label) {
   }
   // Standing on the bottom digs five times faster than floating: go for a spot with ground under it first.
   let r = await swim.diveTo(centre, (c) => near(c) && floor(c), { signal, skill, maxNodes: 3000 })
+  if (!r.ok && r.why === 'stuck') r = await swim.diveTo(centre, (c) => near(c) && floor(c), { signal, skill, maxNodes: 3000 }) // hung on something: once more
   if (!r.ok && r.why === 'no way') r = await swim.diveTo(centre, near, { signal, skill })
   throwIfAborted(signal)
   if (r.why === 'air') throw new ActionError('OUT_OF_AIR', `Ran out of air on the way down to the ${String(label || block.name).replace(/_/g, ' ')} and came up to breathe.`)
@@ -1165,6 +1166,7 @@ const ACTIONS = {
       const failureNotes = []
       const maxFailures = 3
       const sealed = new Set() // matches buried in rock or out of sight; looked at anew each time (it moves, and digs things free)
+      const drifted = new Set()
 
       while (mined < count && failures < maxFailures) {
         throwIfAborted(signal)
@@ -1283,6 +1285,7 @@ const ACTIONS = {
             await bot._swim?.breathe({ signal })
             if (n <= 2) continue
           }
+          if (err.code === 'OUT_OF_REACH' && !drifted.has(pos.toString())) { drifted.add(pos.toString()); continue } // carried off by the water: back to it once
           skip.add(pos.toString())
           failures++
           failureNotes.push(err.message)

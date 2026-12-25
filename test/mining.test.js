@@ -277,6 +277,15 @@ console.log('== the planning benchmark: who gets iron when ==')
   console.log('ok')
 }
 
+{ // dug into a cave: look round it before digging on; and no trip back up to the trees from down there
+  const job = newJob('raw_iron', 3); const knows = () => true
+  const c = { inv: { stone_pickaxe: 1 }, near: {}, registry, knows, mobs: [], tier: 5, goBack: (n) => /log/.test(n) ? { name: 'moveToBlock', args: { x: 1, y: 80, z: 1 } } : null }
+  const none = { ok: false, code: 'NOT_FOUND', message: 'none' }
+  const next = (r) => { const m = obtainMove(job, c); job.pending = m.step; if (r) obtainResult(job, m.step, r(m.step)); return m.step.name }
+  const play = (step) => step.name === 'mineBlock' ? none : { ok: true, message: step.name === 'stripMine' ? 'dug 40 blocks; open drops all around, try somewhere else' : 'ok' }
+  const went = Array.from({ length: 8 }, () => next(play))
+  assert.deepEqual(went, ['mineBlock', 'moveToBlock', 'mineBlock', 'stripMine', 'mineBlock', 'explore', 'mineBlock', 'stripMine'])
+}
 { // sheep and trees are not at the bottom of a mine: up first, then look
   const job = newJob('bed'); const knows = () => true
   const down = { inv: { iron_pickaxe: 1 }, near: {}, registry, knows, mobs: [], underground: true, tier: 5 }

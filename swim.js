@@ -624,13 +624,13 @@ function installSwimming (bot, o = {}) {
       const tx = c.x + 0.5; const ty = c.y + 0.1; const tz = c.z + 0.5
       const dx = tx - p.x; const dy = ty - p.y; const dz = tz - p.z
       const flat = Math.hypot(dx, dz)
-      if (flat < 0.45 && Math.abs(dy) < 0.6) { i++; continue }
+      if (flat < 0.5 && Math.abs(dy) < 0.6) { i++; continue }
       // Passed it on the way to the next one: don't turn back for it.
       if (i < cells.length - 1 && Math.hypot(cells[i + 1].x + 0.5 - p.x, cells[i + 1].y + 0.1 - p.y, cells[i + 1].z + 0.5 - p.z) < Math.hypot(cells[i + 1].x - c.x, cells[i + 1].y - c.y, cells[i + 1].z - c.z) * 0.8) { i++; continue }
       const yawTo = flat > 0.15 ? Math.atan2(-dx, -dz) : e.yaw
       const turn = wrap(yawTo - e.yaw)
       const yaw = e.yaw + Math.sign(turn) * Math.min(Math.abs(turn), (12 + 24 * skill) * DEG)
-      if (flat < 0.5) {
+      if (flat < 0.45) { // less than what counts as there, or it hangs in the ring between the two
         // Straight up or down: let go of forward (and so of the swim), and sink or rise on the spot.
         set('forward', false); set('sprint', false)
         set('sneak', dy < -0.2); set('jump', dy > 0.2)

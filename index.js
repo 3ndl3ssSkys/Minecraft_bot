@@ -4071,6 +4071,7 @@ class Brain {
     if (!this.reflex(true)) return false
     this.noticedAt = Date.now()
     executor.abort('noticed danger')
+    this.agent.log.debug(`noticed danger during ${cur.name}: ${this.agent.threat()?.list.slice(0, 3).map((t) => `${t.name} ${Math.round(t.dist ?? t.distance ?? 0)} away (${t.verdict})`).join(', ') || 'nothing in sight'}`)
     this.wake()
     return true
   }

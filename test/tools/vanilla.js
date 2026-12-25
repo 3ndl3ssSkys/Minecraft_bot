@@ -267,9 +267,10 @@ const checks = {
     const y0 = t.bot.entity.position.y; const began = Date.now(); let left = null
     const watch = setInterval(() => { const y = t.bot.entity.position.y; if (y0 - y >= 11 && left === null) left = (Date.now() - began) / 1000 }, 100)
     t.done(() => clearInterval(watch))
-    const said = await t.timed('stripMine', { ore: 'iron', minutes: 1, count: 3, way: 'shaft' })
+    // 11 levels take 40-60 s here, most of it the ore in the way: up to 13 coal, and two diamonds at 3.7 s each.
+    const said = await t.timed('stripMine', { ore: 'iron', minutes: 1.25, count: 3, way: 'shaft' })
     const [coal, diamonds] = [await t.srv.bag('coal'), await t.srv.bag('diamond')]
-    assert(left !== null, `11 levels in a minute, it got ${(y0 - t.bot.entity.position.y).toFixed(0)} (${said})`)
+    assert(left !== null, `11 levels in 75 s, it got ${(y0 - t.bot.entity.position.y).toFixed(0)} (${said})`)
     assert(diamonds === 0 && coal > 0 && coal <= 20, `coal for its needs and no more: ${coal} coal, ${diamonds} diamonds`)
     return `${said} | 11 levels down after ${left.toFixed(1)} s, now at ${(t.bot.entity.position.y - y0).toFixed(0)}, ${coal} coal`
   },

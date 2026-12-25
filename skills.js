@@ -21,6 +21,7 @@ const { ORE_WORTH, takesOre, FALLS } = require('./understand')
 const solid = (b) => Boolean(b && b.boundingBox === 'block')
 const open = (b) => Boolean(b && b.boundingBox === 'empty' && !/water|lava/.test(b.name))
 const DANGER = /lava|water|bubble_column/
+const BAD_LANDING = /lava|water|bubble_column|magma|fire|cactus|berry|wither_rose|powder_snow|cobweb|dripstone/
 const CHEAP = ['cobblestone', 'dirt', 'cobbled_deepslate', 'netherrack', 'stone', 'andesite', 'diorite', 'granite', 'tuff', 'deepslate', 'blackstone', 'sandstone', 'end_stone']
 const DIRS = { north: [0, -1], south: [0, 1], east: [1, 0], west: [-1, 0] }
 const ORES = /(_ore|ancient_debris)$/
@@ -418,6 +419,17 @@ function install (ACTIONS, h, SHORT = {}) {
     return bot.entity.onGround && bot.entity.position.y <= y + 0.1
   }
 
+  /** No floor under this step, but one within a drop that does no harm (three from where it stands), and safe to land on. */
+  const landingUnder = (bot, step) => {
+    for (let k = 1; k <= 2; k++) {
+      const gap = bot.blockAt(step.offset(0, -k, 0))
+      if (!open(gap) || BAD_LANDING.test(gap.name)) return false
+      const floor = bot.blockAt(step.offset(0, -k - 1, 0))
+      if (solid(floor)) return !BAD_LANDING.test(floor.name) && !hazardAround(bot, step.offset(0, -k, 0))
+    }
+    return false
+  }
+
   /** Ores showing around it (a face in the open, within reach, no lava or water on them): dig them. */
   const takeOres = async (ctx, found, { wanted = null, slack = 1 } = {}) => {
     const { bot } = ctx
@@ -737,6 +749,12 @@ function install (ACTIONS, h, SHORT = {}) {
           const cells = down ? [p.offset(dx, 1, dz), p.offset(dx, 0, dz), next] : up ? [p.offset(0, 2, 0), next.offset(0, 1, 0), next] : [next.offset(0, 1, 0), next]
           let ok = true
           for (const c of cells) { const was = solid(bot.blockAt(c)); if (!await dig(ctx, c)) { ok = false; break } if (was) st.dug++ }
+          // A cave right under the next step with a floor it can see: down with a hop, as anyone would. No harm in three.
+          if (ok && down && landingUnder(bot, next)) {
+            await stepTo(ctx, next)
+            await landed(bot, next.y - 1)
+            if (bot.entity.position.y < p.y - 0.5) { await light(); await look(); continue }
+          }
           if (ok && !DANGER.test(bot.blockAt(next.offset(0, -1, 0))?.name || '') && !solid(bot.blockAt(next.offset(0, -1, 0)))) memo.holes = (memo.holes || 0) + 1 // nothing to stand on there: a drop, not a liquid
           if (!ok || !solid(bot.blockAt(next.offset(0, -1, 0))) || DANGER.test(bot.blockAt(next.offset(0, -1, 0))?.name || '')) {
             // Lava/water ahead, bedrock, or a hole: don't go there.
@@ -807,8 +825,13 @@ function install (ACTIONS, h, SHORT = {}) {
       await equipToolFor(ctx, block).catch(() => {})
       await digWithAbort(ctx, bot.blockAt(pos))
       ctx.places?.forget(pos, ctx.dimension?.())
-      if (h.collectNearbyDrops) await h.collectNearbyDrops(ctx, pos.offset(0.5, 0.5, 0.5), 5, 5000, (e) => { try { return e.getDroppedItem()?.name === name } catch { return true } }).catch(() => {})
-      const after = bot.inventory.items().filter((i) => i.name === name).reduce((a, i) => a + i.count, 0)
+      const have = () => bot.inventory.items().filter((i) => i.name === name).reduce((a, i) => a + i.count, 0)
+      // It rolled off or fell a step down: another look for it, before it walks off without its table.
+      for (let i = 0; i < 3 && h.collectNearbyDrops && have() <= before; i++) {
+        await h.collectNearbyDrops(ctx, pos.offset(0.5, 0.5, 0.5), 5 + i, 5000, (e) => { try { return (e.getDroppedItem()?.name ?? name) === name } catch { return true } }).catch((err) => { if (err.code === 'ABORTED') throw err })
+        for (let k = 0; k < 4 && have() <= before; k++) await sleep(80)
+      }
+      const after = have()
       return after > before ? `Picked up your ${name.replace(/_/g, ' ')}.` : `Broke the ${name.replace(/_/g, ' ')}, but it didn't come back to you (wrong tool, or it's lying on the ground).`
     }
   }
