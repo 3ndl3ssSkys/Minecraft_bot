@@ -4391,7 +4391,7 @@ ${said ? `${name} just said: ${said}
     const slot = (dest) => safe(() => bot.inventory.slots[bot.getEquipmentDestSlot(dest)]?.name) || null
     const equipped = { head: slot('head'), torso: slot('torso'), legs: slot('legs'), feet: slot('feet'), offHand: slot('off-hand') }
     const table = bot.registry.blocksByName.crafting_table
-    const canCraft = (name) => { const it = bot.registry.itemsByName[name]; return Boolean(it && agent.recipes.knows(name) && safe(() => bot.recipesFor(it.id, null, 1, bot.findBlock({ matching: table.id, maxDistance: 32 }) || true).length)) }
+    const canCraft = (name) => { const it = bot.registry.itemsByName[name]; return Boolean(it && agent.recipes.knows(name) && safe(() => bot.recipesFor(it.id, null, 1, bot.findBlock({ matching: table.id, maxDistance: 32 }) || true).length || habits.makeable(name, inventorySummary(bot)))) }
     const level = (d) => intelligence.level(d)
     const candidates = [
       ['armor', 20000, () => tools.includes('equipItem') && habits.armorStep(items, equipped, { piglins: /nether/.test(String(bot.game?.dimension || '')) })],

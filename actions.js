@@ -19,7 +19,7 @@
 const { goals } = require('mineflayer-pathfinder')
 const { Vec3 } = require('vec3')
 const { clickableFace, obstacle } = require('./reach')
-const { isWater } = require('./swim')
+const { isWater, airNeeded, submerged, topWater } = require('./swim')
 const { once } = require('events')
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)]
 
@@ -430,6 +430,13 @@ async function gotoGoal (ctx, goal, { timeoutMs = 30000, stuckMs = 8000, label =
     if (goal.isEnd(bot.entity.position.floored())) return 0
   }
 
+  // Deep under water with half the air gone: up first, and on from there. (The planner looks for the way on foot.)
+  const p0 = bot.entity.position
+  if (bot._swim && Number.isFinite(bot.oxygenLevel) && bot.oxygenLevel < 14 && !bot.vehicle && submerged(bot, p0.x, p0.y + 3, p0.z)) {
+    await bot._swim.surface({ signal })
+    throwIfAborted(signal)
+  }
+
   let timer, stuckTimer, onAbort, offPause, untilTimer
   let lastPos = bot.entity.position.clone()
   let lastMoveAt = Date.now()
@@ -707,6 +714,15 @@ async function diveFor (ctx, block, label) {
   const near = (c) => Math.hypot(c.x + 0.5 - centre.x, c.y + 1.62 - centre.y, c.z + 0.5 - centre.z) <= 3.4
   const floor = (c) => { const b = bot.blockAt(new Vec3(c.x, c.y - 1, c.z)); return Boolean(b && b.boundingBox === 'block') }
   const skill = safe(() => ctx.intel.skill('survival')) ?? 0.5
+  // Down there already, and not enough air for the way over, the digging and the way up? Up for a breath first.
+  const eye = bot.entity.position.offset(0, 1.62, 0)
+  if (Number.isFinite(bot.oxygenLevel) && submerged(bot, eye.x, eye.y, eye.z)) {
+    const digMs = safe(() => block.digTime(bot.heldItem?.type ?? null, false, true, false, bot.heldItem?.enchants || [], bot.entity.effects)) || 0
+    const top = topWater(bot, p.x, p.y + 1.5, p.z)
+    const need = airNeeded(top === null ? 0 : top + 1 - p.y) + (eye.distanceTo(centre) / 3 + digMs / 1000) / 0.75
+    if (bot.oxygenLevel < Math.min(18, need)) await swim.breathe({ signal })
+    throwIfAborted(signal)
+  }
   // Standing on the bottom digs five times faster than floating: go for a spot with ground under it first.
   let r = await swim.diveTo(centre, (c) => near(c) && floor(c), { signal, skill, maxNodes: 3000 })
   if (!r.ok && r.why === 'no way') r = await swim.diveTo(centre, near, { signal, skill })
@@ -2267,14 +2283,24 @@ async function digWithAbort (ctx, block, face = null) {
   const onAbort = () => bot.stopDigging()
   await footing(bot)
   throwIfAborted(signal)
+  if (bot._swim?.state?.surfacing) throw new ActionError('OUT_OF_AIR', `Ran out of air at the ${block.name} under water and came up to breathe.`)
   signal?.addEventListener('abort', onAbort, { once: true })
+  // Carried off (floating up, pushed, falling): the server stops counting beyond its reach, the client library doesn't.
+  const centre = block.position.offset(0.5, 0.5, 0.5)
+  let away = false
+  const watch = setInterval(() => {
+    const e = bot.entity
+    if (e && e.position.offset(0, e.eyeHeight || 1.62, 0).distanceTo(centre) > 6) { away = true; bot.stopDigging() }
+  }, 100)
   try {
     await bot.dig(block, true, face || 'auto') // face: the side it can see (reach.js), so it never digs through another block
   } catch (err) {
     if (signal?.aborted) throw abortError(signal)
-    if (Date.now() - (bot._swim?.state?.cameUpAt || 0) < 4000) throw new ActionError('OUT_OF_AIR', `Ran out of air digging the ${block.name} under water and came up to breathe.`)
+    if (bot._swim?.state?.surfacing || Date.now() - (bot._swim?.state?.cameUpAt || 0) < 4000) throw new ActionError('OUT_OF_AIR', `Ran out of air digging the ${block.name} under water and came up to breathe.`)
+    if (away) throw new ActionError('OUT_OF_REACH', `Got carried away from the ${block.name} while digging it.`)
     throw new ActionError('DIG_FAILED', `Digging ${block.name} failed: ${err.message}`)
   } finally {
+    clearInterval(watch)
     signal?.removeEventListener('abort', onAbort)
   }
 }
@@ -2283,6 +2309,21 @@ async function digWithAbort (ctx, block, face = null) {
 const inPickupReach = (bot, e) => {
   const p = bot.entity.position
   return Math.abs(e.position.x - p.x) < 1.25 && Math.abs(e.position.z - p.z) < 1.25 && e.position.y > p.y - 0.7 && e.position.y < p.y + 2.2
+}
+
+/** Something lying (or slowly rising) under water, and it is in the water too: it swims to it. Walking can't get there. */
+async function fetchUnderWater (ctx, drop, gone) {
+  const { bot, signal } = ctx
+  const swim = bot._swim
+  if (!swim?.diveTo || !isWater(bot.blockAt(drop.position)) || !(bot.entity.isInWater || swim.wet?.())) return false
+  const at = drop.position.clone()
+  const there = (c) => Math.abs(c.x + 0.5 - at.x) <= 0.9 && Math.abs(c.z + 0.5 - at.z) <= 0.9 && at.y > c.y - 0.6 && at.y < c.y + 1.9
+  try {
+    const r = await swim.diveTo(at, there, { signal, skill: safe(() => ctx.intel.skill('survival')) ?? 0.5, maxNodes: 2000 })
+    throwIfAborted(signal)
+    for (let i = 0; r.ok && i < 6 && !gone(); i++) await abortableSleep(100, signal)
+  } finally { swim.release() }
+  return gone()
 }
 
 /**
@@ -2307,6 +2348,7 @@ async function collectNearbyDrops (ctx, center, radius, budgetMs, filter = () =>
     try {
       for (let y = null, i = 0; i < 10 && !gone() && y !== drop.position.y; i++) { y = drop.position.y; await abortableSleep(100, signal) }
       if (!gone() && inPickupReach(bot, drop)) for (let i = 0; i < 7 && !gone(); i++) await abortableSleep(100, signal)
+      if (!gone() && await fetchUnderWater(ctx, drop, gone)) { collected++; continue }
       if (!gone()) {
         const p = drop.position
         const far = p.distanceTo(bot.entity.position)

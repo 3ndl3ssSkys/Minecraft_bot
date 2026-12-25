@@ -3,7 +3,7 @@
 // Covers: housekeeping habits — armor, shield, replacing worn tools, junk, a tidy hotbar
 const path = require('path')
 const assert = require('assert')
-const { armorStep, shieldStep, toolStep, junkStep, hotbarMoves } = require(path.join(__dirname, '..', 'habits.js'))
+const { armorStep, shieldStep, toolStep, makeable, junkStep, hotbarMoves } = require(path.join(__dirname, '..', 'habits.js'))
 
 const it = (name, count = 1, used = 0, max = 0) => ({ name, count, durabilityUsed: used, maxDurability: max || undefined })
 
@@ -23,6 +23,13 @@ assert.deepEqual(toolStep(worn, (n) => n === 'stone_pickaxe', 3).args, { itemNam
 assert.equal(toolStep(worn, () => true, 1), null)
 assert.equal(toolStep([...worn, it('stone_pickaxe', 1, 0, 131)], () => true, 3), null, 'has a spare')
 assert.equal(toolStep([it('iron_pickaxe', 1, 20, 250)], () => true, 3), null, 'still fine')
+// Seen on the real server: down a mine with 111 cobblestone, a worn stone pickaxe and two wooden ones, which take no ore.
+const mine = [it('stone_pickaxe', 1, 124, 131), it('wooden_pickaxe', 1, 0, 59), it('wooden_pickaxe', 1, 0, 59)]
+assert.deepEqual(toolStep(mine, (n) => makeable(n, { cobblestone: 111, oak_log: 1, oak_planks: 2 }), 4).args, { itemName: 'stone_pickaxe', count: 1 })
+assert.equal(makeable('stone_pickaxe', { cobblestone: 111, oak_planks: 2 }), false, 'no wood for a table')
+assert.equal(makeable('stone_pickaxe', { cobblestone: 111, oak_planks: 2 }, { table: true }), true)
+assert.equal(makeable('stone_pickaxe', { cobblestone: 2, oak_log: 4 }), false)
+assert.equal(makeable('iron_sword', { iron_ingot: 2, stick: 1, crafting_table: 1 }), true)
 // junk: only when full, keeps a little
 const j = junkStep([it('rotten_flesh', 30), it('dirt', 64), it('diamond', 3)], 0)
 assert.match(j.args.itemNames, /rotten_flesh/)

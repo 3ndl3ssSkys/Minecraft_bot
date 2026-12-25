@@ -50,6 +50,7 @@ const NETHER_ORES = new Set(['debris', 'quartz'])
 const ORE_ALIAS = { ancient_debris: 'debris', netherite: 'debris', netherite_scrap: 'debris', nether_quartz: 'quartz' }
 const { materialRank, MATERIAL_RANK } = require('./util')
 const mining = require('./mining')
+const habits = require('./habits')
 
 function install (ACTIONS, h, SHORT = {}) {
   const { argNumber, argString, ActionError, sleep, gotoGoal, goals, placeAt, digWithAbort, equipToolFor, findInventoryItem, throwIfAborted } = h
@@ -571,7 +572,22 @@ function install (ACTIONS, h, SHORT = {}) {
       const found = {}
       const notes = []
       const turn = () => { [dx, dz] = [-dz, dx]; memo.dir = [dx, dz]; turns++ }
-      const going = () => Date.now() < end && turns < 6 && !enough()
+      // Its pickaxe is nearly through and it carries what a new one takes: that comes first (the tool chore makes it),
+      // or it is down here with a wooden one that takes no ore.
+      let worn = false
+      const table = bot.registry.blocksByName.crafting_table?.id
+      const wornOut = () => {
+        if (worn || Date.now() - (memo.wornAt || 0) < 300000) return worn
+        const items = bot.inventory.items()
+        const inv = {}
+        for (const i of items) inv[i.name] = (inv[i.name] || 0) + i.count
+        const near = (n) => habits.makeable(n, inv, { table: Boolean(!inv.crafting_table && table !== undefined && bot.findBlock({ matching: table, maxDistance: 4 })) })
+        if (!habits.toolStep(items.filter((i) => /_pickaxe$/.test(i.name)), near, ctx.intel?.level?.('survival') ?? 7)) return false
+        memo.wornAt = Date.now()
+        notes.push('stopped to make a new pickaxe: this one is nearly worn out')
+        return (worn = true)
+      }
+      const going = () => Date.now() < end && turns < 6 && !enough() && !wornOut()
       const light = async () => {
         const lit = bot.blockAt(bot.entity.position.floored().offset(0, 1, 0))?.light
         if ((st.dug % 16 === 0 || (Number.isFinite(lit) && lit < 4)) && findInventoryItem(bot, 'torch') && !bot.findBlock({ matching: (b) => /torch/.test(b.name), maxDistance: 7 })) {
@@ -741,7 +757,7 @@ function install (ACTIONS, h, SHORT = {}) {
     params: {},
     async run (ctx) {
       const { bot } = ctx
-      const moves = require('./habits').hotbarMoves(bot.inventory.slots)
+      const moves = habits.hotbarMoves(bot.inventory.slots)
       if (!moves.length) return 'Hotbar is already tidy.'
       let done = 0
       for (const m of moves) {

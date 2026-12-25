@@ -171,9 +171,9 @@ const checks = {
     t.done(() => t.srv.fill(t.place(4, -7, -6), t.place(34, -1, 6), 'dirt'))
     const log = [await t.timed('moveToBlock', { x: t.at.x + 38, y: t.at.y, z: t.at.z, range: 1 })]
     await t.give('iron_pickaxe', 1)
-    t.srv.set(t.place(28, -7, 0), 'gold_ore'); await wait(300)
-    log.push(await t.timed('mineBlock', { blockType: 'gold_ore', count: 1 }))
-    assert(await t.srv.bag('raw_gold') === 1, `the server should have the raw gold: ${log.join(' | ')}`)
+    t.srv.set(t.place(28, -7, 0), 'gold_ore'); t.srv.set(t.place(20, -7, 3), 'gold_ore'); await wait(300)
+    log.push(await t.timed('mineBlock', { blockType: 'gold_ore', count: 2 }))
+    assert(await t.srv.bag('raw_gold') === 2, `the server should have the raw gold: ${log.join(' | ')}`)
     log.push(await t.timed('moveToBlock', { x: t.at.x + 38, y: t.at.y, z: t.at.z, range: 1 }))
     return `${log.join(' | ')} | health ${t.bot.health}`
   },
@@ -239,6 +239,16 @@ const checks = {
     const said = await t.timed('stripMine', { ore: 'stone', count: 12, minutes: 1 })
     assert(await t.srv.bag('cobblestone') >= 8, `the server should have the cobblestone (${said})`)
     return said
+  },
+  async worn (t) { // down a mine with a pickaxe nearly through and wooden ones that take no ore
+    t.srv.cmd(`give ${NAME} stone_pickaxe[damage=112]`); await t.give('wooden_pickaxe', 1); await t.give('cobblestone', 40); await t.give('oak_log', 3)
+    const said = await t.timed('stripMine', { ore: 'iron', minutes: 1 })
+    assert(/nearly worn out/.test(said), `it should have stopped for a new one (${said})`)
+    const step = t.agent.brain.choreStep(t.agent.executor.availableTools())
+    assert(step?.action.args.itemName === 'stone_pickaxe', `next would be ${JSON.stringify(step?.action)}`)
+    const made = await t.timed(step.action.name, step.action.args)
+    assert(await t.srv.bag('stone_pickaxe') === 2, `two on the server now (${made})`)
+    return `${said} | ${made}`
   },
   async farm (t) {
     t.srv.set(t.place(6, -1, 0), 'water'); await t.give('iron_hoe', 1); await t.give('wheat_seeds', 9)
@@ -626,6 +636,7 @@ async function main () {
     let after = null
     t.done = (fn) => { after = fn } // put the place back for the next one
     try { line = `ok   ${name}: ${await Promise.race([list[name](t), wait(Number(opt('max', 120)) * 1000).then(() => { throw new Error('took too long') })])}` } catch (e) { failed.push(name); line = `FAIL ${name}: ${e.message}` }
+    if (opt('trace')) console.log(`   (listeners on each tick: ${bot.listenerCount('physicsTick')})`)
     try { after?.() } catch { /* the server is gone */ }
     const odd = srv.lines.slice(from).filter((l) => /moved (wrongly|too quickly)|Kicked|lost connection|was slain|drowned|died|fell|Exception|ERROR/i.test(l))
     console.log(`${line}\n     ${((Date.now() - s) / 1000).toFixed(1)} s, put back ${put}×${odd.length ? `, server: ${[...new Set(odd)].slice(0, 3).join(' / ').slice(0, 300)}` : ''}`)

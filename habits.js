@@ -60,9 +60,24 @@ function totemStep (items, equipped, oneLife) {
   return items.some((i) => i.name === 'totem_of_undying') ? { name: 'equipItem', args: { itemName: 'totem_of_undying', destination: 'off-hand' }, why: 'the totem in my off-hand: it only saves me there' } : null
 }
 
+const HEADS = { pickaxe: [3, 2], axe: [3, 2], shovel: [1, 2], hoe: [2, 2], sword: [2, 1] } // [head pieces, sticks]
+const HEAD_OF = { wooden: /_planks$/, stone: /^(cobblestone|cobbled_deepslate|blackstone)$/, iron: /^iron_ingot$/, golden: /^gold_ingot$/, diamond: /^diamond$/, copper: /^copper_ingot$/ }
+
+/** Could it make this tool from its pockets, sticks and a crafting table included? `table`: there is one close by. */
+function makeable (name, inv, { table = false } = {}) {
+  const [material, kind] = String(name).split('_')
+  const need = HEADS[kind]
+  const head = HEAD_OF[material]
+  if (!need || !head) return false
+  const sum = (re) => Object.entries(inv || {}).filter(([n]) => re.test(n)).reduce((a, [, c]) => a + c, 0)
+  if (material !== 'wooden' && sum(head) < need[0]) return false
+  const planks = sum(/_planks$/) + 4 * sum(/_(log|stem|wood|hyphae)$/)
+  return planks >= (material === 'wooden' ? need[0] : 0) + ((inv.stick || 0) >= need[1] ? 0 : 2) + (table || inv.crafting_table ? 0 : 4)
+}
+
 /**
  * A tool about to break, with no spare: make another of the same kind (same material if it can, else stone).
- * canCraft(name) says whether the materials are there.
+ * canCraft(name) says whether the materials are there. A wooden one is no spare: it can't take the ore.
  */
 function toolStep (items, canCraft, survivalLevel) {
   if (survivalLevel < 2) return null // beginners let their tools break
@@ -70,7 +85,7 @@ function toolStep (items, canCraft, survivalLevel) {
     const all = items.filter((i) => i.name.endsWith(`_${kind}`))
     const best = bestOf(items, kind)
     if (!best || best.left > 0.08) continue
-    if (all.some((i) => i.name !== best.name || all.filter((x) => x.name === best.name).length > 1)) continue // has a spare
+    if (all.filter((i) => TIER[i.name.split('_')[0]] >= Math.min(TIER.stone, TIER[best.name.split('_')[0]])).length > 1) continue // has a spare
     const material = best.name.split('_')[0]
     for (const m of [material, 'iron', 'stone']) {
       const name = `${m}_${kind}`
@@ -117,4 +132,4 @@ function hotbarMoves (slots) {
   return moves
 }
 
-module.exports = { armorStep, shieldStep, totemStep, toolStep, junkStep, hotbarMoves, HOTBAR }
+module.exports = { armorStep, shieldStep, totemStep, toolStep, makeable, junkStep, hotbarMoves, HOTBAR }
