@@ -481,7 +481,9 @@ function whereTo (query, { places, here, dim, underground, minutes = null, speak
     return { label: `where you were ${minutes} min ago`, x: was.x, y: was.y, z: was.z }
   }
   if (BACK.test(q)) {
-    const was = trail?.before(here, dim) || trail?.before(here, dim, { away: 10 })
+    // Where it set out from the last time it went somewhere on purpose; else the last place that isn't here.
+    const left = trail?.left
+    const was = (left && left.dim === dim && Date.now() - left.at < 45 * 60000 && dist(left, here) >= 6 && left) || trail?.before(here, dim) || trail?.before(here, dim, { away: 10 })
     return was ? { label: 'where you were before', x: was.x, y: was.y, z: was.z } : { error: ['NOT_FOUND', "You haven't been anywhere else yet."] }
   }
   const hit = places?.resolve?.(q, here, dim, { speaker })
@@ -512,7 +514,10 @@ function install (ACTIONS, helpers, SHORT) {
       if (target.error?.[0] === 'ALREADY_DONE') return target.error[1]
       if (target.error) throw new ActionError(...target.error)
       const range = Number.isFinite(target.y) ? 2 : 6
+      // "Back" is the spot it leaves now (carrying on with a trip it hasn't finished doesn't move that).
+      if (trail && trail.goingTo !== target.label) { trail.left = { x: Math.floor(here.x), y: Math.floor(here.y), z: Math.floor(here.z), dim, at: Date.now() }; trail.goingTo = target.label }
       const how = await travel(ctx, target, { range, trail, dim, underground, route: target.route, helpers: { ...helpers, label: target.label } })
+      if (trail && !(how.left > 0)) trail.goingTo = null
       if (how.left > 0) return `On the way to ${target.label}: about ${how.left} blocks left${how.along ? ', going back the way you came' : ''}. goBackTo again to carry on.`
       return `You're at ${target.label}${how.along ? ' (went the way you know)' : ''}.`
     }

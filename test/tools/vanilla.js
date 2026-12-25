@@ -40,8 +40,11 @@ class Server {
       ...(opt('normal') ? ['level-type=minecraft\\:normal'] : ['level-type=minecraft\\:flat', `generator-settings=${flat.replace(/:/g, '\\:')}`])
     ].join('\n') + '\n')
     this.proc = spawn(opt('java', 'java'), ['-Xmx2G', '-jar', this.jar, 'nogui'], { cwd: this.dir })
+    let rest = ''
     const eat = (chunk) => {
-      for (const l of String(chunk).split('\n').filter((x) => x.trim())) {
+      const parts = (rest + chunk).split('\n')
+      rest = parts.pop()
+      for (const l of parts.filter((x) => x.trim())) {
         const text = l.replace(/^\[[^\]]*\] \[[^\]]*\]: /, '')
         this.lines.push(text)
         if (opt('log')) console.log('  S>', text.slice(0, 300))
@@ -122,6 +125,7 @@ const checks = {
     assert(/count/.test(inside || ''), `the FREE chest should hold something: ${inside}`)
     await t.run('writeSign', { text: 'Wanderers place, come in' })
     const signs = await t.run('readSigns', {})
+    if (opt('verbose')) for (const q of t.bot.findBlocks({ matching: (b) => /sign|chest/.test(b.name), maxDistance: 12, count: 9 })) console.log('    ', q.toString(), t.bot.blockAt(q).name, JSON.stringify(t.bot.blockAt(q).getProperties()), await t.srv.data(`block ${q.x} ${q.y} ${q.z} front_text.messages`))
     assert(/come in/i.test(signs) && /free/i.test(signs), `reads the signs as: ${signs}`)
     return `${said} | ${signs}`
   },
@@ -162,7 +166,9 @@ const checks = {
     return log.join(' | ')
   },
   async swim (t) { // across a lake 30 long and 6 deep, then something off the bottom
+    t.srv.cmd('kill @e[type=!player]'); t.srv.cmd('time set 1000')
     t.srv.fill(t.place(4, -7, -6), t.place(34, -1, 6), 'water'); await wait(600)
+    t.done(() => t.srv.fill(t.place(4, -7, -6), t.place(34, -1, 6), 'dirt'))
     const log = [await t.timed('moveToBlock', { x: t.at.x + 38, y: t.at.y, z: t.at.z, range: 1 })]
     await t.give('iron_pickaxe', 1)
     t.srv.set(t.place(28, -7, 0), 'gold_ore'); await wait(300)
@@ -173,8 +179,9 @@ const checks = {
   },
   async doors (t) { // a small room with a door: in, and the door shut behind it
     const a = t.place(6, 0, -2)
+    t.srv.fill(a, t.place(11, 3, 3), 'air strict'); await wait(2500) // (an old door breaking is something it would go and look at)
     t.srv.fill(a, t.place(11, 3, 3), 'oak_planks'); t.srv.fill(t.place(7, 0, -1), t.place(10, 2, 2), 'air')
-    t.srv.set(t.place(6, 0, 0), 'oak_door[half=lower,facing=east]'); t.srv.set(t.place(6, 1, 0), 'oak_door[half=upper,facing=east]'); await wait(500)
+    t.srv.set(t.place(6, 0, 0), 'oak_door[half=lower,facing=east] strict'); t.srv.set(t.place(6, 1, 0), 'oak_door[half=upper,facing=east] strict'); await wait(500)
     const log = [await t.timed('moveToBlock', { x: t.at.x + 9, y: t.at.y, z: t.at.z + 1, range: 1 })]
     await wait(1500)
     assert(t.bot.entity.position.x > t.at.x + 6.8, 'should be inside')
@@ -185,13 +192,13 @@ const checks = {
   async fight (t) { // a zombie with a sword, then with only a pickaxe
     const log = []
     for (const [weapon, mob] of [['iron_sword', 'zombie'], ['stone_pickaxe', 'zombie'], ['iron_sword', 'skeleton']]) {
-      t.srv.cmd(`clear ${NAME}`); await t.give(weapon, 1); t.srv.cmd('time set 18000'); t.srv.cmd(`effect give ${NAME} instant_health 1 5`)
+      t.srv.cmd(`clear ${NAME}`); await t.give(weapon, 1); t.srv.cmd('time set 18000'); t.srv.cmd(`effect give ${NAME} instant_health 1 5`); await wait(1500) // (in the last of the sun it would burn)
       t.srv.cmd(`summon ${mob} ${t.at.x + 7} ${t.at.y} ${t.at.z} {Tags:["foe"],PersistenceRequired:1b}`); await wait(900)
       const e = Object.values(t.bot.entities).find((x) => x.name === mob)
       assert(e, `the ${mob} should be there`)
       const from = t.bot.health
       const said = await t.timed('attackTarget', { entityId: e.id, maxSeconds: 30 })
-      await wait(500)
+      await wait(1300) // (a dead one lies there for a second)
       const alive = await t.srv.ask('execute if entity @e[tag=foe]', /^Test (passed|failed)/)
       log.push(`${weapon} vs ${mob}: ${said}, health ${from} → ${t.bot.health}, ${alive?.[1] === 'passed' ? 'still alive' : 'dead'}`)
       t.srv.cmd('kill @e[tag=foe]'); await wait(300)
@@ -252,13 +259,16 @@ const checks = {
   async boat (t) {
     t.srv.fill(t.place(4, -2, -8), t.place(60, -1, 8), 'water'); await t.give('oak_boat', 1); await wait(800)
     const log = [await t.timed('rideTo', { x: t.at.x + 63, z: t.at.z, by: 'boat' })]
-    log.push(`ended ${Math.round(Math.abs(t.at.x + 63 - t.bot.entity.position.x))} blocks short`)
+    log.push(`ended ${Math.round(Math.abs(t.at.x + 63 - t.bot.entity.position.x))} blocks short, boat ${t.bot.inventory.items().some((i) => i.name === 'oak_boat') ? 'taken along' : 'left there'}`)
+    assert(!t.bot.vehicle, `still sitting in it (${log.join(' | ')})`)
     return log.join(' | ')
   },
   async horse (t) {
     t.srv.cmd(`summon horse ${t.at.x + 4} ${t.at.y} ${t.at.z} {Tame:1b,Tags:["nag"],equipment:{saddle:{id:"minecraft:saddle",count:1}}}`); await wait(800)
     const log = [await t.timed('mountUp', { target: 'horse' })]
     log.push(await t.timed('rideTo', { x: t.at.x + 60, z: t.at.z + 5, by: 'horse' }))
+    log.push(await t.timed('dismount', {}))
+    assert(!t.bot.vehicle, 'still on it')
     t.srv.cmd('kill @e[tag=nag]')
     return log.join(' | ')
   },
@@ -313,6 +323,18 @@ const checks = {
     assert(/iron_chestplate/.test(worn || '') && /shield/.test(worn || ''), `the server has it wearing ${worn}`)
     return log.join(' | ')
   },
+  async gear (t) { // does it know what its enchanted things do?
+    t.srv.cmd(`give ${NAME} iron_pickaxe[enchantments={efficiency:4,unbreaking:3}]`); t.srv.cmd(`give ${NAME} iron_helmet[enchantments={aqua_affinity:1,respiration:3}]`); t.srv.cmd(`give ${NAME} iron_boots[enchantments={feather_falling:4,depth_strider:2}]`); await wait(800)
+    if (opt('raw')) for (const i of t.bot.inventory.items()) console.log('   raw', i.name, JSON.stringify(i.componentMap?.get('enchantments') ?? null).slice(0, 400))
+    for (const i of ['iron_helmet', 'iron_boots', 'iron_pickaxe']) await t.run('equipItem', { itemName: i })
+    const told = [5, 8].map((s) => t.bot.inventory.slots[s]).concat(t.bot.heldItem).map((i) => `${i?.name}: ${(Array.isArray(i?.enchants) ? i.enchants : []).map((e) => `${e.name} ${e.lvl}`).join(', ')}`)
+    const want = ['aqua_affinity 1', 'respiration 3', 'feather_falling 4', 'depth_strider 2', 'efficiency 4', 'unbreaking 3']
+    const ms = t.bot.digTime(new (require('prismarine-block')(t.bot.registry))(t.bot.registry.blocksByName.iron_ore.id, 0, 0))
+    t.srv.set(t.place(2, 1, 0), 'iron_ore'); await wait(400)
+    const said = await t.timed('mineBlock', { blockType: 'iron_ore', count: 1 })
+    assert(want.every((w) => told.join().includes(w)), `reads ${told.join(' | ')}`)
+    return `${told.join(' | ')} | iron ore in ${ms} ms | ${said}`
+  },
   async hand (t) { // things to another player
     const mate = await t.mate()
     await t.give('bread', 8)
@@ -343,7 +365,7 @@ async function main () {
   const cfg = path.join(dir, 'bot.json')
   fs.writeFileSync(cfg, JSON.stringify({
     server: { host: '127.0.0.1', port: PORT, username: NAME, version: opt('version', false), reconnect: false },
-    llm: { url: opt('llm', 'http://127.0.0.1:9/api/chat'), model: 'none' }, learning: { file: save }, viewer: { enabled: false }, behavior: { owners: ['Tester'] }, intelligence: { level: opt('level', 'advanced') }, research: { enabled: false }
+    llm: { url: opt('llm', 'http://127.0.0.1:9/api/chat'), model: 'qwen3:4b-instruct' }, learning: { file: save }, viewer: { enabled: false }, behavior: { owners: ['Tester'] }, intelligence: { level: opt('level', 'advanced') }, research: { enabled: false }
   }))
   process.argv = [process.argv[0], process.argv[1], cfg]
   const { Agent, loadConfig } = require('../../index.js')
@@ -356,6 +378,15 @@ async function main () {
   await Promise.race([spawned, wait(40000).then(() => { throw new Error(`the bot never spawned:\n${srv.lines.slice(-8).join('\n')}`) })])
   const bot = agent.bot
   agent.brain.paused = true
+  const notice = agent.brain.noticeDanger.bind(agent.brain)
+  const reflex = agent.brain.reflex.bind(agent.brain)
+  let last = null
+  agent.brain.reflex = (...a) => { const r = reflex(...a); if (r) last = r; return r }
+  agent.brain.noticeDanger = () => {
+    const now = notice()
+    if (now) console.log('   noticed:', JSON.stringify(last).slice(0, 300), Object.values(bot.entities).filter((e) => e !== bot.entity && e.position.distanceTo(bot.entity.position) < 24).map((e) => `${e.name} ${e.position.distanceTo(bot.entity.position).toFixed(1)}`).join(', '), `health ${bot.health} food ${bot.food}`, JSON.stringify(agent.investigation || null), JSON.stringify(agent.senses.heard.slice(-3).map((h) => [h.name, h.pos, h.source])))
+    return now
+  }
   srv.cmd(`op ${NAME}`)
   await wait(2500)
   console.log(`joined ${bot.version} (${bot.game.serverBrand}) at ${bot.entity.position}`)
@@ -365,6 +396,24 @@ async function main () {
   bot.on('forcedMove', () => { if (Date.now() > expected) put++ })
   bot.on('kicked', (r) => console.log('KICKED', JSON.stringify(r)))
   let mate = null
+  if (opt('trace')) { // where it is, which keys are down, and the next point of the route, five times a second
+    let path = []
+    bot.on('path_update', (r) => { path = r.path; console.log(`   route: ${r.status} ${r.path.length} points${r.path.length < 12 ? ': ' + r.path.map((n) => `${n.x},${n.y},${n.z}`).join(' ') : ''}`) })
+    bot.on('path_reset', (why) => console.log('   route reset:', why))
+    setInterval(() => {
+      const p = bot.entity?.position
+      if (!p || !agent.executor.busy) return
+      const n = path[0]
+      const foe = agent.executor.current?.name === 'attackTarget' && Object.values(bot.entities).filter((e) => e.type === 'hostile').sort((a, b) => a.position.distanceTo(p) - b.position.distanceTo(p))[0]
+      if (foe) {
+        const at = foe.position.offset(0, foe.height * 0.6, 0).minus(p.offset(0, 1.62, 0))
+        const off = Math.atan2(-at.x, -at.z) - bot.entity.yaw
+        console.log(`   foe ${foe.position.distanceTo(p).toFixed(2)} away, ${(Math.atan2(Math.sin(off), Math.cos(off)) * 180 / Math.PI).toFixed(0)}° off to the side, ${((Math.atan2(at.y, Math.hypot(at.x, at.z)) - bot.entity.pitch) * 180 / Math.PI).toFixed(0)}° up, holding ${bot.heldItem?.name}, ${JSON.stringify(bot._vanilla?.stats)}, health ${bot.health}`)
+      }
+      const keys = Object.entries(bot.controlState).filter(([, v]) => v).map(([k]) => k).join('+')
+      console.log(`   ${p.x.toFixed(2)} ${p.y.toFixed(2)} ${p.z.toFixed(2)} ${bot.entity.onGround ? 'ground' : 'air'}${bot.entity.isInWater ? ' water' : ''} yaw ${(bot.entity.yaw * 180 / Math.PI).toFixed(0)} pitch ${(bot.entity.pitch * 180 / Math.PI).toFixed(0)} [${keys}] air ${bot.oxygenLevel} ${bot._climb?.doing || ''} ${bot._swim?.state?.mode || ''} ${bot.vehicle ? "in " + bot.vehicle.name : ""} next ${n ? `${n.x},${n.y},${n.z}` : '-'}`)
+    }, 200)
+  }
   const names = opt('only') ? String(opt('only')).split(',') : Object.keys(checks)
   const failed = []
   for (const [i, name] of names.entries()) {
@@ -376,7 +425,16 @@ async function main () {
     await wait(3000)
     for (let k = 0; k < 40 && !bot.blockAt(at.offset(30, -1, 0)); k++) await wait(250)
     agent.places.trail.lift?.()
+    // The ground as it was made: an earlier run may have dug, built or flooded here.
+    srv.cmd(`kill @e[type=!player,x=${at.x},y=${at.y},z=${at.z},distance=..190]`)
+    for (const [y1, y2, what] of [[-15, -6, 'stone'], [-5, -3, 'dirt'], [-2, -2, 'grass_block'], [-1, 7, 'air']]) {
+      for (const x of [-8, 33]) srv.fill(at.offset(x, y1 - at.y, -20), at.offset(x + 40, y2 - at.y, 20), `${what} strict`)
+    }
+    await wait(1200)
+    let first = true
     const run = async (action, args) => {
+      // Building the place made noises nobody was seen making: not something for it to go and look into.
+      if (first) { first = false; await wait(400); agent.senses.heard.length = 0; agent.senses.suspicion = 0; agent.investigation = null }
       const r = await agent.executor.execute(action, args)
       if (!r.ok) throw new Error(`${action} [${r.code}] ${r.message}`)
       return r.message
@@ -422,7 +480,10 @@ async function main () {
     const from = srv.lines.length
     const s = Date.now()
     let line
+    let after = null
+    t.done = (fn) => { after = fn } // put the place back for the next one
     try { line = `ok   ${name}: ${await Promise.race([checks[name](t), wait(Number(opt('max', 120)) * 1000).then(() => { throw new Error('took too long') })])}` } catch (e) { failed.push(name); line = `FAIL ${name}: ${e.message}` }
+    try { after?.() } catch { /* the server is gone */ }
     const odd = srv.lines.slice(from).filter((l) => /moved (wrongly|too quickly)|Kicked|lost connection|was slain|drowned|died|fell|Exception|ERROR/i.test(l))
     console.log(`${line}\n     ${((Date.now() - s) / 1000).toFixed(1)} s, put back ${put}×${odd.length ? `, server: ${[...new Set(odd)].slice(0, 3).join(' / ').slice(0, 300)}` : ''}`)
     if (srv.gone || bot._client.ended) { console.log('the connection is gone; stopping'); break }

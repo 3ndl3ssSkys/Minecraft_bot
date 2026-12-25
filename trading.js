@@ -131,8 +131,14 @@ function install (ACTIONS, h, SHORT = {}) {
       const t = await bot.openEnchantmentTable(table)
       await ctx.uiPause?.('container')
       try {
-        await t.putTargetItem(item)
-        await t.putLapis(lapis)
+        // The same things, by their place in this window: it numbers the bag differently from the inventory screen.
+        const inHere = (want) => {
+          const all = t.items?.() || []
+          return all.find((i) => i.name === want.name && i.slot === want.slot - 9 + (t.inventoryStart ?? 9) && !i.enchants?.length === !want.enchants?.length) ||
+            all.find((i) => i.name === want.name && !i.enchants?.length === !want.enchants?.length) || want
+        }
+        await t.putTargetItem(inHere(item))
+        await t.putLapis(inHere(lapis))
         // The three options arrive a moment later.
         for (let i = 0; i < 20 && !(t.enchantments || []).some((e) => e.level > 0); i++) await sleep(100)
         const choice = chooseEnchant(t.enchantments, level, lapis.count, slot)

@@ -23,6 +23,8 @@
 const fs = require('fs')
 const path = require('path')
 const readline = require('readline')
+const libfixes = require('./libfixes')
+libfixes.install() // before mineflayer: what its item and block data get wrong on new versions
 const mineflayer = require('mineflayer')
 const mc = require('minecraft-protocol')
 const minecraftData = require('minecraft-data')
@@ -70,6 +72,7 @@ const { installHands } = require('./hands')
 const { installVanillaClient } = require('./vanilla')
 const { installPose } = require('./pose')
 const { installClimbing } = require('./climb')
+const { installDoorways, attachDoors } = require('./doors')
 const mining = require('./mining')
 const understand = require('./understand')
 const { materialRank, normalizeName } = require('./util')
@@ -6793,6 +6796,12 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
     this.loginSentAt = 0
     this.bot = bot
     bot.loadPlugin(pathfinder)
+    bot.once('inject_allowed', () => {
+      libfixes.repairRegistry(bot.registry)
+      libfixes.watchPassengers(bot)
+      libfixes.solidBoats(bot)
+      bot.pathfinder.bestHarvestTool = (block) => libfixes.bestTool(bot, block)
+    })
 
     this.chat = new ChatManager(this)
     this.executor = new ActionExecutor({
@@ -7120,6 +7129,11 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
     // The body among other things (natural.js): arrivals that slide to a stop, straight lines over open ground,
     // being pushed by whoever it bumps into, and doors closed behind it.
     installClimbing(bot) // ladders (climb.js): before the lines are straightened, it puts the route beside the ladder
+    installDoorways(bot, { // doors and gates (doors.js): opened on the way through; one that stays shut is a wall
+      enabled: () => config.behavior.pathfinding.openDoors !== false,
+      log,
+      onStuck: () => { const g = bot.pathfinder.goal; if (g) bot.pathfinder.setGoal(g) }
+    })
     installNaturalStop(bot, { enabled: () => config.behavior.naturalStops !== false })
     installSmoothPaths(bot, { enabled: () => config.behavior.straightPaths !== false })
     installBodies(bot, { enabled: () => config.behavior.pushedByOthers !== false })
@@ -7174,6 +7188,7 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
     }
     avoidHazards(movements, bot.registry) // tripwires, magma, berry bushes, powder snow, campfires...
     // Out of deep water at a sheer bank, which the planner can't do by itself (swim.js).
+    attachDoors(movements, { shut: (p) => Boolean(bot._doorways?.shut(p)) })
     attachWaterMoves(movements, require('mineflayer-pathfinder/lib/move'), { enabled: () => config.behavior.swimming !== 'off' && config.behavior.swimming !== false })
     this.learning.movement.attach(movements) // steer around places where we died or got stuck
     this.parkour.attach(movements, bot) // skill-limited jumps, learns from every jump

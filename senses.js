@@ -110,12 +110,17 @@ class Senses {
     this.lastInvestigateAt = 0
     this.perceivedCache = { at: 0, list: [], radius: 0 }
     this.turnedAt = 0
+    this.touched = [] // { pos, until }: what it just clicked, dug or hit itself
   }
 
   get cfg () { return this.agent.config.senses }
   get intel () { return this.agent.intelligence }
 
   attach (bot) {
+    this.touched = []
+    const client = bot._client
+    const write = client.write
+    client.write = (name, params) => { try { this.touch(bot, name, params) } catch {} return write.call(client, name, params) }
     bot.on('soundEffectHeard', (name, pos, volume) => this.onSound(bot, name, pos, volume))
     bot.on('hardcodedSoundEffectHeard', (id, category, pos, volume) => {
       const name = bot.registry.sounds?.[id]?.name
@@ -136,6 +141,29 @@ class Senses {
       if (this.seen.length > 30) this.seen.shift()
       if (!miner) this.raiseSuspicion(bot, 0.9, { ...entry, kind: 'particles' })
     })
+  }
+
+  /**
+   * What it does itself makes noise too, and a real server sends it back: its own chest opening and closing, a torch
+   * that drops from the block it dug. Kept from what goes out, so those aren't taken for someone sneaking about.
+   */
+  touch (bot, name, p) {
+    const now = Date.now()
+    const add = (pos, ms) => { if (pos) this.touched.push({ pos: new Vec3(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5), until: now + ms }) }
+    if (name === 'block_place' || name === 'block_dig') {
+      add(p.location, 3000)
+      if (name === 'block_place') this.lastUsed = p.location
+    } else if (name === 'close_window') add(this.lastUsed, 3000)
+    else if (name === 'use_entity' || name === 'attack') add(bot.entities[p.target ?? p.entityId]?.position, 2000)
+    else if (name === 'use_item') add(bot.entity?.position, 2000)
+    else return
+    this.touched = this.touched.filter((t) => t.until > now).slice(-24)
+  }
+
+  /** Is this noise (or puff of dust) its own doing? */
+  ownDoing (pos) {
+    const now = Date.now()
+    return this.touched.some((t) => t.until > now && t.pos.distanceTo(pos) <= 3)
   }
 
   onWorldEvent (bot, pk) {
@@ -388,13 +416,25 @@ class Senses {
     return side <= (51 + 15 * a) * Math.PI / 180 && up <= (35 + 16 * a) * Math.PI / 180
   }
 
+  /** The player it last saw close enough to this place to be there now (it saw who it was, in the last 20 s). */
+  companyAt (bot, pos) {
+    let best = null
+    for (const m of this.lastSeen.values()) {
+      const age = (Date.now() - m.at) / 1000
+      if (!m.identified || !bot.players?.[m.name] || age > 20) continue
+      const d = m.pos.distanceTo(pos)
+      if (d <= Math.min(12, 4 + 4 * age) && (!best || d < best.d)) best = { d, name: m.name }
+    }
+    return best?.name || null
+  }
+
   onSound (bot, name, pos, volume, preset) {
     if (!this.cfg.hearing || !bot.entity || !pos) return
     const c = preset || classifySound(name)
     if (c.kind === 'ambient' || c.kind === 'other') return
     const me = bot.entity.position
     const dist = pos.distanceTo(me)
-    if (dist < 1.2) return // our own noise
+    if (dist < 1.2 || (c.kind !== 'danger' && c.kind !== 'mob' && this.ownDoing(pos))) return // our own noise
     if (dist > 16 * Math.max(1, volume || 1) + 4) return
     // Weaker players don't notice every little sound (except the important ones).
     if (c.kind !== 'danger' && Math.random() > this.intel.attention() + (c.kind === 'container' ? 0.2 : 0)) return
@@ -405,8 +445,10 @@ class Senses {
       .filter((e) => e !== bot.entity && e.position && (e.type === 'player' || /mobs/.test(e.kind || '')) && e.position.distanceTo(pos) <= radius)
       .sort((a, b) => a.position.distanceTo(pos) - b.position.distanceTo(pos))[0] || null
     const visible = source && this.perceive(bot, 48).some((p) => p.entity === source && SEEN.has(p.how))
-    const explained = Boolean(source && (visible || c.kind === 'mob'))
-    const entry = { at: Date.now(), name, kind: c.kind, text: c.text, pos: pos.floored(), sourceId: source?.id, source: explained ? source.username || source.name : null, explained, dist: Math.round(dist) }
+    // Somebody it knows was there a moment ago: then it's them, whether or not they are on the screen right now.
+    const company = source && (visible || c.kind === 'mob') ? null : this.companyAt(bot, pos)
+    const explained = Boolean((source && (visible || c.kind === 'mob')) || company)
+    const entry = { at: Date.now(), name, kind: c.kind, text: c.text, pos: pos.floored(), sourceId: source?.id, source: company || (explained ? source.username || source.name : null), explained, dist: Math.round(dist) }
     this.heard.push(entry)
     if (this.heard.length > 40) this.heard.shift()
 
@@ -429,6 +471,7 @@ class Senses {
     const text = NOTABLE_PARTICLES[p.name]
     if (!text) return
     const d = p.position.distanceTo(bot.entity.position)
+    if (d < 1.5 || this.ownDoing(p.position)) return // dust from its own landing, sparks from its own hit
     // Only close by and roughly in front — like noticing something out of the corner of your eye.
     if (d > this.cfg.particleRange || this.angleTo(bot, p.position) > (d < 4 ? 1.2 : 0.8)) return
     if (Math.random() > this.intel.attention() + 0.1) return

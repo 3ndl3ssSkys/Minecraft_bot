@@ -249,6 +249,9 @@ function describeMissing (bot, itemDef, name) {
   return `Not enough materials for ${name}. Missing: ${JSON.stringify(best.missing)}${best.table ? ' (needs a crafting table)' : ''}. ${/planks/.test(Object.keys(best.missing).join()) ? wood + ' ' : ''}You carry: ${carried}.`
 }
 
+// You can walk through these, but somebody put them there: that spot is taken (a sign got written over that way).
+const PUT_THERE = /_sign$|torch$|_banner$|rail$|_button$|^lever$|redstone_wire|repeater|comparator|_pressure_plate$|_carpet$|tripwire|^(wheat|carrots|potatoes|beetroots|melon_stem|pumpkin_stem|attached_\w+_stem|sugar_cane|nether_wart|torchflower_crop|pitcher_crop|sweet_berry_bush|\w+_sapling|nether_portal|end_portal)$/
+
 /** Put a block from the inventory on the ground right next to us. */
 async function placeNearby (ctx, itemName) {
   const { bot } = ctx
@@ -264,7 +267,7 @@ async function placeNearby (ctx, itemName) {
     for (const dy of [0, 1, -1]) {
       const p = base.offset(dx, dy, dz)
       const here = bot.blockAt(p); const below = bot.blockAt(p.offset(0, -1, 0)); const above = bot.blockAt(p.offset(0, 1, 0))
-      if (!(here && here.boundingBox === 'empty' && !/water|lava/.test(here.name) && below && below.boundingBox === 'block' && (!above || above.boundingBox === 'empty'))) continue
+      if (!(here && here.boundingBox === 'empty' && !/water|lava/.test(here.name) && !PUT_THERE.test(here.name) && below && below.boundingBox === 'block' && (!above || above.boundingBox === 'empty'))) continue
       spots.push({ p, seen: Boolean(clickableFace(bot, below, { normal: new Vec3(0, 1, 0) })), order: spots.length })
     }
   }
@@ -634,6 +637,9 @@ async function stationFor (ctx, names, { spare = false, skip = [] } = {}) {
   return null
 }
 
+/** Down in the water, with at least two blocks of it on top? */
+const sunken = (bot, block) => [1, 2].every((dy) => isWater(bot.blockAt(block.position.offset(0, dy, 0))))
+
 /**
  * Walk to where the block can really be clicked (in reach, with a clear line to one of its faces, like a crosshair:
  * not through leaves or a wall). Returns that face ({ normal, point }); throws NOT_IN_VIEW if no such spot was found.
@@ -642,6 +648,11 @@ async function goNextTo (ctx, block, label) {
   const { bot } = ctx
   let face = clickableFace(bot, block)
   if (face) return face
+  // Down in the water: walking can't get there, however long the planner looks for a way.
+  if (sunken(bot, block)) {
+    face = await diveFor(ctx, block, label)
+    if (face) return face
+  }
   const dist = bot.entity.position.distanceTo(block.position)
   try {
     await gotoGoal(ctx, new goals.GoalLookAtBlock(block.position, bot.world, { reach: 4 }), { timeoutMs: travelTimeout(ctx, dist), label })
@@ -761,7 +772,7 @@ async function placeAt (ctx, pos, item, { clearSoft = true } = {}) {
   }
   let target = bot.blockAt(pos)
   if (!target) throw new ActionError('NOT_LOADED', `Chunk at ${fmtPos(pos)} is not loaded.`)
-  if (target.boundingBox !== 'empty' && !REPLACEABLE.test(target.name)) {
+  if ((target.boundingBox !== 'empty' && !REPLACEABLE.test(target.name)) || PUT_THERE.test(target.name)) {
     throw new ActionError('OCCUPIED', `${fmtPos(pos)} is already occupied by ${target.name}.`)
   }
   if (clearSoft && target.boundingBox === 'empty' && !/^(air|cave_air|water|lava)$/.test(target.name) && target.diggable) {
@@ -1072,12 +1083,12 @@ const ACTIONS = {
             const dist = bot.entity.position.distanceTo(pos)
             walked = true
             try {
-              await gotoGoal(ctx, new goals.GoalLookAtBlock(pos, bot.world, { reach: 4 }), {
+              if (sunken(bot, block) && await diveFor(ctx, block, block.name)) { /* down beside it */ } else await gotoGoal(ctx, new goals.GoalLookAtBlock(pos, bot.world, { reach: 4 }), {
                 timeoutMs: travelTimeout(ctx, dist), label: `${block.name} at ${fmtPos(pos)}`
               })
             } catch (err) {
               // Under water the walking planner stays at the top: swim over it and dive (swim.js).
-              if (err.code === 'ABORTED' || !(await diveFor(ctx, block, block.name))) throw err
+              if (err.code === 'ABORTED' || err.code === 'OUT_OF_AIR' || !(await diveFor(ctx, block, block.name))) throw err
             }
           }
 
@@ -1556,6 +1567,10 @@ const ACTIONS = {
         bed = bot.findBlock({ matching: (b) => bot.isABed(b), maxDistance: 6 })
       }
       if (!bed) throw new ActionError('NO_BED', 'No bed within 32 blocks. obtainItem bed (3 wool from sheep + 3 planks), or shelter for the night.')
+      // A bed takes you only from right beside it (3 blocks; a chest opens from further off).
+      if (bot.entity.position.distanceTo(bed.position.offset(0.5, 0, 0.5)) > 2) {
+        await gotoGoal(ctx, new goals.GoalNear(bed.position.x, bed.position.y, bed.position.z, 2), { timeoutMs: travelTimeout(ctx, bot.entity.position.distanceTo(bed.position)), label: 'bed' }).catch((e) => { if (e.code === 'ABORTED') throw e })
+      }
       await goNextTo(ctx, bed, 'bed')
       try {
         await bot.sleep(bed)
@@ -2215,10 +2230,26 @@ function findDrop (bot, radius, minDrop) {
 // Shared building blocks used by several actions (and by reactions in index.js)
 // ---------------------------------------------------------------------------
 
+/**
+ * On its way down (off a step, sinking through water) with ground right below: wait for the feet to touch. Digging
+ * takes five times as long without footing, and the client library works the time out once, when it starts.
+ */
+async function footing (bot, maxMs = 1500) {
+  const end = Date.now() + maxMs
+  const ground = () => {
+    const p = bot.entity.position
+    for (let dy = 0.1; dy < 2.6; dy++) { const b = bot.blockAt(p.offset(0, -dy, 0)); if (b?.boundingBox === 'block') return true }
+    return false
+  }
+  while (bot.entity && !bot.entity.onGround && Date.now() < end && (bot.entity.velocity?.y < 0 || bot.entity.isInWater) && ground()) await sleep(25)
+}
+
 /** bot.dig that stops digging when the action is aborted. */
 async function digWithAbort (ctx, block, face = null) {
   const { bot, signal } = ctx
   const onAbort = () => bot.stopDigging()
+  await footing(bot)
+  throwIfAborted(signal)
   signal?.addEventListener('abort', onAbort, { once: true })
   try {
     await bot.dig(block, true, face || 'auto') // face: the side it can see (reach.js), so it never digs through another block
@@ -2596,7 +2627,7 @@ require('./riding').install(ACTIONS, { argString, ActionError, sleep, gotoGoal, 
 // The End: the stronghold, the portal, the dragon. See ender.js.
 require('./ender').install(ACTIONS, { ActionError, sleep, gotoGoal, goals, findInventoryItem, throwIfAborted, collectNearbyDrops, digWithAbort }, SHORT)
 // The Nether: building a portal and going through (nether.js).
-require('./nether').install(ACTIONS, { ActionError, sleep, gotoGoal, goals, placeAt, findInventoryItem, throwIfAborted }, SHORT)
+require('./nether').install(ACTIONS, { ActionError, sleep, gotoGoal, goals, placeAt, findInventoryItem, throwIfAborted, digWithAbort, goNextTo }, SHORT)
 // Villager trading and enchanting: see trading.js.
 require('./trading').install(ACTIONS, { argNumber, argString, ActionError, sleep, gotoGoal, goals, findInventoryItem, throwIfAborted, stationFor }, SHORT)
 require('./research').install(ACTIONS, { argString, ActionError }, SHORT)

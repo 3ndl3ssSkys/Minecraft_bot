@@ -321,10 +321,15 @@ async function getOff (bot, sleep = (ms) => new Promise((resolve) => setTimeout(
   if (!bot.vehicle) return true
   const modern = (() => { try { return bot.supportFeature('newPlayerInputPacket') } catch { return false } })()
   const keys = (shift) => bot._client.write('player_input', { inputs: { forward: false, backward: false, left: false, right: false, jump: false, shift, sprint: false } })
-  if (modern) keys(true)
-  else bot.dismount()
-  for (let i = 0; i < 30 && bot.vehicle; i++) await sleep(50)
-  if (modern) keys(false)
+  bot._gettingOff = true // the key stays down until it is out: installIdleRiding would let go of it a moment later
+  try {
+    for (let i = 0; i < 40 && bot.vehicle; i++) {
+      // The server looks at the key once a tick, and only while it is down.
+      if (i % 4 === 0) { if (modern) keys(true); else if (i % 20 === 0) bot.dismount() }
+      await sleep(50)
+    }
+    if (modern) keys(false)
+  } finally { bot._gettingOff = false }
   return !bot.vehicle
 }
 
@@ -449,7 +454,11 @@ class Rider {
         const end = idx === path.length - 1
         if (end && Math.hypot(path[idx].x + 0.5 - s.x, path[idx].z + 0.5 - s.z) < reach) {
           if (!partial) { arrived = dist() <= near + 1; break }
-          path = null; continue // the end of what it could see: look again from here
+          // The end of what it could see: look again from here. The same end twice is the end of the water (or road).
+          const last = `${path[idx].x},${path[idx].z}`
+          if (last === s.lastEnd) break
+          s.lastEnd = last
+          path = null; continue
         }
         const wp = path[idx]
         const tx = wp.x + 0.5; const tz = wp.z + 0.5
@@ -472,6 +481,9 @@ class Rider {
         send(keys)
         const d = dist()
         if (d < best - 0.5) { best = d; bestAt = now }
+        // Up against the shore at the end of the water nearest to where it is going: this is as far as a boat gets.
+        const last = path[path.length - 1]
+        if (partial && now - bestAt > 2000 && Math.hypot(last.x + 0.5 - s.x, last.z + 0.5 - s.z) < 3) break
         if (now - bestAt > 20000) throw new RideError('STUCK', `Not getting any closer (still ${Math.round(d)} blocks away).`)
         await this.sleep(50)
       }
@@ -574,7 +586,7 @@ function installIdleRiding (bot, { enabled = () => true, intervalMs = 50 } = {})
         st = { id: v.id, x: v.position.x, y: v.position.y, z: v.position.z, vy: 0, onGround: true, passive: false, seat: bot.entity.position.y - v.position.y }
         let modern = true
         try { modern = bot.supportFeature('newPlayerInputPacket') } catch { modern = true }
-        if (modern) bot._client.write('player_input', { inputs: { forward: false, backward: false, left: false, right: false, jump: false, shift: false, sprint: false } })
+        if (bot._gettingOff) { /* the sneak key is down */ } else if (modern) bot._client.write('player_input', { inputs: { forward: false, backward: false, left: false, right: false, jump: false, shift: false, sprint: false } })
         else bot._client.write('steer_vehicle', { sideways: 0, forward: 0, jump: 0 })
       }
       // The server moving it on its own (not ours to steer): only the look goes out.
@@ -654,6 +666,33 @@ function install (ACTIONS, h, SHORT = {}) {
     .sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position))[0]
   const waitFor = async (fn, ms) => { for (let t = 0; t < ms; t += 50) { if (fn()) return true; await sleep(50) } return Boolean(fn()) }
 
+  /** A spot on the water where the whole hull (1.4 wide) is clear of the bank: the server refuses it anywhere else. */
+  function hullSpot (bot, reach = 4.3) {
+    const eye = bot.entity.position.offset(0, bot.entity.eyeHeight || 1.62, 0)
+    const at = (x, y, z) => bot.blockAt(new Vec3(Math.floor(x), y, Math.floor(z)))
+    const clear = (x, y, z) => {
+      for (const dx of [-0.72, 0, 0.72]) {
+        for (const dz of [-0.72, 0, 0.72]) {
+          const b = at(x + dx, y, z + dz); const up = at(x + dx, y + 1, z + dz)
+          if (!b || !up || b.boundingBox === 'block' || (up.boundingBox === 'block' && up.name !== 'lily_pad')) return false
+        }
+      }
+      return WATER.test(at(x, y, z)?.name || '') && !WATER.test(at(x, y + 1, z)?.name || '')
+    }
+    let best = null
+    for (let y = Math.floor(eye.y) - 4; y <= Math.floor(eye.y); y++) {
+      for (let x = Math.floor(eye.x) - 4; x <= eye.x + 4; x += 0.5) {
+        for (let z = Math.floor(eye.z) - 4; z <= eye.z + 4; z += 0.5) {
+          const p = new Vec3(x, y + 0.885, z)
+          const d = p.distanceTo(eye)
+          if (d > reach || (best && d >= best.d) || Math.hypot(x - eye.x, z - eye.z) < 1.1 || !clear(x, y, z)) continue
+          best = { p, d }
+        }
+      }
+    }
+    return best?.p || null
+  }
+
   /** Put the boat it carries on water within reach (walking to water first). Returns the boat entity. */
   async function launchBoat (ctx, item) {
     const { bot } = ctx
@@ -669,12 +708,22 @@ function install (ACTIONS, h, SHORT = {}) {
       spot = find(5)
       if (!spot) throw new ActionError('NO_WATER', 'Got to the shore but the water here is too tight for a boat.')
     }
+    let aim = hullSpot(bot)
+    if (!aim) { // the water it can reach is too close to the bank: right up to the edge
+      await gotoGoal(ctx, new goals.GoalNear(spot.x, spot.y + 1, spot.z, 1), { timeoutMs: 10000, label: 'the water' }).catch((e) => { if (e.code === 'ABORTED') throw e })
+      aim = hullSpot(bot) || spot.offset(0.5, 0.9, 0.5)
+    }
     await bot.equip(item, 'hand')
     const have = new Set(Object.keys(bot.entities))
-    await bot.lookAt(spot.offset(0.5, 0.9, 0.5), true)
-    bot.activateItem()
     let boat = null
-    await waitFor(() => { boat = Object.values(bot.entities).find((e) => !have.has(String(e.id)) && BOAT.test(e.name || '') && e.position.distanceTo(spot) < 6); return boat }, 2000)
+    for (let i = 0; i < 2 && !boat; i++) {
+      // The server looks along the line of sight at the moment of the click: the look has to be there first.
+      bot._exactUntil = Date.now() + 500
+      await bot.lookAt(aim, true)
+      await sleep(120)
+      bot.activateItem()
+      await waitFor(() => { boat = Object.values(bot.entities).find((e) => !have.has(String(e.id)) && BOAT.test(e.name || '') && e.position.distanceTo(aim) < 6); return boat }, 1200)
+    }
     if (!boat) throw new ActionError('FAILED', 'The boat did not go onto the water (something is in the way, or it is too far).')
     return boat
   }
@@ -745,9 +794,20 @@ function install (ACTIONS, h, SHORT = {}) {
         await getOff(bot, sleep)
         await sleep(400)
         if (launched && boat && bot.entities[boat.id]) { // its own boat: take it along
-          for (let i = 0; i < 14 && bot.entities[boat.id]; i++) { await bot.lookAt(boat.position.offset(0, 0.3, 0), true).catch(() => {}); bot.attack(boat); await sleep(250) }
+          for (let i = 0; i < 16 && bot.entities[boat.id]; i++) {
+            throwIfAborted(ctx)
+            await bot.lookAt(boat.position.offset(0, 0.3, 0), true).catch(() => {})
+            if (i === 0) await bot._human?.settle?.()
+            bot.attack(boat); await sleep(250)
+          }
           await collectNearbyDrops?.(ctx, bot.entity.position, 5, 5000).catch(() => {})
         }
+      }
+      // The shore is close to where it is going: the rest on foot, like anyone.
+      if (kind === 'boat' && !res.arrived && res.distance <= 40) {
+        const p = bot.entity.position
+        const foot = await gotoGoal(ctx, new goals.GoalNearXZ(target.x, target.z, 3), { timeoutMs: 20000 + Math.hypot(target.x - p.x, target.z - p.z) * 500, label }).then(() => true, (e) => { if (e.code === 'ABORTED') throw e; return false })
+        if (foot) return `Travelled ${from} blocks to ${label}: by boat, and the last ${res.distance} on foot.`
       }
       const what = kind === 'boat' ? 'by boat' : `on your ${String(bot.vehicle?.name || 'horse').replace(/_/g, ' ')}`
       return res.arrived

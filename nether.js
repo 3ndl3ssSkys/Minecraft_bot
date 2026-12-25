@@ -82,9 +82,20 @@ function install (ACTIONS, h, SHORT = {}) {
       if (dimName(bot) === 'end') throw new ActionError('WRONG_PLACE', 'Portals to the Nether can\'t be built in the End.')
       const missing = needs(invCounts(bot))
       if (missing.length) throw new ActionError('MISSING_ITEM', `Not ready for a portal: ${missing.map((m) => m.why).join('; ')}.`)
+      // The top is four blocks up: it takes something to stand on. A few blocks of the ground do.
+      const spare = () => bot.inventory.items().filter((i) => CHEAP.test(i.name)).reduce((n, i) => n + i.count, 0)
+      if (spare() < 8 && ACTIONS.mineBlock) {
+        const under = [0, 1, -1].flatMap((dx) => [0, 1, -1].map((dz) => bot.blockAt(bot.entity.position.offset(dx, -1, dz))?.name)).find((n) => /^(grass_block|dirt|netherrack|stone|sand|podzol|mycelium|coarse_dirt)$/.test(n || ''))
+        if (under) await ACTIONS.mineBlock.run(ctx, { blockType: under, count: 8 - spare() }).catch((e) => { if (e.code === 'ABORTED') throw e })
+      }
       const site = findSite((p) => bot.blockAt(p), bot.entity.position)
       if (!site) throw new ActionError('NO_SPACE', 'No flat free spot for a portal here (it needs 4 wide and 5 tall on level ground). Move somewhere open.')
       const f = frame(site.origin, site.axis)
+      // What was here before, to tell its own scaffolding from the landscape afterwards.
+      const around = []
+      for (let x = -3; x <= 6; x++) for (let y = 0; y <= 6; y++) for (let z = -3; z <= 6; z++) around.push(site.origin.offset(x, y, z))
+      const inFrame = new Set(f.order.map((o) => String(o.pos)))
+      const free = around.filter((p) => !inFrame.has(String(p)) && bot.blockAt(p)?.boundingBox === 'empty')
       for (const step of f.order) {
         throwIfAborted(ctx)
         const cheap = step.kind === 'corner' ? bot.inventory.items().find((i) => CHEAP.test(i.name)) : null
@@ -92,6 +103,15 @@ function install (ACTIONS, h, SHORT = {}) {
         if (!item) throw new ActionError('MISSING_ITEM', 'Ran out of obsidian part-way through the frame.')
         await placeAt(ctx, step.pos, item)
         ctx.placed?.(step.pos, item.name, 'build')
+      }
+      // What it stood on comes down again: the inside has to be empty or it won't light, and the rest looks a mess.
+      const tidy = free.filter((p) => CHEAP.test(bot.blockAt(p)?.name || '')).sort((a, b) => b.y - a.y)
+      for (const p of tidy) {
+        throwIfAborted(ctx)
+        const b = bot.blockAt(p)
+        if (b && CHEAP.test(b.name) && h.digWithAbort) {
+          try { await h.goNextTo(ctx, b, b.name); await h.digWithAbort(ctx, b) } catch (e) { if (e.code === 'ABORTED') throw e }
+        }
       }
       // Light it: flint and steel on the bottom obsidian, from inside the frame.
       const lighter = LIGHTER.map((n) => findInventoryItem(bot, n)).find(Boolean)

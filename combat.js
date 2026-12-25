@@ -58,6 +58,38 @@ const MOB_TACTICS = {
   phantom: { waitForSwoop: true }, spider: {}, cave_spider: {}, zombie: {}, husk: {}, drowned: {}
 }
 
+/** From how far (centre to centre) something that fights with its body can hurt a player. */
+const bodyReach = (entity) => (entity?.width || 0.6) / 2 + 0.83 + 0.3
+
+/**
+ * How far off to keep something that has to touch it to hurt it: beyond its reach, within a sword's. Closer the less
+ * practised the fighter, 0 for beginners (they stand toe to toe).
+ */
+function keepOff (entity, prof) {
+  if ((prof.level ?? 7) < 2) return 0
+  return Math.min(2.8, bodyReach(entity) + 0.45 + 0.65 * (prof.skill ?? 1))
+}
+
+/** Can it walk backwards here (away from `from`)? Floor, no wall, nothing nasty for the next block and a half. */
+function roomBehind (bot, from) {
+  const p = bot.entity.position
+  const dx = p.x - from.x
+  const dz = p.z - from.z
+  const len = Math.hypot(dx, dz) || 1
+  const at = (x, y, z) => { try { return bot.blockAt(new Vec3(Math.floor(x), Math.floor(y), Math.floor(z)), false) } catch { return null } }
+  for (const step of [0.8, 1.5]) {
+    const x = p.x + dx / len * step
+    const z = p.z + dz / len * step
+    const feet = at(x, p.y + 0.1, z)
+    const floor = at(x, p.y - 0.9, z)
+    if (!feet || !floor) return true // nothing known about it: as before
+    if (feet.boundingBox === 'block' || at(x, p.y + 1.1, z)?.boundingBox === 'block') return false
+    if (/lava|fire|water|cactus|berry|powder_snow|cobweb/.test(feet.name) || /lava|magma|campfire|cactus/.test(floor.name)) return false
+    if (floor.boundingBox !== 'block' && at(x, p.y - 1.9, z)?.boundingBox !== 'block') return false
+  }
+  return true
+}
+
 const TIER = { netherite: 6, diamond: 5, iron: 4, stone: 3, copper: 3, golden: 2, wooden: 1 }
 const tierOf = (name) => TIER[String(name).split('_')[0]] || 0
 
@@ -329,6 +361,8 @@ async function fight (ctx, entity, style, maxSeconds) {
   const known = entity.type === 'player' ? { player: true } : (MOB_TACTICS[entity.name] || {})
   const tactics = can('mobTactics') ? { ...known, splits: known.splits && can('splitChase') } : { player: known.player, flee: known.flee }
   const used = { potions: 0, gaps: 0, totems: 0, pearls: 0, arrows: 0, smashes: 0, webs: 0, axeBreaks: 0, jabs: 0, charges: 0 }
+  // Zombies, spiders and the like have to touch it: a practised fighter doesn't let them.
+  const keep = tactics.player || tactics.ranged || tactics.rush || tactics.waitForSwoop || tactics.splits ? 0 : keepOff(entity, prof)
   if (tactics.flee) return { outcome: 'fled', hitsLanded: 0, hitsTaken: 0, healthLost: 0, durationMs: 0, used }
 
   let target = entity
@@ -407,6 +441,8 @@ async function fight (ctx, entity, style, maxSeconds) {
   const stopMoving = () => { for (const c of ['forward', 'back', 'left', 'right', 'sprint', 'jump']) bot.setControlState(c, false) }
   const dist = () => bot.entity.position.distanceTo(target.position)
   const eye = () => target.position.offset(0, (target.height || 1.8) * 0.85, 0)
+  /** Is the arm (nearly) ready for the next full swing? */
+  const soon = () => attackCooldown(bot) * prof.cooldownDiscipline - (Date.now() - Math.max(s.lastAttack, s.lastSwap)) < 120
   const swap = async (item) => { lowerShield(); if (await hold(bot, item)) s.lastSwap = Date.now() }
 
   try {
@@ -642,7 +678,14 @@ async function fight (ctx, entity, style, maxSeconds) {
         setStrafe(null)
         bot.setControlState('forward', false)
         bot.setControlState('sprint', false)
-        bot.setControlState('back', true)
+        bot.setControlState('back', roomBehind(bot, target.position))
+      } else if (keep && d > 3.4 && d < 5 && (!soon() || (s.wasD && s.wasD - d > 0.03))) {
+        // Knocked back, and the arm isn't ready, or it is on its way: let it come instead of running into it.
+        s.wasD = d
+        if (bot.pathfinder.goal) bot.pathfinder.setGoal(null)
+        await bot.lookAt(eye(), true)
+        setStrafe(null)
+        for (const c of ['forward', 'back', 'sprint']) bot.setControlState(c, false)
       } else if (d > 3.4) {
         lowerShield()
         setStrafe(null)
@@ -651,13 +694,17 @@ async function fight (ctx, entity, style, maxSeconds) {
         if (tactics.ranged && can('shieldBlock') && offhandShield() && d < 16) {
           bot.activateItem(true); s.shieldUp = true
         }
-        if (!bot.pathfinder.goal) bot.pathfinder.setGoal(new goals.GoalFollow(target, 2), true)
+        if (!bot.pathfinder.goal) bot.pathfinder.setGoal(new goals.GoalFollow(target, keep ? 3 : 2), true)
       } else {
         // --- Melee.
         if (bot.pathfinder.goal) bot.pathfinder.setGoal(null)
         await bot.lookAt(eye(), true)
-        bot.setControlState('back', false)
-        const wantForward = now >= s.wtapUntil && d > 2.2 && !tactics.waitForSwoop
+        // Room to breathe: its fist reaches 1.4 blocks, a sword 3. Step in for the swing, out while it recharges.
+        const coming = keep && s.wasD && s.wasD - d > 0.03 // it walks into the swing by itself
+        s.wasD = d
+        const tooClose = Boolean(keep) && (d < keep - 0.3 || (d < keep && !soon())) && roomBehind(bot, target.position)
+        bot.setControlState('back', tooClose)
+        const wantForward = now >= s.wtapUntil && !tactics.waitForSwoop && (keep ? d > (coming ? 3.15 : 2.9) && soon() : d > 2.2)
         bot.setControlState('forward', Boolean(wantForward || tactics.rush))
         // A critical hit only counts when it isn't sprinting: the sprint key comes up for the jump and the swing.
         bot.setControlState('sprint', Boolean(wantForward || tactics.rush) && !s.jumping)
@@ -690,7 +737,9 @@ async function fight (ctx, entity, style, maxSeconds) {
         }
 
         if (ready) {
-          if (style.crit && !s.jumping && bot.entity.onGround && !bot.entity.isInWater && cooldown >= 500 && !blocking && Math.random() < critShare(prof)) {
+          // Running in, the first blow is a running one: it knocks it back. A jump there lands on top of it.
+          const running = keep && (Math.hypot(bot.entity.velocity.x, bot.entity.velocity.z) > 0.12 || d < keep - 0.3)
+          if (style.crit && !running && !s.jumping && bot.entity.onGround && !bot.entity.isInWater && cooldown >= 500 && !blocking && Math.random() < critShare(prof)) {
             bot.setControlState('jump', true)
             s.jumping = true
             s.jumpAt = now
@@ -1109,4 +1158,4 @@ function describeKit (bot) {
 
 module.exports = {
   fight, shoot, canSee, readKit, describeKit, armorCut, availableStyles, gearPower, ownPower, opponentPower, boldness, attackCooldown, potionType, hasEffect, isBlocking, solveAim,
-  throwItem, consume, douse, pearlEscape, hold, isOnFire, PROJECTILES, UNDEAD, MOB_TACTICS, ActionError, strafeStep, critShare, resets }
+  throwItem, consume, douse, pearlEscape, hold, isOnFire, PROJECTILES, UNDEAD, MOB_TACTICS, ActionError, strafeStep, critShare, resets, keepOff, roomBehind, bodyReach }
