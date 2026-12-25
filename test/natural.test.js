@@ -179,6 +179,25 @@ const offLine = (p, a, b) => Math.abs((p.x - a.x) * (b.z - a.z) - (p.z - a.z) * 
   assert.ok(!calls[1].delta, 'a chosen half is left alone')
   assert.ok(calls[2].cursor && calls[2].cursor.y === 1 && calls[2].cursor.x !== 0.5, 'so does a block that is used')
   assert.ok(calls[3].cursor.x === 0.5, 'a caller\'s own point stands')
+  { // On top of a furnace: any open window shut, shift down and the server told before the click, up again after it.
+    const seen = []
+    const keys = { sneak: false }
+    const sb = {
+      currentWindow: { id: 3 },
+      closeWindow (w) { seen.push('shut'); this.currentWindow = null },
+      setControlState: (k, v) => { keys[k] = v }, getControlState: (k) => keys[k],
+      _vanilla: { sendInput: () => seen.push(`told ${keys.sneak}`) },
+      _genericPlace: async (ref) => { seen.push(`${ref.name} ${keys.sneak}`) }
+    }
+    natural.installClicks(sb)
+    await sb._genericPlace({ name: 'furnace' }, new Vec3(0, 1, 0), {})
+    assert.deepEqual([seen, keys.sneak], [['shut', 'told true', 'furnace true'], false])
+    await sb._genericPlace({ name: 'stone' }, new Vec3(0, 1, 0), {})
+    assert.equal(seen.at(-1), 'stone false', 'nothing to it on plain stone')
+    keys.sneak = true
+    await sb._genericPlace({ name: 'oak_door' }, new Vec3(1, 0, 0), {})
+    assert.equal(keys.sneak, true, 'a shift that was already down stays down')
+  }
 
   // Strafing in a fight: no metronome. Holds vary, the same side comes twice, fingers leave the keys now and then.
   const { strafeStep } = require(path.join(root, 'combat.js'))

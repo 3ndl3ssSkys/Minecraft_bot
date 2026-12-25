@@ -286,6 +286,24 @@ const checks = {
     assert(t.bot.entity.position.y >= t.at.y - 1.1, `it should be out at the top: ${(t.at.y - t.bot.entity.position.y).toFixed(1)} below (${log.join(' | ')})`)
     return `${deep.toFixed(0)} down | ${log.slice(1).join(' | ')}`
   },
+  async perch (t) { // up out of a shaft while standing on its own furnace: a click on that opens it, unless it sneaks
+    t.srv.fill(t.place(-6, -14, -6), t.place(6, -1, 6), 'stone'); t.srv.fill(t.place(0, -12, 0), t.place(1, -1, 0), 'air')
+    t.srv.set(t.place(0, -12, 0), 'furnace'); t.srv.set(t.place(1, -12, 0), 'crafting_table')
+    await t.give('cobblestone', 40); await t.give('iron_pickaxe', 1)
+    t.srv.cmd(`tp ${NAME} ${t.at.x + 0.5} ${t.at.y - 11} ${t.at.z + 0.5}`); await wait(1500)
+    let opened = 0
+    const count = () => { opened++ }
+    t.bot.on('windowOpen', count); t.done(() => t.bot.removeListener('windowOpen', count))
+    const said = await t.timed('climbOut', { maxHeight: 14 })
+    const up = t.bot.entity.position.y
+    t.srv.cmd(`tp ${NAME} ${t.at.x + 0.5} ${t.at.y + 0.1} ${t.at.z + 3.5}`); t.srv.fill(t.place(0, -11, 0), t.place(1, -1, 0), 'air'); await wait(800)
+    t.srv.cmd(`tp ${NAME} ${t.at.x + 1.5} ${t.at.y - 11} ${t.at.z + 0.5}`); await wait(1500)
+    const t0 = Date.now()
+    const walked = await t.timed('moveToBlock', { x: t.at.x + 4, y: t.at.y, z: t.at.z })
+    assert(up >= t.at.y - 1.1 && t.bot.entity.position.y >= t.at.y - 1.1, `it should be out both times: ${up}, ${t.bot.entity.position.y} (${said} | ${walked})`)
+    assert(opened === 0, `${opened} windows opened by mistake`)
+    return `${said} | ${walked} (${((Date.now() - t0) / 1000).toFixed(1)} s)`
+  },
   async gravel (t) { // stairs down that begin under a bank of gravel: it comes down into every step; and buried by it outright
     t.srv.fill(t.place(-9, -12, -9), t.place(9, 1, 9), 'stone'); t.srv.fill(t.place(-9, 2, -9), t.place(9, 5, 9), 'gravel')
     t.srv.set(t.place(0, 2, 0), 'stone')
@@ -344,8 +362,16 @@ const checks = {
     assert(await t.srv.bag('wooden_pickaxe') === 1, `the server should have the pickaxe (${said} | ${made})`)
     return `${said} | ${made}`
   },
+  async stump (t) { // on top of the two logs left of its own tree: the ground for the crafting table is two below its feet
+    t.srv.fill(t.at, t.place(0, 1, 0), 'birch_log'); t.srv.cmd(`tp ${NAME} ${t.at.x + 0.5} ${t.at.y + 2} ${t.at.z + 0.5}`); await wait(900)
+    await t.give('birch_log', 3)
+    const made = await t.timed('craftItem', { itemName: 'wooden_pickaxe', count: 1 })
+    assert(await t.srv.bag('wooden_pickaxe') === 1, `the server should have the pickaxe (${made})`)
+    return made
+  },
   async worn (t) { // down a mine with a pickaxe nearly through and wooden ones that take no ore
     t.srv.cmd(`give ${NAME} stone_pickaxe[damage=112]`); await t.give('wooden_pickaxe', 1); await t.give('cobblestone', 40); await t.give('oak_log', 3)
+    t.bot._stripMine = null // it stops for this once in five minutes
     const said = await t.timed('stripMine', { ore: 'iron', minutes: 1 })
     assert(/nearly worn out/.test(said), `it should have stopped for a new one (${said})`)
     const step = t.agent.brain.choreStep(t.agent.executor.availableTools())

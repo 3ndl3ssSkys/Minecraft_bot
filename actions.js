@@ -267,11 +267,11 @@ async function placeNearby (ctx, itemName) {
   // Free spots on solid ground next to us, the ones we can see the ground of first (no placing behind a tree).
   const spots = []
   for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1], [2, 0], [-2, 0], [0, 2], [0, -2]]) {
-    for (const dy of [0, 1, -1]) {
+    for (const dy of [0, 1, -1, -2]) { // two down: from on top of the stump of its own tree
       const p = base.offset(dx, dy, dz)
       const here = bot.blockAt(p); const below = bot.blockAt(p.offset(0, -1, 0)); const above = bot.blockAt(p.offset(0, 1, 0))
       if (!(here && here.boundingBox === 'empty' && !/water|lava/.test(here.name) && !PUT_THERE.test(here.name) && below && below.boundingBox === 'block' && (!above || above.boundingBox === 'empty'))) continue
-      spots.push({ p, seen: Boolean(clickableFace(bot, below, { normal: new Vec3(0, 1, 0) })), order: spots.length })
+      spots.push({ p, seen: Boolean(clickableFace(bot, below, { normal: new Vec3(0, 1, 0) })), order: spots.length + (dy === -2 ? 100 : 0) })
     }
   }
   spots.sort((a, b) => (b.seen - a.seen) || a.order - b.order)
@@ -474,6 +474,11 @@ function durabilityLeft (item) {
 // Pathfinding wrapper — the single most failure-prone part of any bot.
 // ---------------------------------------------------------------------------
 
+/** Close whatever window is open. */
+function shut (bot) {
+  if (bot.currentWindow) { try { bot.closeWindow(bot.currentWindow) } catch { /* gone already */ } }
+}
+
 /**
  * Drive the pathfinder toward `goal` with:
  *   - a hard timeout (pathfinder.goto can otherwise hang forever),
@@ -508,6 +513,9 @@ async function gotoGoal (ctx, goal, { timeoutMs = 30000, stuckMs = 8000, label =
     throwIfAborted(signal)
   }
 
+  // A chest or furnace still open: nobody walks off with that on the screen (and its keys would do nothing).
+  shut(bot)
+
   let timer, stuckTimer, onAbort, offPause, untilTimer
   let lastPos = bot.entity.position.clone()
   let lastMoveAt = Date.now()
@@ -525,7 +533,8 @@ async function gotoGoal (ctx, goal, { timeoutMs = 30000, stuckMs = 8000, label =
       if (pos.distanceTo(lastPos) > 0.5) {
         lastPos = pos.clone()
         lastMoveAt = Date.now()
-      } else if (Date.now() - lastMoveAt > stuckMs && !bot.pathfinder.isMining() && !bot.pathfinder.isBuilding()) {
+      } else if (bot.currentWindow && Date.now() - lastMoveAt > 1500) shut(bot) // it opened something in passing
+      else if (Date.now() - lastMoveAt > stuckMs && !bot.pathfinder.isMining() && !bot.pathfinder.isBuilding()) {
         reject(new ActionError('STUCK', `Got stuck at ${fmtPos(pos)} while moving to ${label}.`))
       }
     }, 1000)

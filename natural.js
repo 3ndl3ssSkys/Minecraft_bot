@@ -305,6 +305,9 @@ function clickPoint (face, rnd = Math.random) {
   }
 }
 
+/** Blocks a plain click uses instead of placing against them. Whoever wants a block on top of one holds shift. */
+const USED_BY_CLICK = /furnace$|smoker$|_table$|chest$|barrel$|shulker_box$|_door$|trapdoor$|fence_gate$|_button$|^lever$|anvil$|_bed$|hopper$|dropper$|dispenser$|crafter$|brewing_stand$|^loom$|^stonecutter$|^grindstone$|^lectern$|^beacon$|^repeater$|^comparator$|daylight_detector$|note_block$|jukebox$|^composter$|cauldron$|campfire$|^bell$|cake$|flower_pot$|^potted_|beehive$|bee_nest$|sign$|decorated_pot$|bookshelf$|_shelf$|respawn_anchor$|^dragon_egg$/
+
 /**
  * Clicks land where a hand puts them. Mineflayer clicks the exact middle of the face (placing) or of the block
  * (using it) every single time; no mouse does that twice. Here each click without a point of its own gets one near
@@ -326,7 +329,21 @@ function installClicks (bot, { enabled = () => true } = {}) {
       const end = Date.now() + 700
       while (inCell(c) && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 15))
     }
-    bot._genericPlace = async function (ref, face, options = {}) {
+    // Shift down before the click, and the server told so: Mineflayer never does, and the route planner's own press
+    // reaches the server after the click. Up a shaft from on top of its own furnace every block opened the furnace
+    // instead, and with that window open its keys were dead: it stood there for three minutes.
+    const shifted = async (ref, go) => {
+      if (!ref?.name || !USED_BY_CLICK.test(ref.name)) return go()
+      if (bot.currentWindow) { try { bot.closeWindow(bot.currentWindow) } catch { /* gone already */ } }
+      const held = bot.getControlState?.('sneak')
+      stats.shifted = (stats.shifted || 0) + 1
+      bot.setControlState('sneak', true)
+      bot._keys?.flush?.()
+      bot._vanilla?.sendInput?.()
+      try { return await go() } finally { if (!held) bot.setControlState('sneak', false) }
+    }
+    bot._genericPlace = function (ref, face, options = {}) { return shifted(ref, () => placeIt(ref, face, options)) }
+    const placeIt = async (ref, face, options) => {
       // A block placed from a jump (a pillar, a tower on a route) has a window of a few ticks: click once the feet
       // are out of the cell, and without an eased look, or it goes out after they are back in it.
       if (bot.entity && ref?.position && face && (!bot.entity.onGround || inCell(ref.position.plus(face)))) {
