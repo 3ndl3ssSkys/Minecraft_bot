@@ -105,12 +105,19 @@ function install (ACTIONS, h, SHORT = {}) {
         ctx.placed?.(step.pos, item.name, 'build')
       }
       // What it stood on comes down again: the inside has to be empty or it won't light, and the rest looks a mess.
-      const tidy = free.filter((p) => CHEAP.test(bot.blockAt(p)?.name || '')).sort((a, b) => b.y - a.y)
-      for (const p of tidy) {
-        throwIfAborted(ctx)
-        const b = bot.blockAt(p)
-        if (b && CHEAP.test(b.name) && h.digWithAbort) {
-          try { await h.goNextTo(ctx, b, b.name); await h.digWithAbort(ctx, b) } catch (e) { if (e.code === 'ABORTED') throw e }
+      // From in front of the frame, where nothing of it is in the way; what still can't be reached, from the other side.
+      const middle = f.inside[0].plus(f.inside[1]).scaled(0.5)
+      const front = (side) => (site.axis === 'x' ? middle.offset(0, 0, 2 * side) : middle.offset(2 * side, 0, 0))
+      const mySide = Math.sign(site.axis === 'x' ? bot.entity.position.z - middle.z - 0.5 : bot.entity.position.x - middle.x - 0.5) || 1
+      const left = () => free.filter((p) => CHEAP.test(bot.blockAt(p)?.name || '')).sort((a, b) => b.y - a.y)
+      for (const side of [mySide, -mySide]) {
+        if (!left().length || !h.digWithAbort) break
+        const spot = front(side)
+        await gotoGoal(ctx, new goals.GoalNear(Math.floor(spot.x), spot.y, Math.floor(spot.z), 1), { timeoutMs: 12000, label: 'the front of the frame' }).catch((e) => { if (e.code === 'ABORTED') throw e })
+        for (const p of left()) {
+          throwIfAborted(ctx)
+          const b = bot.blockAt(p)
+          try { await h.goNextTo(ctx, b, b.name); await h.digWithAbort(ctx, b) } catch (e) { if (e.code === 'ABORTED') throw e; ctx.log?.debug?.(`left ${b.name} at ${p}: ${e.message}`) }
         }
       }
       // Light it: flint and steel on the bottom obsidian, from inside the frame.
@@ -121,7 +128,10 @@ function install (ACTIONS, h, SHORT = {}) {
       await bot.lookAt(f.light.offset(0.5, 1, 0.5), true)
       await bot.activateBlock(base, new Vec3(0, 1, 0)).catch(() => {})
       for (let i = 0; i < 20 && bot.blockAt(f.inside[0])?.name !== 'nether_portal'; i++) await sleep(100)
-      if (bot.blockAt(f.inside[0])?.name !== 'nether_portal') throw new ActionError('NOT_LIT', 'The frame is up but the portal didn\'t light. Check the frame is whole and try lighting it again.')
+      if (bot.blockAt(f.inside[0])?.name !== 'nether_portal') {
+        const wrong = [...f.order.filter((o) => o.kind !== 'corner' && bot.blockAt(o.pos)?.name !== 'obsidian').map((o) => `no obsidian at ${o.pos}`), ...f.inside.filter((p) => !/^(cave_)?air$|fire$/.test(bot.blockAt(p)?.name || 'air')).map((p) => `${bot.blockAt(p).name} inside at ${p}`)]
+        throw new ActionError('NOT_LIT', `The frame is up but the portal didn't light${wrong.length ? `: ${wrong.slice(0, 3).join(', ')}` : ''}. Check the frame is whole and empty inside, and try lighting it again.`)
+      }
       ctx.places?.onPortal?.(f.inside[0], ctx.dimension(), { mine: true })
       return 'Built and lit a nether portal. enterPortal goes through.'
     }
@@ -144,6 +154,14 @@ function install (ACTIONS, h, SHORT = {}) {
       }
       ctx.places?.onPortal?.(block.position, ctx.dimension())
       await gotoGoal(ctx, new goals.GoalBlock(block.position.x, block.position.y, block.position.z), { timeoutMs: 60000, label: 'the portal' }).catch((e) => { if (e.code === 'ABORTED') throw e })
+      const inside = () => bot.blockAt(bot.entity.position)?.name === 'nether_portal'
+      if (!inside() && dimName(bot) === before && bot.entity.position.distanceTo(block.position.offset(0.5, 0, 0.5)) < 3) { // the last step, straight in
+        await bot.lookAt(block.position.offset(0.5, 1.6, 0.5), true)
+        bot.setControlState('forward', true)
+        for (let i = 0; i < 20 && !inside(); i++) await sleep(50)
+        bot.setControlState('forward', false)
+      }
+      if (!inside() && dimName(bot) === before) throw new ActionError('NO_PATH', `Can't get into the portal at ${block.position} from here.`)
       // Standing in it: the game takes about 4 seconds, then the world changes.
       for (let i = 0; i < 150; i++) {
         throwIfAborted(ctx)

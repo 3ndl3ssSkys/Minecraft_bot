@@ -417,6 +417,9 @@ async function gotoGoal (ctx, goal, { timeoutMs = 30000, stuckMs = 8000, label =
   const { bot, signal } = ctx
   throwIfAborted(signal)
   const patience = bot.pathfinder.thinkTimeout
+  const moves = bot.pathfinder.movements
+  const drop = moves?.maxDropDown
+  let deeper = false
   if (thinkMs) bot.pathfinder.thinkTimeout = Math.min(patience || Infinity, thinkMs)
   // Which of its blocks may go down on the way (spare ones freely, saved ones only when something is after it).
   try { ctx.scaffold?.({ emergency }) } catch { /* keep the last policy */ }
@@ -456,8 +459,15 @@ async function gotoGoal (ctx, goal, { timeoutMs = 30000, stuckMs = 8000, label =
     on('goal_reached', () => { if (!paused) resolve() })
     on('path_update', (r) => {
       if (paused) return
-      if (r.status === 'noPath') reject(new ActionError('NO_PATH', `There is no walkable path to ${label}.`))
-      else if (r.status === 'timeout') reject(new ActionError('PATH_TIMEOUT', `Path calculation to ${label} took too long (probably too far or blocked).`))
+      if (r.status === 'noPath') {
+        // Up on something with no other way down: a drop that costs half a heart or one is what a player does then.
+        // (The library's 4 is a fall of three, the last that costs nothing.)
+        if (!deeper && moves && !ctx.oneLife?.() && (bot.health ?? 20) > 8) {
+          deeper = true
+          moves.maxDropDown = Math.max(drop, 6)
+          setTimeout(() => { if (!paused && !signal?.aborted && moves.maxDropDown > drop) bot.pathfinder.setGoal(goal, dynamic) }, 0)
+        } else reject(new ActionError('NO_PATH', `There is no walkable path to ${label}.`))
+      } else if (r.status === 'timeout') reject(new ActionError('PATH_TIMEOUT', `Path calculation to ${label} took too long (probably too far or blocked).`))
       else if (r.path.length === 0 && goal.isEnd(bot.entity.position.floored())) resolve()
     })
     on('path_stop', () => { if (!paused) reject(new ActionError('PATH_INTERRUPTED', `Movement to ${label} was interrupted.`)) })
@@ -484,6 +494,7 @@ async function gotoGoal (ctx, goal, { timeoutMs = 30000, stuckMs = 8000, label =
     await done
   } finally {
     if (thinkMs) bot.pathfinder.thinkTimeout = patience
+    if (deeper) moves.maxDropDown = drop
     clearTimeout(timer)
     clearInterval(stuckTimer)
     clearInterval(untilTimer)

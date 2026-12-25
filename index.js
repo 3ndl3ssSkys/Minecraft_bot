@@ -73,6 +73,7 @@ const { installVanillaClient } = require('./vanilla')
 const { installPose } = require('./pose')
 const { installClimbing } = require('./climb')
 const { installDoorways, attachDoors } = require('./doors')
+const { installSteps, attachSteps } = require('./steps')
 const mining = require('./mining')
 const understand = require('./understand')
 const { materialRank, normalizeName } = require('./util')
@@ -4263,6 +4264,9 @@ ${said ? `${name} just said: ${said}
         this.prethink(decision)
         const result = await running
         stopWatching?.()
+        // What it carries now, not what it carried at the last look around (up to two seconds ago): it chopped three
+        // more logs and made a second pickaxe because the first was not in the picture yet.
+        safe(() => agent.perception.snapshot())
         agent.memory.addAction(decision, result)
         if (result.ok) log.info(`✔ ${name}: ${result.message} (${(result.durationMs / 1000).toFixed(1)}s)`)
         else log.warn(`✘ ${name} [${result.code}]: ${result.message}`)
@@ -7013,7 +7017,7 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
     m.canDig = pf.canDig && this.config.server.platform !== 'bedrock' && !/adventure|spectator/.test(this.bot.game?.gameMode || '')
     m.allowParkour = pf.allowParkour // which jumps it may use is decided by parkour.js from its skill
     m.allowSprinting = pf.allowSprinting && this.intelligence.can('sprint', 'survival')
-    m.maxDropDown = this.oneLife() ? 3 : 4 // one life: no drop that costs health (a fourth block is the first half heart)
+    m.maxDropDown = 4 // the library counts to the floor below: a fall of three, the last that costs no health (gotoGoal allows more when there is no other way, never on one life)
     this.parkour.refresh(m)
   }
 
@@ -7151,6 +7155,7 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
       },
       busy: () => Boolean(this.reflexes?.busy)
     })
+    installSteps(bot, { enabled: () => !this.reflexes?.busy, onStep: (s) => log.debug(`step from ${s.from} to ${s.to.x},${s.to.y},${s.to.z}: ${s.way.via ? 'round the corner, ' : ''}${s.way.jumpAt === null ? 'walking' : `jumping after ${s.way.jumpAt}`}${s.way.sprint ? ', at a run' : ''} (${s.ticks} ticks)`) }) // the step the route library stands still in front of (steps.js); after everything else that has a hand on the keys
     installDoors(bot, {
       enabled: () => config.behavior.closeDoors !== false,
       log,
@@ -7189,6 +7194,7 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
     avoidHazards(movements, bot.registry) // tripwires, magma, berry bushes, powder snow, campfires...
     // Out of deep water at a sheer bank, which the planner can't do by itself (swim.js).
     attachDoors(movements, { shut: (p) => Boolean(bot._doorways?.shut(p)) })
+    attachSteps(movements)
     attachWaterMoves(movements, require('mineflayer-pathfinder/lib/move'), { enabled: () => config.behavior.swimming !== 'off' && config.behavior.swimming !== false })
     this.learning.movement.attach(movements) // steer around places where we died or got stuck
     this.parkour.attach(movements, bot) // skill-limited jumps, learns from every jump

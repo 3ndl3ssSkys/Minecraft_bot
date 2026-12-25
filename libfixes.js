@@ -15,6 +15,7 @@
  *                  prints itself (test/tools/README.md).
  *   getting off    it never noticed that a rider had left a boat or a horse (watchPassengers).
  *   blocks         Every look at a block built all of it (quickBlocks).
+ *   light          Read back to front (trueLight).
  *   boats          its physics fell through them (solidBoats).
  */
 
@@ -152,6 +153,47 @@ function quickBlocks (Chunk, Block) {
   return Chunk
 }
 
+const turned = (w) => ((w << 24) | ((w & 0xff00) << 8) | ((w >>> 8) & 0xff00) | (w >>> 24)) >>> 0
+
+/**
+ * Light where it belongs. Two things are off in the library since 1.14:
+ *
+ *   - Light comes as plain bytes, and it reads them as 8-byte numbers, back to front: the light of x 0 landed at x 14,
+ *     of 3 at 13... One column in five of a real world's surface read as pitch dark (checked against the server).
+ *   - The server leaves out the pieces (16 blocks high) it has nothing to say about. The game then takes the sky light
+ *     from the bottom of the next piece up, or full daylight when there is none; the library read 0.
+ */
+function trueLight (Chunk) {
+  const P = Chunk?.prototype
+  if (!P?.getSkyLight || P._sky) return Chunk
+  for (const load of ['loadParsedLight', 'loadLight']) { // 1.17 and later, 1.14 to 1.16
+    if (typeof P[load] !== 'function') continue
+    const plain = P[load]
+    P[load] = function (...args) {
+      const had = new Set([...(this.skyLightSections || []), ...(this.blockLightSections || [])])
+      const out = plain.apply(this, args)
+      for (const s of [...(this.skyLightSections || []), ...(this.blockLightSections || [])]) {
+        if (!s?.data || had.has(s)) continue
+        const d = s.data
+        for (let i = 0; i + 1 < d.length; i += 2) { const first = d[i + 1]; d[i + 1] = turned(d[i]); d[i] = turned(first) }
+      }
+      return out
+    }
+  }
+  const read = P.getSkyLight
+  P.getSkyLight = function (pos) {
+    const s = this.skyLightSections
+    if (!Array.isArray(s)) return read.call(this, pos)
+    const base = this.minY ?? 0
+    const i = Math.floor((pos.y - base) / 16) + 1
+    if (s[i]) return read.call(this, pos)
+    for (let k = Math.max(0, i + 1); k < s.length; k++) if (s[k]) return k >= s.length - 1 && !this.skyLightMask?.get?.(k) ? 15 : read.call(this, { x: pos.x, y: base + (k - 1) * 16, z: pos.z })
+    return s.some(Boolean) ? 15 : 0 // no sky at all in the Nether
+  }
+  P._sky = true
+  return Chunk
+}
+
 let done = false
 /** Hand the repaired classes to everyone who asks the library for one from now on. */
 function install () {
@@ -162,7 +204,7 @@ function install () {
   require.cache[chunkFile].exports = Object.assign((version) => {
     const registry = typeof version === 'string' ? require('prismarine-registry')(version) : version
     const Chunk = chunkLoader(registry)
-    try { return registry.type === 'bedrock' ? Chunk : quickBlocks(Chunk, require('prismarine-block')(registry)) } catch { return Chunk }
+    try { return registry.type === 'bedrock' ? Chunk : quickBlocks(trueLight(Chunk), require('prismarine-block')(registry)) } catch { return Chunk }
   }, chunkLoader)
   const file = require.resolve('prismarine-item')
   const loader = require('prismarine-item')
@@ -190,4 +232,4 @@ function bestTool (bot, block) {
   return best
 }
 
-module.exports = { install, quickBlocks, watchPassengers, solidBoats, withHulls, repairRegistry, repairItem, enchantsOf, bestTool }
+module.exports = { install, quickBlocks, trueLight, watchPassengers, solidBoats, withHulls, repairRegistry, repairItem, enchantsOf, bestTool }

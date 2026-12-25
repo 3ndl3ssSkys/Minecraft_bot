@@ -141,10 +141,11 @@ function stairway (from, target, { run = 6 } = {}) {
   let turn = 1
   const alongX = Math.abs(target.x - p.x) >= Math.abs(target.z - p.z)
   while (Math.abs(target.y - p.y) > 1 && out.length < 60) {
-    const n = Math.min(run, Math.abs(target.y - p.y))
+    let n = Math.min(run, Math.abs(target.y - p.y))
     const dx = target.x - p.x; const dz = target.z - p.z
     if (Math.max(Math.abs(dx), Math.abs(dz)) > 2) {
-      if (Math.abs(dx) >= Math.abs(dz)) p.x += Math.sign(dx) * Math.min(n, Math.abs(dx)); else p.z += Math.sign(dz) * Math.min(n, Math.abs(dz))
+      n = Math.min(n, Math.max(Math.abs(dx), Math.abs(dz))) // no further down than along: never steeper than stairs
+      if (Math.abs(dx) >= Math.abs(dz)) p.x += Math.sign(dx) * n; else p.z += Math.sign(dz) * n
     } else { // right above it: away and back
       if (alongX) p.x += turn * n; else p.z += turn * n
       turn = -turn

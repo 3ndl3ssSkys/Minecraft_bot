@@ -114,4 +114,29 @@ test('a quick block says what a whole one says', () => {
   assert(two.safe === undefined && two.light === slow[0].light, 'what one caller writes on it stays with that one')
 })
 
+test('light lands where the server sent it, and pieces it leaves out are filled in', () => {
+  const r = require('prismarine-registry')('1.21.4')
+  const Chunk = require('prismarine-chunk')(r)
+  const load = () => {
+    // One piece of sky light (blocks 0 to 15 of a world from -64): light = x + z, packed two to a byte as on the wire.
+    const bytes = Buffer.alloc(2048)
+    for (let y = 0; y < 16; y++) for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) bytes[(y << 8 | z << 4 | x) >> 1] |= ((x + z) % 16) << ((x & 1) * 4)
+    const c = new Chunk({ minY: -64, worldHeight: 384 })
+    const bit = [[0, 1 << 5]] // the piece below the world counts as the first
+    c.loadParsedLight([bytes], [], bit, [[0, 0]], [[0, 0]], [[0, 0]])
+    return c
+  }
+  const wrong = load()
+  fixes.trueLight(Chunk)
+  const right = load()
+  const at = (c, x, y, z) => c.getSkyLight(new Vec3(x, y, z))
+  for (const [x, y, z] of [[0, 0, 0], [3, 7, 2], [15, 15, 0], [8, 4, 15]]) assert.strictEqual(at(right, x, y, z), (x + z) % 16, `${x},${y},${z}`)
+  assert.strictEqual(at(wrong, 0, 3, 0), 14, 'as the library has it: back to front')
+  assert.strictEqual(at(right, 5, -20, 3), at(right, 5, 0, 3), 'a piece left out takes the light from the one above')
+  assert.strictEqual(at(right, 5, 200, 3), 15, 'open sky above everything')
+  const nether = new Chunk({ minY: -64, worldHeight: 384 })
+  nether.loadParsedLight([], [], [[0, 0]], [[0, 0]], [[0, 0]], [[0, 0]])
+  assert.strictEqual(at(nether, 1, 1, 1), 0, 'no sky light at all: none')
+})
+
 console.log(`${n} passed`)

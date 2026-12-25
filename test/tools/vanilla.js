@@ -419,6 +419,25 @@ const wild = {
     const p = bot.entity.position
     return `out at y ${Math.round(p.y)}, ${Math.round(p.distanceTo(start))} from where it set off, light from the sky ${bot.blockAt(p.offset(0, 1, 0))?.skyLight}`
   },
+  async light (t) { // does it read the light the server sent? Columns with nothing above them have sky light 15
+    const { bot } = t
+    const { openSky } = require('../../trail')
+    const bad = []; let n = 0
+    const me = bot.entity.position.floored()
+    for (let dx = -40; dx <= 40; dx += 5) {
+      for (let dz = -40; dz <= 40; dz += 5) {
+        let y = 200
+        while (y > 0 && bot.blockAt(new Vec3(me.x + dx, y, me.z + dz))?.boundingBox === 'empty') y--
+        const b = bot.blockAt(new Vec3(me.x + dx, y + 1, me.z + dz))
+        if (!b || /water|grass|kelp/.test(b.name)) continue // it gets darker under water
+        n++
+        if (b.skyLight < 13) bad.push(`${b.position} ${b.name} ${b.skyLight}`)
+      }
+    }
+    console.log(`   at ${me}: sky light ${bot.blockAt(me)?.skyLight}, open sky ${openSky(bot)}; dark open columns:`, bad.slice(0, 12).join(' | '))
+    assert(bad.length < n / 20, `${bad.length} of ${n} columns under the open sky read as dark`)
+    return `${n - bad.length} of ${n} open columns read as light`
+  },
   async alone (t) { // left to itself for a while, with the --llm it was given
     const { bot, agent, srv } = t
     for (const c of ['gamerule spawn_monsters true', 'gamerule spawn_mobs true', 'gamerule advance_time true']) srv.cmd(c)
@@ -490,21 +509,36 @@ async function main () {
   if (opt('trace')) { // where it is, which keys are down, and the next point of the route, five times a second
     let path = []
     const t0 = Date.now()
+    const libraryView = (n) => { // what the route library sees when it tries the step to n from here
+      try {
+        const Phys = require('mineflayer-pathfinder/lib/physics'); const ph = new Phys(bot)
+        const say = []
+        for (const [name, jump, sprint] of [['walk', false, false], ['jump', true, false], ['run', false, true], ['run+jump', true, true]]) {
+          const seen = []
+          const st = ph.simulateUntil((st) => { seen.push(`${st.pos.x.toFixed(2)},${st.pos.y.toFixed(2)},${st.pos.z.toFixed(2)}`); return ph.getReached([n])(st) }, ph.getController(n, jump, sprint), 20)
+          say.push(`${name}: ${seen.filter((_, i) => i % 4 === 0).join(' ')} ${ph.getReached([n])(st) ? 'there' : 'no'}`)
+        }
+        console.log(`     library: v ${bot.entity.velocity} jumpTicks ${bot.jumpTicks} queued ${bot.jumpQueued} using ${bot.usingHeldItem} window ${bot.currentWindow?.type}\n       ${say.join('\n       ')}`)
+      } catch (e) { console.log('     ', e.message) }
+    }
+    const taken = agent.log.debug
+    agent.log.debug = (m, ...r) => { taken(m, ...r); if (/^step from/.test(m) && path[0]) libraryView(path[0]) }
     for (const e of ['windowOpen', 'windowClose', 'diggingCompleted', 'diggingAborted']) bot.on(e, (x) => console.log(`   ${((Date.now() - t0) / 1000).toFixed(1)}s ${e} ${x?.name || x?.type || ''}`))
     bot.on('path_update', (r) => { path = r.path; console.log(`   route: ${r.status} ${r.path.length} points${r.path.length < 12 ? ': ' + r.path.map((n) => `${n.x},${n.y},${n.z}`).join(' ') : ''}`) })
+    let saidNo = 0
+    bot.on('path_update', (r) => { // no way at all: what is there to step to?
+      if (r.status !== 'noPath' || Date.now() - saidNo < 3000) return
+      saidNo = Date.now()
+      const m = bot.pathfinder.movements; const p = bot.entity.position.floored()
+      const node = { x: p.x, y: p.y, z: p.z, remainingBlocks: 5 }
+      console.log(`     no way from ${p}: ${m.getNeighbors(node).map((n) => `${n.x},${n.y},${n.z} costs ${n.cost.toFixed(1)}`).join(' | ')}; down: ${m.safeOrBreak(m.getBlock(node, 0, -1, 0), [])}, lands ${m.getLandingBlock(node, { x: 0, z: 0 })?.position}, may dig ${m.canDig}; goal ${JSON.stringify(bot.pathfinder.goal)}`)
+    })
     bot.on('path_reset', (why) => {
       console.log('   route reset:', why)
       if (why !== 'stuck') return
       const p = bot.entity.position.floored(); const n = path[0]
       console.log(`   stuck at ${bot.entity.position} ${bot.entity.onGround ? 'ground' : 'air'} next ${n ? `${n.x},${n.y},${n.z} dig ${n.toBreak?.length} place ${n.toPlace?.length} parkour ${n.parkour}` : '-'}`)
-      try { // what the route library thinks of just walking there
-        const { PlayerState } = require('prismarine-physics')
-        const Phys = require('mineflayer-pathfinder/lib/physics'); const ph = new Phys(bot)
-        const st = new PlayerState(bot, { ...bot.controlState }); const seen = []
-        const run = ph.getController(n, false, false)
-        for (let i = 0; i < 60; i++) { run(st, i); bot.physics.simulatePlayer(st, ph.world || { getBlock: (q) => bot.blockAt(q, false) }); if (i % 6 === 0) seen.push(`${st.pos.x.toFixed(1)},${st.pos.y.toFixed(1)},${st.pos.z.toFixed(1)}`) }
-        console.log('     walking there would go', seen.join(' '), 'straight', ph.canStraightLine(path, false), 'floor', bot.blockAt(new Vec3(n.x, n.y - 1, n.z))?.name, bot.blockAt(new Vec3(n.x, n.y, n.z))?.name)
-      } catch (e) { console.log('     ', e.message) }
+      libraryView(n)
       for (let y = 2; y >= -2; y--) console.log(`     y${y >= 0 ? '+' : ''}${y}: ` + [-1, 0, 1].map((dz) => [-1, 0, 1].map((dx) => (bot.blockAt(p.offset(dx, y, dz))?.name || '?').slice(0, 12)).join(' ')).join(' | '))
     })
     setInterval(() => {
