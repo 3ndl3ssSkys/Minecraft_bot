@@ -259,6 +259,16 @@ const checks = {
     assert(!/Could not reach/.test(said), said)
     return said
   },
+  async tree (t) { // on top of a tree with empty hands: logs through the leaves, and a crafting table in the hole it makes
+    const persist = 'oak_leaves[persistent=true]'
+    t.srv.fill(t.place(-3, 2, -3), t.place(3, 5, 3), persist); t.srv.fill(t.place(0, -1, 0), t.place(0, 4, 0), 'oak_log')
+    t.srv.cmd(`tp ${NAME} ${t.at.x}.5 ${t.at.y + 6} ${t.at.z}.5`); await wait(900)
+    t.done(() => t.srv.fill(t.place(-3, 0, -3), t.place(3, 6, 3), 'air'))
+    const said = await t.timed('mineBlock', { blockType: 'log', count: 3 })
+    const made = await t.timed('craftItem', { itemName: 'wooden_pickaxe', count: 1 })
+    assert(await t.srv.bag('wooden_pickaxe') === 1, `the server should have the pickaxe (${said} | ${made})`)
+    return `${said} | ${made}`
+  },
   async worn (t) { // down a mine with a pickaxe nearly through and wooden ones that take no ore
     t.srv.cmd(`give ${NAME} stone_pickaxe[damage=112]`); await t.give('wooden_pickaxe', 1); await t.give('cobblestone', 40); await t.give('oak_log', 3)
     const said = await t.timed('stripMine', { ore: 'iron', minutes: 1 })

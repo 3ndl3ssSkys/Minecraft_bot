@@ -289,13 +289,47 @@ async function placeNearby (ctx, itemName) {
     }
     if (++tries >= 3) break
   }
+  // Hemmed in (down a trunk between leaves, in a narrow hole): dig one plain block out beside it and put it there.
+  if (!tries) {
+    const p = await makeRoom(ctx, base, /chest|shulker/.test(itemName))
+    const item = p && findInventoryItem(bot, itemName)
+    if (item) {
+      await placeAt(ctx, p, item).catch((err) => { if (err.code === 'ABORTED') throw err; lastErr = err })
+      for (let i = 0; i < 10; i++) { if (bot.blockAt(p)?.name === item.name) return p; await sleep(100) }
+    }
+  }
   const left = inventorySummary(bot)[normalizeName(itemName)] || 0
   throw new ActionError('PLACE_FAILED', `Couldn't put the ${itemName.replace(/_/g, ' ')} down here${lastErr ? ` (${lastErr.message})` : ''}. You still carry ${left}: don't make another. Move to open, flat ground (or somewhere you're allowed to build) and try again.`)
 }
 
+/** Dig out a plain block beside it, at foot or head height, that has something under it. Returns the hole or null. */
+async function makeRoom (ctx, base, openAbove) {
+  const { bot } = ctx
+  for (const dy of [0, 1]) {
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const p = base.offset(dx, dy, dz)
+      const [here, below, above] = [bot.blockAt(p), bot.blockAt(p.offset(0, -1, 0)), bot.blockAt(p.offset(0, 1, 0))]
+      if (!here || !(GROUND.test(here.name) || SOFT.test(here.name)) || below?.boundingBox !== 'block' || (openAbove && above?.boundingBox === 'block' && !SOFT.test(above.name))) continue
+      if (!mayDigAside(ctx, here) || !clickableFace(bot, here)) continue
+      await equipToolFor(ctx, here)
+      await digWithAbort(ctx, here)
+      return p
+    }
+  }
+  return null
+}
+
+/** Plain stuff in its way that it may dig: not someone's build, not without the tool it takes, nothing bad behind it. */
+function mayDigAside (ctx, block) {
+  const { bot } = ctx
+  if (ctx.config.behavior.noGrief && looksPlayerBuilt(bot, block)) return false
+  if (block.harvestTools && !bot.inventory.items().some((i) => block.canHarvest(i.type))) return false
+  return !ctx.foresee?.dig(block.position, { asked: Boolean(ctx.tasks?.active?.()) })?.stop
+}
+
 /** Has the block a side you could see: a neighbour that's air, water, or something you see through? */
 function exposed (bot, pos) {
-  for (const d of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+  for (const d of SIDES) {
     const n = bot.blockAt(pos.offset(...d))
     if (!n || n.boundingBox === 'empty' || /glass|leaves|ice$|slab|stairs|fence|bars|pane|door|trapdoor|torch|ladder|vine|scaffolding/.test(n.name)) return true
   }
@@ -759,6 +793,9 @@ const KEEP_WHEN_STORING = /_sword$|_axe$|_pickaxe$|_shovel$|_hoe$|^shield$|^bow$
 
 /** Plain ground and rock: what anyone digs aside to get at the block behind it. */
 const GROUND = /^(dirt|coarse_dirt|rooted_dirt|grass_block|podzol|mycelium|mud|moss_block|clay|sand|red_sand|gravel|snow|snow_block|stone|andesite|diorite|granite|calcite|tuff|deepslate|dripstone_block|netherrack|basalt|blackstone|soul_sand|soul_soil|end_stone)$/
+const SIDES = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
+/** What gives way to a hand: leaves, grass, vines. */
+const SOFT = /_leaves$|^(short_|tall_)?grass$|fern$|^vine$|^dead_bush$|azalea$/
 /** Is the block within `reach` of its eyes? */
 const near = (bot, pos, reach) => bot.entity.position.offset(0, 1.62, 0).distanceTo(pos.offset(0.5, 0.5, 0.5)) <= reach
 
@@ -1146,15 +1183,24 @@ const ACTIONS = {
           let walked = false
           // Right beside it with only some ground in the way (dirt on the stone it wants): dig that off, like anyone
           // would. The route planner counts only what is in view now and would look for a way round it.
-          for (let i = 0; i < 2 && mined < count && !clickableFace(bot, block); i++) {
-            const inWay = near(bot, pos, 4) ? obstacle(bot, block) : null
-            if (!inWay || !GROUND.test(inWay.name) || !near(bot, inWay.position, 4) || (ctx.config.behavior.noGrief && looksPlayerBuilt(bot, inWay))) break
-            if (inWay.position.y < bot.entity.position.y - 0.5 && Math.hypot(inWay.position.x + 0.5 - bot.entity.position.x, inWay.position.z + 0.5 - bot.entity.position.z) < 0.8) break // its own footing
-            if (inWay.harvestTools && !bot.inventory.items().some((i) => inWay.canHarvest(i.type))) break
-            if (ctx.foresee?.dig(inWay.position, { asked: Boolean(task) })?.stop) break
-            await equipToolFor(ctx, inWay)
-            await digWithAbort(ctx, inWay)
-            if (ids.includes(inWay.type)) mined++
+          const digAside = async () => {
+            for (let i = 0, solid = 0; i < 5 && solid < 2 && mined < count && !clickableFace(bot, block); i++) {
+              const inWay = near(bot, pos, 4) ? obstacle(bot, block) : null
+              if (!inWay || !(GROUND.test(inWay.name) || SOFT.test(inWay.name)) || !near(bot, inWay.position, 4)) break
+              if (inWay.position.y < bot.entity.position.y - 0.5 && Math.hypot(inWay.position.x + 0.5 - bot.entity.position.x, inWay.position.z + 0.5 - bot.entity.position.z) < 0.8) break // its own footing
+              if (!mayDigAside(ctx, inWay)) break
+              if (!SOFT.test(inWay.name)) solid++
+              await equipToolFor(ctx, inWay)
+              await digWithAbort(ctx, inWay)
+              if (ids.includes(inWay.type)) mined++
+            }
+          }
+          await digAside()
+          // Wrapped in leaves on every side (a trunk under the canopy it stands on): no spot has a view of it until some
+          // are gone, so get beside it first and clear them from there.
+          if (mined < count && !clickableFace(bot, block) && SIDES.every((d) => bot.blockAt(pos.offset(...d))?.boundingBox !== 'empty') && bot.entity.position.distanceTo(pos) <= 12) {
+            await gotoGoal(ctx, new goals.GoalNear(pos.x, pos.y, pos.z, 2), { timeoutMs: 12000, label: `${block.name} at ${fmtPos(pos)}`, thinkMs: 2500 }).catch((err) => { if (err.code === 'ABORTED') throw err })
+            await digAside()
           }
           if (mined >= count) { if (ctx.config.behavior.autoCollectDrops) await collectNearbyDrops(ctx, pos, 4, 4000).catch(() => {}); break }
           if (!clickableFace(bot, block)) {
