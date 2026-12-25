@@ -466,8 +466,28 @@ function installSwimming (bot, o = {}) {
    */
   function route (next, after = null) {
     const r = steer(next, after)
+    if (r.handled) { const yaw = alongWall(next); if (yaw !== null) r.yaw = yaw }
     st.intent = r.handled ? { tick: st.ticks, sprint: bot.getControlState('sprint'), jump: bot.getControlState('jump'), sneak: bot.getControlState('sneak'), forward: true } : null
     return r
+  }
+  /**
+   * Swimming at a point round the corner of a rock: straight at it, most of the stroke goes into the wall and a
+   * current can cancel the rest (it stayed on one spot for a minute that way). Along the wall first, then round.
+   */
+  function alongWall (next) {
+    const e = bot.entity
+    if (!next || !e) { st.along = null; return null }
+    const d = { x: next.x - e.position.x, z: next.z - e.position.z }
+    if (e.isCollidedHorizontally && !st.along) {
+      const held = Math.abs(e.velocity.x) < 1e-6 ? 'x' : Math.abs(e.velocity.z) < 1e-6 ? 'z' : null
+      const free = held === 'x' ? 'z' : 'x'
+      // Only when it really pushes against that side, and the way along it leads nearer.
+      if (held && Math.abs(e.velocity[free]) >= 1e-6 && Math.abs(d[held]) > 0.2 && Math.abs(d[free]) > 0.12) st.along = { free, sign: Math.sign(d[free]), until: st.ticks + 40 }
+    }
+    const a = st.along
+    if (!a) return null
+    if (st.ticks > a.until || d[a.free] * a.sign < 0.08) { st.along = null; return null }
+    return a.free === 'x' ? -a.sign * Math.PI / 2 : a.sign > 0 ? Math.PI : 0
   }
   function steer (next, after) {
     const e = bot.entity

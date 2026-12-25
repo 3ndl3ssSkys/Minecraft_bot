@@ -102,7 +102,7 @@ function nextAcquireStep (o) {
   if (recipes.length && knows(item) && recipes.some(ingredientsHeld)) return { name: 'craftItem', args: { itemName: item, count: Math.ceil(need / (recipes.find(ingredientsHeld).result.count || 1)) }, why: `crafting ${item}` }
   // 0c. Mostly an animal's (wool, leather, feathers, meat) and none in sight: go and find one, rather than craft
   // a substitute out of something even harder to get (wool from string).
-  if (kinds0 && !naturalBlocks.length && !prey0 && !/^string$/.test(item)) return { name: 'explore', args: { distance: 40 }, why: `looking for a ${kinds0[0]} (for ${item})` }
+  if (kinds0 && !naturalBlocks.length && !prey0 && !/^string$/.test(item)) return { name: 'explore', args: { distance: 40 }, why: `looking for a ${kinds0[0]} (for ${item})`, seeks: kinds0[0] }
 
   // 1. Mine it (when it is not simply a craftable block).
   // Otherwise the block of the same name itself (sand, a log, gravel), but never a wall/pot variant or a crafted block.
@@ -191,7 +191,7 @@ function nextAcquireStep (o) {
     const prey = (o.mobs || []).filter((m) => kinds.includes(m.name)).sort((a, b) => (a.distance ?? 99) - (b.distance ?? 99))[0]
     if (prey && /_wool$/.test(item) && inv.shears > 0) return { name: 'useItem', args: { itemName: 'shears', target: String(prey.id) }, why: `shearing a sheep for ${item}`, then: 'collectDrops' }
     if (prey) return { name: 'attackTarget', args: { entityId: prey.id, maxSeconds: 20 }, why: `hunting a ${prey.name} for ${item}`, then: 'collectDrops' }
-    return { name: 'explore', args: { distance: 40 }, why: `looking for a ${kinds[0]} (for ${item})` }
+    return { name: 'explore', args: { distance: 40 }, why: `looking for a ${kinds[0]} (for ${item})`, seeks: kinds[0] }
   }
   return null
 }
@@ -263,7 +263,7 @@ function haveOf (o, inv, registry, worn = []) {
  * The next move of a job (Brain.obtainStep runs it; scripts/progress-sim.js plays it on a made-up world).
  * @param {object} o  the job (newJob); onResult keeps its counters
  * @param {{ inv: object, near: object, registry: object, knows: Function, mobs?: Array, can?: (action: string) => boolean,
- *   goBack?: (name: string) => object|null, worn?: string[] (item names it has on), now?: number }} c
+ *   goBack?: (name: string) => object|null, underground?: boolean, worn?: string[] (item names it has on), now?: number }} c
  * @returns {{ stop: string, ok?: boolean }|{ unknown: string }|{ step: { name, args, why, then? } }}
  */
 /**
@@ -290,7 +290,29 @@ function woodBefore (o, c) {
   return null
 }
 
+// Lives or grows up in the open, never in the rock around a mine.
+const ABOVE = /^(sheep|cow|mooshroom|pig|chicken|rabbit|horse|donkey|wolf|cat|bee)$|^logs?$|_(log|stem|leaves|sapling|wool|bed|tulip|bush|orchid|daisy)$|^(red_)?sand$|^(clay|sugar_cane|cactus|pumpkin|melon|wheat|carrots|potatoes|beetroots|short_grass|tall_grass|grass|fern|bamboo|vine|dandelion|poppy|allium|cornflower|lily_of_the_valley|sunflower|beef|porkchop|mutton|leather|feather|egg|trees|a village|cows|pigs|chickens|animals|pumpkins|melons|sugar cane|horses|wolves)$/
+
+/**
+ * About to look around for sheep or trees at the bottom of a mine: up first (the way it came), then look. At most
+ * twice per job: a way up it can't find is no reason to look nowhere at all.
+ */
+function upFirst (job, step, underground) {
+  if (!underground || step?.name !== 'explore' || !ABOVE.test(String(step.seeks || '')) || (job.ups || 0) >= 2) return step
+  job.ups = (job.ups || 0) + 1
+  return { name: 'goBackTo', args: { place: 'surface' }, why: `${step.why}: not down here, so up first` }
+}
+
 function obtainMove (o, c) {
+  const move = nextMove(o, c)
+  if (!move.step || !c.underground || c.can?.('goBackTo') === false) return move
+  const step = upFirst(o, move.step, c.underground)
+  if (step === move.step) return move
+  o.explores = Math.max(0, o.explores - 1) // it hasn't looked anywhere yet
+  return { step }
+}
+
+function nextMove (o, c) {
   const { inv, registry } = c
   const now = c.now ?? Date.now()
   const can = c.can || (() => true)
@@ -335,7 +357,7 @@ function obtainMove (o, c) {
     const back = c.goBack?.(pend?.args?.blockType || o.item)
     if (back) return { step: back }
     if (++o.explores > (none ? 5 : 3)) return { stop: `You couldn't get ${what}: ${o.lastError || 'nothing worked'}.` }
-    return { step: { name: 'explore', args: { distance: 40 }, why: `looking somewhere else (for ${what})` } }
+    return { step: { name: 'explore', args: { distance: 40 }, why: `looking somewhere else (for ${what})`, seeks: pend?.args?.blockType || o.item } }
   }
   const count = o.flex ? (inv[o.item] || 0) + (o.count - have) : o.count
   const step = nextAcquireStep({ item: o.item, count, inv, near: c.near, registry, knows: c.knows, mobs: c.mobs })
@@ -399,4 +421,4 @@ function obtainResult (o, action, result, now = Date.now()) {
   }
 }
 
-module.exports = { nextAcquireStep, foodTarget, bedTarget, readyFood, digFor, newJob, haveOf, obtainMove, obtainResult, woodBefore, MOB_DROPS, MEATS }
+module.exports = { nextAcquireStep, foodTarget, bedTarget, readyFood, digFor, newJob, haveOf, obtainMove, obtainResult, woodBefore, upFirst, MOB_DROPS, MEATS }

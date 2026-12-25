@@ -331,7 +331,7 @@ function installHumanInput (bot, o = {}) {
         if (!r.handled) { send(walk.moveYaw, 0); return }
         const sk = skill()
         const far = lookAhead(e.position, path, walk.moveYaw, 6)
-        const goal = far.far && openTo(far.node) ? far.yaw : walk.moveYaw
+        const goal = Number.isFinite(r.yaw) ? r.yaw : far.far && openTo(far.node) ? far.yaw : walk.moveYaw // (swim.js: along a rock, then round it)
         const turn = wrap(goal - e.yaw)
         const stepY = Math.sign(turn) * Math.min(Math.abs(turn) * (0.2 + 0.25 * sk) * rand(0.85, 1.15), (9 + 21 * sk) * DEG)
         send(e.yaw + stepY, e.pitch + ((r.pitch || 0) - e.pitch) * 0.25)

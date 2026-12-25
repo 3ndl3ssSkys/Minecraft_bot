@@ -277,6 +277,18 @@ console.log('== the planning benchmark: who gets iron when ==')
   console.log('ok')
 }
 
+{ // sheep and trees are not at the bottom of a mine: up first, then look
+  const job = newJob('bed'); const knows = () => true
+  const down = { inv: { iron_pickaxe: 1 }, near: {}, registry, knows, mobs: [], underground: true, tier: 5 }
+  assert.deepEqual(obtainMove(job, down).step.args, { place: 'surface' })
+  assert.equal(obtainMove(job, { ...down, underground: false }).step.name, 'explore', 'up there it looks around')
+  assert.equal(obtainMove(job, down).step.name, 'goBackTo')
+  assert.equal(obtainMove(job, down).step.name, 'explore', 'no way up found twice: it looks down here after all')
+  const { upFirst } = require('../acquire')
+  const look = (seeks) => upFirst({}, { name: 'explore', args: {}, why: 'x', seeks }, true).name
+  for (const n of ['oak_log', 'log', 'sheep', 'white_wool', 'sand', 'sugar_cane', 'a village']) assert.equal(look(n), 'goBackTo', n)
+  for (const n of ['iron_ore', 'raw_iron', 'spider', 'skeleton', 'obsidian', 'diamonds', undefined]) assert.equal(look(n), 'explore', String(n))
+}
 { // which ores it takes on the way: never one its pickaxe wastes, and a common one only while it has a use for it
   const { takesOre } = require('../understand')
   assert.equal(takesOre('deepslate_diamond_ore', { pickRank: 1 }), false, 'a stone pickaxe would waste it')

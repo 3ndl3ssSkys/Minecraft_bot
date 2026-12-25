@@ -37,7 +37,7 @@ const { ParkourSkill } = require('./parkour')
 const { LongTermMemory } = require('./memory')
 const { Autopilot } = require('./basics')
 const { RecipeBook } = require('./recipes')
-const { nextAcquireStep, foodTarget, bedTarget, newJob, obtainMove, obtainResult } = require('./acquire')
+const { nextAcquireStep, foodTarget, bedTarget, newJob, obtainMove, obtainResult, upFirst } = require('./acquire')
 const F3_FACT = 'f3 coordinates debug screen' // knownFacts key (knowledge.js)
 // Actions that leave the eyes free while it stands (a glance around, a look at whoever speaks), and those that never do.
 // Actions that are already about the danger (or that it can't break off): no second look needed.
@@ -4762,14 +4762,20 @@ ${said ? `${name} just said: ${said}
     const here = agent.bot.entity.position
     const dim = String(agent.bot.game?.dimension)
     job.visited ||= []
-    if (job.backTo && here.distanceTo(job.backTo) < 16) { agent.places.forgetSeen(job.backTo); job.backTo = null } // got there, nothing left
-    const spot = agent.places.nearestSeen(kind, here, dim, { minDist: 40, skip: job.visited })
+    if (job.backTo && here.distanceTo(job.backTo) < 16) { if (job.backTo.kind === kind) agent.places.forgetSeen(job.backTo); job.backTo = null } // got there, nothing left
+    // In the open, anything nearer would be in sight. Down its own stairs the trees are right overhead.
+    const spot = agent.places.nearestSeen(kind, here, dim, { minDist: openSky(agent.bot) ? 40 : 5, skip: job.visited })
     if (!spot) return null
     job.visited.push(`${spot.x},${spot.y},${spot.z}`)
     job.backTo = spot
     const step = agent.places.goBackStep(spot, here)
     agent.log.info(`Remembered: ${step.why}.`)
     return step
+  }
+
+  /** Is it down in the rock (a mine, a cave), with the open country somewhere above it? */
+  downBelow (s) {
+    return /underground/.test(s?.layout || '') && !/nether|end/.test(String(this.agent.bot?.game?.dimension)) && !openSky(this.agent.bot)
   }
 
   /** A step to a chest it remembers holding one of these (acquire.inStore), each chest once per job. */
@@ -4814,6 +4820,7 @@ ${said ? `${name} just said: ${said}
       worn: ['head', 'torso', 'legs', 'feet', 'off-hand'].map((d) => safe(() => bot.inventory.slots[bot.getEquipmentDestSlot(d)]?.name)).filter(Boolean),
       goBack: (name) => this.goBack(placesKind(name) || placesKind(o.item), o),
       chest: (list, tried) => this.fromChest(list, tried),
+      underground: this.downBelow(s),
       tier: agent.intelligence.knowledgeTier()
     })
     if (move.stop) return stop(move.stop, Boolean(move.ok))
@@ -4913,6 +4920,8 @@ ${said ? `${name} just said: ${said}
     // It saw some before: back there first.
     const back = !k.item && this.goBack(k.label, k)
     if (back) return { source: 'seek', thought: back.why, emotion: 'focused', emotionIntensity: 4, action: { name: back.name, args: back.args } }
+    const up = !k.item && upFirst(k, { name: 'explore', args: {}, why: `looking for ${k.label}`, seeks: k.label }, this.downBelow(s))
+    if (up && up.name !== 'explore') return { source: 'seek', thought: up.why, emotion: 'focused', emotionIntensity: 4, action: { name: up.name, args: up.args } }
     if (k.left-- <= 0) return end(`Didn't find ${k.label} yet, after a long look.`)
     return { source: 'seek', thought: k.item ? `still tunnelling for ${k.label}` : `still looking for ${k.label}`, emotion: 'focused', emotionIntensity: 4, action: k.action }
   }
@@ -4974,7 +4983,7 @@ ${said ? `${name} just said: ${said}
       t.acqFails = 0
       t.acqExplores = (t.acqExplores || 0) + 1
       if (t.acqExplores > 3) return null
-      return { name: 'explore', args: { distance: 32 }, why: `looking elsewhere for ${t.item}` }
+      return upFirst(t, { name: 'explore', args: { distance: 32 }, why: `looking elsewhere for ${t.item}`, seeks: t.item }, this.downBelow(s))
     }
     const step = nextAcquireStep({ item: t.item, count: t.commitCount || t.count || 1, inv: s.inventory.items, near: this.agent.nearKnown?.(s) ?? s.nearbyBlocks, registry: bot.registry, knows: (n) => recipes.knows(n) })
     if (!step) return null

@@ -24,6 +24,12 @@ function pool (len = 30, deep = 4) {
   w.fill(0, floor + 1, -5, len, TOP, 5, 'water')
   return w
 }
+/** A rock with its corner beside the swimmer, and water that flows back the way it came (seen on a real server). */
+function corner () {
+  const w = pool(12, 4)
+  w.fill(0, TOP - 3, 1, 3, TOP, 5, 'stone') // the wall it lies against; the way on is round its end, at x = 4
+  return w
+}
 function swimmer (world, pos, o = {}) {
   const bot = makeBot(world, pos, { yaw: -Math.PI / 2 }) // facing +x
   const em = new EventEmitter()
@@ -295,6 +301,28 @@ async function drive (tick, promise, { each = null, max = 3000 } = {}) {
     const nb = mv.getNeighbors({ x: 10, y: TOP, z: 0, remainingBlocks: 7 })
     assert.equal(nb.length, 2)
     assert.ok(nb[1] instanceof Move && nb[1].x === 11 && nb[1].y === TOP + 1 && nb[1].remainingBlocks === 7)
+  }
+  { // round the corner of a rock against a current: along the rock first (straight at the point it stays on the spot)
+    const go = (turns) => {
+      const w = corner()
+      for (let x = 0; x <= 3; x++) for (let z = -5; z <= 0; z++) for (let y = TOP - 3; y <= TOP; y++) w.set(x, y, z, `water[level=${4 - x}]`)
+      const { bot, s, tick } = swimmer(w, { x: 3.0, y: TOP - 1, z: 0.6 })
+      const node = { x: 4.5, y: TOP, z: 1.5 }
+      let t = 0
+      for (; t < 200 && Math.hypot(node.x - bot.entity.position.x, node.z - bot.entity.position.z) > 0.35; t++) {
+        const p = bot.entity.position
+        const r = s.route(node, { x: 5.5, y: TOP, z: 2.5 })
+        const want = turns && Number.isFinite(r.yaw) ? r.yaw : Math.atan2(-(node.x - p.x), -(node.z - p.z))
+        bot.entity.yaw += Math.atan2(Math.sin(want - bot.entity.yaw), Math.cos(want - bot.entity.yaw)) * 0.4
+        bot.entity.pitch += ((r.pitch || 0) - bot.entity.pitch) * 0.25
+        tick()
+      }
+      return t
+    }
+    const straight = go(false); const along = go(true)
+    console.log(`round a rock against the current: ${along} ticks along it, ${straight} straight at the point`)
+    assert.ok(along < 60, `it should get round the rock: ${along} ticks`)
+    assert.ok(straight >= 100, `the current should hold it there without the turn (else this checks nothing): ${straight}`)
   }
   console.log('swim tests passed')
 })().catch((err) => { console.error(err); process.exit(1) })

@@ -84,7 +84,10 @@ function install (ACTIONS, h, SHORT = {}) {
     // Feet down first: the game digs five times slower in the air, and a step down a staircase is a short fall.
     for (let i = 0; i < 24 && !bot.entity.onGround && !bot.entity.isInWater && bot.entity.velocity.y < 0; i++) await sleep(25)
     await equipToolFor(ctx, b).catch(() => {})
-    await digWithAbort(ctx, b, null, aim)
+    try { await digWithAbort(ctx, b, null, aim) } catch (err) {
+      if (err.code !== 'OUT_OF_REACH') throw err
+      return false // the floor gave way or it was pushed: it is somewhere else now, and whatever digs goes on from there
+    }
     return true
   }
 
@@ -427,14 +430,14 @@ function install (ACTIONS, h, SHORT = {}) {
     const top = (d) => new Vec3(A.x + 0.5 + dx * (0.5 + d) + (dx ? 0 : bot.entity.position.x - A.x - 0.5), A.y, A.z + 0.5 + dz * (0.5 + d) + (dz ? 0 : bot.entity.position.z - A.z - 0.5))
     bot.setControlState('sneak', true) // a held shift keeps the feet on the half that is still there
     try {
-      if (!await dig(ctx, a, { aim: top(-0.06) })) return false
+      if (!await dig(ctx, a, { aim: top(-0.06) })) { if (bot.entity.position.y < A.y - 1.5) st.why = 'fell into a cave'; return false }
       st.dug++
       await sleep(120)
       if (bot.entity.position.y < A.y - 0.5) return true // slipped into the half it opened: the next level mends the shaft
       // What was under it: this is the whole point of the second block.
       const under = bot.blockAt(a.offset(0, -1, 0))
       if (!solid(under) || DANGER.test(under.name)) { st.why = open(under) ? 'a cave under the shaft' : 'water or lava under the shaft'; return false }
-      if (!await dig(ctx, b, { aim: top(0.3) })) return false
+      if (!await dig(ctx, b, { aim: top(0.3) })) { if (bot.entity.position.y < A.y - 1.5) st.why = 'fell into a cave'; return false }
       st.dug++
     } finally { bot.setControlState('sneak', false) }
     return landed(bot, A.y - 1)
