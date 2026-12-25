@@ -49,7 +49,7 @@ const SPEAR_FACT = 'spear tricks reach swap lunge swap mounted charge' // knownF
 const { judgeDrop } = require('./pickup')
 const { Vec3 } = require('vec3')
 const commonsense = require('./commonsense')
-const { Places, kindFor: placesKind, USABLE } = require('./places')
+const { Places, kindFor: placesKind, USABLE, sightKind, MERGE: SIGHT_MERGE } = require('./places')
 const { NOTABLE } = require('./landmarks')
 const { openSky } = require('./trail')
 const recall = require('./recall')
@@ -5987,8 +5987,30 @@ class Agent {
       cleared = was.boundingBox === 'block' ? { name: was.name, position: is.position } : null
       if (is.position.distanceTo(bot.entity.position) > 32) return
       this.places.onGone(was.name, is.position, dim())
+      if (/_ore$|ancient_debris|_log$|_stem$/.test(was.name)) this.takenSoon(was.name, is.position, dim())
       if (/chest|barrel|shulker_box/.test(was.name)) this.containers.gone(is.position)
     })
+  }
+
+  /** An ore or a log is gone: a moment later (a tree goes log by log) it sees whether any of it is left there. */
+  takenSoon (name, pos, dim) {
+    const kind = sightKind(name)
+    this._taken ||= new Map()
+    if (!kind) return
+    if (this._taken.has(kind)) clearTimeout(this._taken.get(kind))
+    this._taken.set(kind, setTimeout(() => {
+      this._taken.delete(kind)
+      const bot = this.bot
+      if (!bot?.entity || String(bot.game?.dimension) !== dim) return
+      const ids = bot.registry.blocksArray.filter((b) => sightKind(b.name) === kind).map((b) => b.id)
+      // What it can see from here, or the very block it remembers. Not what is hidden in the rock.
+      safe(() => this.places.onTaken(name, pos, dim, (spot) => {
+        const at = new Vec3(spot.x, spot.y, spot.z)
+        if (ids.includes(bot.blockAt(at, false)?.type)) return at
+        return bot.findBlocks({ point: at, matching: ids, maxDistance: SIGHT_MERGE, count: 24 }).find((p) => this.senses.canSeeBlock(bot, p)) || null
+      }))
+    }, 1500))
+    this._taken.get(kind).unref?.()
   }
 
   /** Chests, beds, doors, signs, tables standing around: noted once it sees them, whoever's they are. */

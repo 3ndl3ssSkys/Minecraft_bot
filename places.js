@@ -410,6 +410,21 @@ class Places {
   forgetSeen (entry) { this.seen = this.seen.filter((x) => x !== entry && !(x.kind === entry.kind && key(x) === key(entry))) }
 
   /**
+   * One of these is gone (mined, chopped: by itself or anyone). Was it the last one it knew of there, the sighting goes
+   * too: it went back up 35 blocks for iron it had taken on the way down. Is there more, that is what it remembers.
+   * @param {(entry) => ({x,y,z}|null)} left what still shows of this kind around the sighting
+   */
+  onTaken (name, pos, dim, left) {
+    const kind = sightKind(name)
+    const spot = kind && this.seen.find((x) => x.kind === kind && x.dim === dim && dist(x, pos) < MERGE)
+    if (!spot) return false
+    const more = left(spot)
+    if (more) { spot.x = Math.floor(more.x); spot.y = Math.floor(more.y); spot.z = Math.floor(more.z); return false }
+    this.forgetSeen(spot)
+    return true
+  }
+
+  /**
    * The step that takes it back to a remembered place: walk there if it's near enough for the world around to be
    * loaded, otherwise head that way.
    */
@@ -425,4 +440,4 @@ class Places {
   }
 }
 
-module.exports = { Places, STATION, USABLE, HOLDS, sightKind, kindFor, bearing }
+module.exports = { Places, MERGE, STATION, USABLE, HOLDS, sightKind, kindFor, bearing }

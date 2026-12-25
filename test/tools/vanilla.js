@@ -241,6 +241,19 @@ const checks = {
     log.push(`now ${(t.bot.entity.position.y - FEET).toFixed(1)} up`)
     return log.join(' | ')
   },
+  async forget (t) { // it remembers where it saw iron, and no longer once it has taken the last of it
+    const seen = () => t.agent.places.seen.find((x) => x.kind === 'iron ore' && Math.abs(x.x - t.at.x) < 24)
+    t.agent.places.seen = t.agent.places.seen.filter((x) => x.kind !== 'iron ore')
+    t.srv.set(t.place(4, 0, 0), 'iron_ore'); t.srv.set(t.place(4, 0, 2), 'iron_ore'); await t.give('stone_pickaxe', 1)
+    for (let k = 0; k < 20 && !seen(); k++) { t.agent.noteSightings(t.agent.perception.snapshot()); await wait(300) }
+    assert(seen(), 'it should have noticed the iron ore in front of it')
+    await t.timed('mineBlock', { blockType: 'iron_ore', count: 1, exact: true }); await wait(2500)
+    const left = t.bot.findBlock({ matching: t.bot.registry.blocksByName.iron_ore.id, maxDistance: 16 })
+    assert(left && seen() && seen().z === left.position.z, `one is left and it should remember that one: ${JSON.stringify(seen())}`)
+    const said = await t.timed('mineBlock', { blockType: 'iron_ore', count: 1, exact: true }); await wait(2500)
+    assert(!seen(), `both are gone, it still remembers ${JSON.stringify(seen())}`)
+    return said
+  },
   async shaft (t) { // a 2x1 shaft past a cave pocket, coal and a diamond in its walls, with a stone pickaxe
     t.srv.fill(t.place(-12, -20, -12), t.place(12, -1, 12), 'stone')
     t.srv.fill(t.place(-2, -6, -2), t.place(2, -5, 2), 'air')

@@ -65,7 +65,7 @@ Everything learned while building this bot: what it is, how it's put together, w
   - Next for the user: `git pull`, play, send the log (the "Thought for" lines show where the time goes).
 - **The real server and a real model (HISTORY.md §59):**
   - The user: "test the untested ones too, like caves and chests".
-  - **Built:** `test/tools/vanilla.js` (the real Agent on Mojang's `server.jar`, checked against the server's own data; 33 checks on a flat world, `cavern` / `light` / `alone` on natural terrain), `libfixes.js`, `doors.js`, `climb.js`, `scout.js`, `steps.js`, `outlook.js`.
+  - **Built:** `test/tools/vanilla.js` (the real Agent on Mojang's `server.jar`, checked against the server's own data; 34 checks on a flat world, `cavern` / `light` / `alone` on natural terrain), `libfixes.js`, `doors.js`, `climb.js`, `scout.js`, `steps.js`, `outlook.js`.
   - **All checks pass on 26.1**, eight of them also run on 26.1.2: chests, signs, crafting, furnace, bed, caves (dug and natural, down to 49 deep), leading a player out, doors, fights, hiding, digging, farming, breeding, boat, horse, Nether portal, enchanting, anvil, brewing, trading.
   - **Fixed:** what the table in §59 lists (ore speed, sounds, light, enchantments, boats, doors, zombie spacing, bed, deep caves, stale pockets, worn pickaxe, drops under water, ways down, exploring out to sea).
   - **Real model:** facts about its own chests right after the fixes; short reply form 96 tokens instead of 214. Left alone for 7 minutes in natural terrain: stone pickaxe at 105 s, y 17, 2 raw iron, no deaths.

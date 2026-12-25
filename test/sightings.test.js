@@ -50,4 +50,15 @@ assert.equal(p.nearestSeen('cows', here, 'overworld', { now: t0 + 5 * 3600000 })
 // Saved and loaded.
 const q = new Places(JSON.parse(JSON.stringify(new Places({ seen: [{ kind: 'sand', x: 5, y: 60, z: 300, dim: 'overworld', at: Date.now(), n: 1 }] }))))
 assert.equal(q.nearestSeen('sand', here, 'overworld').z, 300)
+{ // what it took itself is no longer there to go back for
+  const q = new Places()
+  q.onSeen('iron_ore', { x: 10, y: 60, z: 10 }, 'overworld', { now: t0 })
+  q.onSeen('coal_ore', { x: 12, y: 60, z: 10 }, 'overworld', { now: t0 })
+  assert.equal(q.onTaken('iron_ore', { x: 10, y: 60, z: 10 }, 'overworld', () => ({ x: 13, y: 58, z: 11 })), false, 'one more shows: that is what it remembers')
+  assert.deepEqual(['x', 'y', 'z'].map((k) => q.nearestSeen('iron ore', { x: 0, y: 60, z: 0 }, 'overworld', { now: t0 })[k]), [13, 58, 11])
+  assert.equal(q.onTaken('deepslate_iron_ore', { x: 13, y: 58, z: 11 }, 'overworld', () => null), true)
+  assert.equal(q.nearestSeen('iron ore', { x: 0, y: 60, z: 0 }, 'overworld', { now: t0 }), null, 'the last one: forgotten')
+  assert.ok(q.nearestSeen('coal', { x: 0, y: 60, z: 0 }, 'overworld', { now: t0 }), 'the coal beside it is not')
+  assert.equal(q.onTaken('coal_ore', { x: 200, y: 60, z: 10 }, 'overworld', () => null), false, 'coal far from there says nothing about it')
+}
 console.log('sightings tests passed')
