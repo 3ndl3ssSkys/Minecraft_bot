@@ -63,6 +63,14 @@ const helpers = (items, extra = {}) => ({
     findBlock: () => { const p = [...world.entries()].find(([, b]) => b.name === 'nether_portal'); return p ? { position: p[1].position } : null }
   }
   world.delete('0,64,2')
+  { // it dug up what it stands on: nothing level right here any more, so a few steps on
+    const holes = (p) => (Math.abs(p.x) <= 7 && Math.abs(p.z) <= 7 && (Math.floor(p.x) + Math.floor(p.z)) % 3 === 0 && p.y < 64 && p.y >= 62 ? { name: 'air', boundingBox: 'empty' } : blockAt(p))
+    const feet = new Vec3(0.5, 64, 0.5)
+    assert.equal(nether.findSite(holes, feet), null)
+    const further = nether.findSiteAround(holes, feet)
+    assert.ok(further && nether.siteFree(holes, further.origin, further.axis) && further.origin.distanceTo(feet) < 24)
+    assert.deepEqual(nether.findSiteAround(blockAt, feet), nether.findSite(blockAt, feet), 'the near one when it is free')
+  }
   const site0 = nether.findSite(blockAt, bot.entity.position)
   const ACTIONS = {}
   nether.install(ACTIONS, helpers(items, {

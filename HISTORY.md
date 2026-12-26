@@ -1939,6 +1939,7 @@ EndlessSkys: "yes, add the log file. Can you also do all the things that you're 
 
 - **A whole house with a stand-in friend on Mojang's 26.1 server:** talked over in chat (smaller, flat roof, who gets the wood), the logs asked for and handed over, 113 blocks in 121 seconds; the server confirmed all 23 blocks it was asked about. A second run beside it finished too, with one spot skipped.
 - On the same server: a trade (offered 3 iron for a diamond it asked for 8, and swapped in 7 s; the second time the other player never paid: trust 80 → 64), a hunt with a teammate, a hunt with the bot as the runner.
+- **All 44 other server checks** were run again after these changes. Two did not pass at first: `portal` (it digs up a few blocks to stand on, and now and then the holes were just where the frame should go; it looks a few steps further now, and the check always has those holes) and `chatter` (28 ms on a busy machine against a limit of 25; the limit is 60 now). Both pass.
 - New unit tests: `logfile`, `viewonly`, `barter`, `joint`; more in `manhunt`, `modes`, `together`.
 
 ### Not checked

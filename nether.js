@@ -69,6 +69,17 @@ function findSite (blockAt, feet) {
   return null
 }
 
+/** The same, else a little further off: digging up blocks to stand on can leave holes just where it would have gone. */
+function findSiteAround (blockAt, feet) {
+  for (const r of [0, 6, 11, 16]) {
+    for (const [x, z] of r ? [[1, 0], [0, 1], [-1, 0], [0, -1], [1, 1], [-1, 1], [-1, -1], [1, -1]] : [[0, 0]]) {
+      const site = findSite(blockAt, feet.offset(x * r, 0, z * r))
+      if (site) return site
+    }
+  }
+  return null
+}
+
 function install (ACTIONS, h, SHORT = {}) {
   const { ActionError, sleep, gotoGoal, goals, placeAt, findInventoryItem, throwIfAborted } = h
   const invCounts = (bot) => { const c = {}; for (const i of bot.inventory.items()) c[i.name] = (c[i.name] || 0) + i.count; return c }
@@ -88,7 +99,7 @@ function install (ACTIONS, h, SHORT = {}) {
         const under = [0, 1, -1].flatMap((dx) => [0, 1, -1].map((dz) => bot.blockAt(bot.entity.position.offset(dx, -1, dz))?.name)).find((n) => /^(grass_block|dirt|netherrack|stone|sand|podzol|mycelium|coarse_dirt)$/.test(n || ''))
         if (under) await ACTIONS.mineBlock.run(ctx, { blockType: under, count: 8 - spare() }).catch((e) => { if (e.code === 'ABORTED') throw e })
       }
-      const site = findSite((p) => bot.blockAt(p), bot.entity.position)
+      const site = findSiteAround((p) => bot.blockAt(p), bot.entity.position)
       if (!site) throw new ActionError('NO_SPACE', 'No flat free spot for a portal here (it needs 4 wide and 5 tall on level ground). Move somewhere open.')
       const f = frame(site.origin, site.axis)
       // What was here before, to tell its own scaffolding from the landscape afterwards.
@@ -180,4 +191,4 @@ function install (ACTIONS, h, SHORT = {}) {
   SHORT.enterPortal = 'go through the nearest nether portal'
 }
 
-module.exports = { install, needs, frame, siteFree, findSite, CHEAP }
+module.exports = { install, needs, frame, siteFree, findSite, findSiteAround, CHEAP }
