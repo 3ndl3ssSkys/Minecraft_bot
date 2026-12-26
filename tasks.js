@@ -131,6 +131,7 @@ class TaskManager {
       effort: EFFORTS.includes(raw.effort) ? raw.effort : 'medium',
       risk: RISKS.includes(raw.risk) ? raw.risk : 'low'
     }
+    if (raw.together && kind === 'follow') req.together = String(raw.together) // "go mining with me": along, and at it with them
     if (raw.plan?.name) { // the code knows how to do it (runs: how many times; first: a step before, like planning a house)
       req.plan = { name: raw.plan.name, args: { ...(raw.plan.args || {}) }, needs: raw.plan.needs || '', ...(raw.plan.runs ? { runs: raw.plan.runs } : {}), ...(raw.plan.study ? { study: raw.plan.study } : {}), ...(raw.plan.first ? { first: { name: raw.plan.first.name, args: { ...(raw.plan.first.args || {}) } } } : {}) }
       if (raw.planSource) req.planSource = raw.planSource
@@ -149,7 +150,7 @@ class TaskManager {
     if (kind === 'come' || kind === 'follow') {
       const e = bot.players[from]?.entity
       const dist = e && bot.entity ? e.position.distanceTo(bot.entity.position) : 200
-      minutes = (kind === 'follow' ? 3 : 0) + dist / 240
+      minutes = (req.together ? 5 : kind === 'follow' ? 3 : 0) + dist / 240
     }
     if (kind === 'attack') minutes = this.isPlayerName(req.target) ? 2 : 1
     if (kind === 'protect') minutes = 10
@@ -426,6 +427,7 @@ class TaskManager {
       count: req.count,
       target: req.target,
       sparring: Boolean(req.sparring),
+      ...(req.together ? { together: req.together } : {}),
       plan: req.plan || null,
       planRuns: 0,
       asked: req.asked || '', // the words they used: a plan that works for them is remembered (experience.js)
@@ -540,6 +542,7 @@ class TaskManager {
 
   /** Stop: hand over what we have, or give up if nothing. */
   wrapUp (t, reason) {
+    if (t.together && t.along) return this.finish(t, 'done') // they had their time together
     t.partialReason = reason
     if (['gather', 'craft'].includes(t.kind)) {
       const have = Math.min(this.progress(t) - t.delivered, this.countItem(t.item))
@@ -666,6 +669,10 @@ class TaskManager {
       if (step) return this.forced(t, step.why || `getting ${t.item}`, { name: step.name, args: step.args }, false)
     }
     if (t.kind === 'come' && online) return this.forced(t, `${t.from} asked me to come over`, { name: 'moveToPlayer', args: { playerName: t.from } })
+    // Along with them, and at the same thing as they are: a hand with the digging, not an audience.
+    const beside = t.together && online && now() - (t.besideFailed || 0) > 30000 && this.agent.workBeside?.(t.from)
+    if (beside) return this.forced(t, beside.why, { name: beside.name, args: beside.args }, false)
+    if (t.kind === 'follow' && t.together && online) return this.forced(t, `going ${t.together} with ${t.from}`, { name: 'followPlayer', args: { playerName: t.from, durationSeconds: 15 } })
     if (t.kind === 'follow' && online) return this.forced(t, `following ${t.from} like they asked`, { name: 'followPlayer', args: { playerName: t.from, durationSeconds: 60 } })
     if (t.kind === 'protect') {
       const e = bot.players[this.playerName(t.target)]?.entity
@@ -746,6 +753,8 @@ class TaskManager {
     if (['gather', 'craft'].includes(t.kind) && ['mineBlock', 'craftItem', 'experimentCrafting', 'askForHelp'].includes(name)) t.acqFails = result.ok ? 0 : (t.acqFails || 0) + 1
     if (t.prep && ['mineBlock', 'craftItem', 'smeltItem', 'experimentCrafting', 'askForHelp', 'explore'].includes(name)) t.prep.acqFails = result.ok ? 0 : (t.prep.acqFails || 0) + 1
     if (name === 'moveToPlayer' && t.kind === 'come' && result.ok && args.playerName?.toLowerCase() === t.from.toLowerCase()) return this.finish(t, 'done')
+    if (t.together && !result.ok && name !== 'followPlayer' && result.code !== 'ABORTED') t.besideFailed = now() // no pickaxe for it, nothing left there
+    if (t.together && result.ok) { t.along = (t.along || 0) + 1; t.attempts = 0; return } // until the time is up (wrapUp)
     if (name === 'followPlayer' && t.kind === 'follow' && result.ok) return this.finish(t, 'done')
   }
 

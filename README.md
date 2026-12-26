@@ -913,7 +913,7 @@ It only listens on your PC. To watch from another device, set `viewer.host` to `
 Start it with `npm run viewer` and open **`/voice`** (e.g. http://localhost:3007/voice) on the PC you play on, or on a phone with earbuds. Press Start and leave it open.
 - **Hands-free:** say its name ("hey Wanderer, come here"). For 30 seconds after that, or after it speaks, follow-ups need no name, like a conversation. Push-to-talk works on the page itself (the button, or V).
 - **Its answers are spoken** on that page, never typed in game chat. Its replies to its owner go to voice whenever a voice page is open.
-- **"Show me how…", "explain…", "how do I…":** it explains in a few spoken steps and does each one in the game as it says it (`explainAndShow`). It looks at what it's talking about and outlines it in the viewer, and the next line only starts when the step is done.
+- **"Show me how…", "explain…", "how do I make…":** (what can be shown; "how do I find diamonds" is simply answered) it explains in a few spoken steps and does each one in the game as it says it (`explainAndShow`). It looks at what it's talking about and outlines it in the viewer, and the next line only starts when the step is done.
 - **Engines:**
   - **Browser (default):** Chrome or Edge recognition (your audio goes to Google or Microsoft) and the PC's voices. Nothing to install.
   - **Local (recommended):** `npm run voice-server` runs Whisper (faster-whisper) and Kokoro on the bot's PC, on the CPU so the graphics card stays free for Ollama (SETUP.md → "Fully local speech"). Set `voice.stt`/`voice.tts` to `"server"` with the URLs.
@@ -1188,6 +1188,7 @@ On top of that, every item, block or creature the message names is looked up ("h
 **A truth check on what it says** (`chatcontext.groundingIssues`): before a reply goes out, it's checked against the facts.
 - **What counts as untrue:** claiming to carry something it doesn't, or far more than it has ("i have 5 diamonds" with none); coordinates it can't know; flying or teleporting.
 - **What happens:** it writes the reply again with the corrections. If the second try is still wrong, the untrue sentence is cut.
+- **Its own things:** asked where its table is or whether it has iron, the facts say outright what it carries, what is in its chests and what stands where.
 - **Left alone:** questions, "i don't have…", "if i had…" and ordinary phrases ("got it", "i have to go").
 
 **Asking when a request is too vague** (`requests.missing` / `fillIn`): "can you get me some stuff", "go fight" or "build something" get a question back ("what do you need?", "who?", "build what?") instead of a guess. Your next message within 90 seconds is taken as the answer, and "like 20 cobblestone" completes the request. "nvm" drops it.
@@ -1389,6 +1390,10 @@ Food that keeps coming, like a player's first farm:
 - **Urgent messages first** (`chat.urgent`, on by default): "stop!", "wait", "behind you!", "creeper!", "run", "help im dying" and "come here now" don't wait for the model. It acts within about half a second (its level's reaction time plus a glance at the line) and types afterwards.
   - "Stop" from an owner, or from whoever it is doing a job for, also drops the job. It doesn't stop halfway out of danger.
   - Everything else, "come here" without any hurry included, gets a person's normal second or two.
+- **Plain orders** ("follow me", "can you get me some wood", "gimme 5 bread", "mine 10 coal", "wanna go mining with me?") are understood by rule, so a small model can't mistake them for something else. How it answers, and whether it wants to, is still up to it.
+  - "Get me X" is a hand-over when it carries enough, else it fetches it. "Go mining with me" means together: it goes along and digs or chops beside you.
+  - Anything with more in it ("follow me and bring a pickaxe") goes to the model.
+- **One conversation at a time:** what you write while it is still working out an answer is read together afterwards, instead of getting answers that are two lines late.
 - **Out of sight:** asked to come, follow or bring something by someone it can't see, it goes to where it last saw them. If it doesn't know, it asks, and takes "im at 120 64 -30" or "at the village" as the answer (coordinates only if it knows about F3). "nvm" calls it off; after five minutes without an answer it lets it go and says so.
 - **In danger** (fighting, almost dead, just hit, something hostile right next to it):
   - Messages are cut to a few words and typed in under a second ("hey whats up").

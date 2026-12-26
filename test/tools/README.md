@@ -16,7 +16,7 @@ These tools are for **live** checks against a local test server.
 | `test-player.js` | A second player, "Tester", with modes `idle`, `sneak`, `dig`, `chat`, `chase` and `say` (`LINES="yo|@walk 20|1v1 me"`, `GAP` in ms between lines). |
 | `harness.js` | Drives the real Agent through the scenarios `typing`, `sight`, `hearing`, `nametags`, `fall` (`LEVEL=mediocre` etc.), `startle`, `place`, `craft`, `flee`, `hide` (`METHOD=burrow` etc.), `scaffold` (`CASE=`), `stations`, `camera`, `dig`, `mind` (`LEVEL=`), `mine` (`WAY=`, `LAYOUT=`, `ORE=`, `MINUTES=`, `COUNT=`, `BACK=1`, `TIMES=1`, `TRAPDOORS=1`), `cave` (server with `stone`; `WATER=wade\|dive\|none`, `DROP=1`, `LEAD=1` leads a second player out, `CTRACE=1` prints every tick) and `zoo` (`MOBS=zombie,cow`, `WAIT=90`). Tick-by-tick traces: `HTRACE=1` (hide), `FTRACE=1` (flee), `TRACE=<label>` / `TRACE2=<label>` (camera). |
 | `cave.js` | The cave both `harness.js cave` and `vanilla.js cave` dig: stairs, a corner, a ladder shaft, water in the floor, a room. |
-| `vanilla.js` | The real Agent on Mojang's own server, checked against the server's data instead of the bot's word: chests, signs, crafting, furnace, bed, cave, swimming, doors, fights, hiding, farming, riding, portal, enchanting, brewing, trading, leading someone out. See below. |
+| `vanilla.js` | The real Agent on Mojang's own server, checked against the server's data instead of the bot's word: chests, signs, crafting, furnace, bed, cave, swimming, doors, fights, hunting animals that run (`hunt`), hiding, farming, riding, portal, enchanting, brewing, trading, leading someone out. See below. |
 
 ## Running a scenario
 

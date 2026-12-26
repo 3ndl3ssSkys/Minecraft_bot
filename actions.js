@@ -254,8 +254,27 @@ function describeMissing (bot, itemDef, name) {
 // You can walk through these, but somebody put them there: that spot is taken (a sign got written over that way).
 const PUT_THERE = /_sign$|torch$|_banner$|rail$|_button$|^lever$|redstone_wire|repeater|comparator|_pressure_plate$|_carpet$|tripwire|^(wheat|carrots|potatoes|beetroots|melon_stem|pumpkin_stem|attached_\w+_stem|sugar_cane|nether_wart|torchflower_crop|pitcher_crop|sweet_berry_bush|\w+_sapling|nether_portal|end_portal)$/
 
-/** Put a block from the inventory on the ground right next to us. */
-async function placeNearby (ctx, itemName) {
+/** Cells within a few blocks where it can stand with free ground beside it, nearest first (not the one it is in). */
+function roomNear (bot, radius = 7) {
+  const base = bot.entity.position.floored()
+  const open = (p) => { const b = bot.blockAt(p); return Boolean(b && b.boundingBox === 'empty' && !/water|lava|fire/.test(b.name)) }
+  const stand = (p) => open(p) && open(p.offset(0, 1, 0)) && bot.blockAt(p.offset(0, -1, 0))?.boundingBox === 'block'
+  const out = []
+  for (let dx = -radius; dx <= radius; dx++) {
+    for (let dz = -radius; dz <= radius; dz++) {
+      for (let dy = -3; dy <= 4; dy++) {
+        const d = Math.hypot(dx, dy * 1.5, dz)
+        const p = base.offset(dx, dy, dz)
+        if (d < 1.5 || d > radius + 2 || !stand(p)) continue
+        if ([[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([x, z]) => stand(p.offset(x, 0, z))).length >= 2) out.push({ x: p.x, y: p.y, z: p.z, d })
+      }
+    }
+  }
+  return out.sort((a, b) => a.d - b.d)
+}
+
+/** One go at putting it down around where it stands. → { at } or { tries, err } */
+async function putDown (ctx, itemName) {
   const { bot } = ctx
   if (!findInventoryItem(bot, itemName)) throw new ActionError('MISSING_ITEM', `No "${itemName}" in inventory.`)
   const base = bot.entity.position.floored()
@@ -285,7 +304,7 @@ async function placeNearby (ctx, itemName) {
       lastErr = err
     }
     for (let i = 0; i < 10; i++) { // the block update can arrive a few ticks later
-      if (bot.blockAt(p)?.name === item.name) return p
+      if (bot.blockAt(p)?.name === item.name) return { at: p }
       await sleep(100)
     }
     if (++tries >= 3) break
@@ -296,8 +315,30 @@ async function placeNearby (ctx, itemName) {
     const item = p && findInventoryItem(bot, itemName)
     if (item) {
       await placeAt(ctx, p, item).catch((err) => { if (err.code === 'ABORTED') throw err; lastErr = err })
-      for (let i = 0; i < 10; i++) { if (bot.blockAt(p)?.name === item.name) return p; await sleep(100) }
+      for (let i = 0; i < 10; i++) { if (bot.blockAt(p)?.name === item.name) return { at: p }; await sleep(100) }
     }
+  }
+  return { tries, err: lastErr }
+}
+
+/** Put a block from the inventory on the ground right next to us. */
+async function placeNearby (ctx, itemName) {
+  const { bot } = ctx
+  // Still coming down from the block it just dug away: the cells around it aren't the ones it will stand between.
+  for (let i = 0; i < 20 && bot.entity.onGround === false && !bot.entity.isInWater; i++) await sleep(50)
+  const first = await putDown(ctx, itemName)
+  if (first.at) return first.at
+  let lastErr = first.err
+  // No room here at all: a few steps to where there is some, not a walk across the country.
+  for (const cell of roomNear(bot).slice(0, first.tries ? 1 : 2)) {
+    throwIfAborted(ctx.signal)
+    try { await gotoGoal(ctx, new goals.GoalBlock(cell.x, cell.y, cell.z), { timeoutMs: 8000, label: 'a spot with room' }) } catch (err) {
+      if (err.code === 'ABORTED') throw err
+      continue
+    }
+    const r = await putDown(ctx, itemName)
+    if (r.at) return r.at
+    lastErr = r.err || lastErr
   }
   const left = inventorySummary(bot)[normalizeName(itemName)] || 0
   throw new ActionError('PLACE_FAILED', `Couldn't put the ${itemName.replace(/_/g, ' ')} down here${lastErr ? ` (${lastErr.message})` : ''}. You still carry ${left}: don't make another. Move to open, flat ground (or somewhere you're allowed to build) and try again.`)
@@ -2864,6 +2905,8 @@ require('./household').install(ACTIONS, { argString, ActionError, sleep, gotoGoa
 require('./tech').install(ACTIONS, { argNumber, argString, ActionError, sleep, gotoGoal, goals, placeAt, digWithAbort, findInventoryItem, throwIfAborted }, SHORT)
 
 module.exports = {
+  roomNear,
+  placeNearby,
   ACTIONS,
   SHORT,
   returnGrid,

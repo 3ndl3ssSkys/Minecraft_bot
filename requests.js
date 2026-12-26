@@ -240,4 +240,68 @@ function isQuestion (text) {
   return ASKING.test(t) && !WANTS.test(t)
 }
 
-module.exports = { isQuestion, planFor, wayFor, wayOrder, pickPrompt, checkPick, missing, fillIn, QUESTION }
+// ---- plain orders --------------------------------------------------------------------------------------------------
+// "thanks, follow me", "can you get me some wood", "come here pls". A small model read the first one as "get wood",
+// because that was what the talk had been about a minute earlier. When the whole line is an order there is nothing to
+// interpret; anything with a word more than that stays the model's to read.
+const LEAD = /^(?:(?:hey|yo|hi|hello|oi|ok|okay|alright|thanks|thank you|ty|cool|nice|great|perfect|good|yes|yeah|sure|please|now|and|then|so|well|just|bro|dude|man|buddy|also|oh|wait|actually)\b[ ,.!]*)+/
+const TAIL = /(?:[ ,.!?]*\b(?:please|now|then|real quick|right now|quickly|quick|for me|for us|for a (?:sec|second|bit|minute|min|moment|while)|bro|dude|man|buddy|thanks|thank you|if you can|when you can|when you have time|if you do not mind|again|too|instead)\b)*[ .!?]*$/
+const ASK = /^(?:(?:can|could|would|will) you (?:please |just |maybe )?|i (?:need|want) you to |(?:do you )?mind |go and |go |please )/
+const COUNTS = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, dozen: 12 }
+const QTY = '(?:(?<stack>(?:a |one )?(?:full )?stack of)|(?<n>\\d{1,3}|an?|one|two|three|four|five|six|seven|eight|nine|ten)|(?<some>some more|some|more|a few|few|a couple(?: of)?|a bunch of|a lot of|lots of|any|your|the))'
+const HANDING = new RegExp(`^(?<verb>give|hand|toss|throw|pass|lend|spare|get|grab|fetch|bring|find)(?: me| us)(?: ${QTY})? (?<thing>[a-z ]{3,40})$`)
+const GETTING = new RegExp(`^(?<verb>get|grab|fetch|find|gather|collect|chop|cut|mine|harvest)(?: down)?(?: ${QTY})? (?<thing>[a-z ]{3,40})$`)
+
+/** How many "some" is. */
+function someOf (item) {
+  if (/_log$/.test(item)) return 8
+  if (/_planks$|cobble|stone$|^dirt$|^sand$|gravel|torch|arrow|_wool$|glass/.test(item)) return 16
+  if (/_(sword|pickaxe|axe|shovel|hoe|helmet|chestplate|leggings|boots|bed|boat|bucket)$|^(bucket|shield|bow|crossbow|crafting_table|furnace|chest|shears|flint_and_steel|fishing_rod)$/.test(item)) return 1
+  return /ingot|^raw_|diamond|emerald|obsidian|ender_pearl|golden_apple/.test(item) ? 3 : 5
+}
+
+// What people call things, where it isn't the item's own name.
+const CALLED = { wood: 'oak_log', log: 'oak_log', plank: 'oak_planks', stone: 'cobblestone', cobble: 'cobblestone', iron: 'iron_ingot', gold: 'gold_ingot', copper: 'copper_ingot', wool: 'white_wool', bed: 'white_bed', boat: 'oak_boat', sapling: 'oak_sapling', seed: 'wheat_seeds', meat: 'cooked_beef', redstone: 'redstone', lapis: 'lapis_lazuli', netherite: 'netherite_ingot' }
+
+/** The item a phrase names, when the phrase is nothing more than that ("oak planks", "torches"), or null. */
+function thingNamed (phrase, registry) {
+  const items = registry?.itemsByName || {}
+  const p = String(phrase || '').toLowerCase().trim().replace(/[ -]+/g, '_')
+  for (const w of [p, p.replace(/s$/, ''), p.replace(/es$/, ''), p.replace(/ves$/, 'f'), `${p}s`]) {
+    if (CALLED[w] && items[CALLED[w]]) return CALLED[w]
+    if (items[w]) return w
+  }
+  return null
+}
+
+/**
+ * A line that is nothing but an order: { kind, description, item, count, target, effort, risk, handing } or null.
+ * text is slang.plain text. names: what the bot is called; findItem(phrase) → an item name when the phrase is exactly
+ * a thing ("oak planks"), else null.
+ */
+function clearOrder (text, { names = [], findItem = () => null } = {}) {
+  let t = String(text || '').toLowerCase().replace(/['’]/g, '').replace(/\s+/g, ' ').trim()
+  for (const n of names.filter(Boolean)) t = t.replace(new RegExp(`(?:^|[ ,]+)@?${String(n).toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=$|[ ,.!?])[ ,]*`, 'g'), ' ').trim()
+  if (!t || t.split(' ').length > 14 || /\b(?:do not|not|never|stop|no|did|was|if i|when i|or)\b/.test(t)) return null
+  t = t.replace(LEAD, '').replace(TAIL, '')
+  for (let i = 0; i < 2; i++) t = t.replace(ASK, '')
+  t = t.replace(LEAD, '').trim()
+  const order = (kind, description, more = {}) => ({ kind, description, item: '', count: 0, target: '', effort: 'small', risk: 'none', ...more })
+  if (/^(?:follow|come with|walk with|stick with|stay with|tag along with|following) (?:me|us)$|^(?:come|tag) along$/.test(t)) return order('follow', 'follow you')
+  if (/^(?:come|get|walk|run|head|coming)(?: right)?(?: back)?(?: on)?(?: over)?(?: right)? (?:here|to me|to us|to where i am)$|^come(?: on)? over$|^come$/.test(t)) return order('come', 'come over to them')
+  t = t.replace(/^(?:(?:can|could|may) i (?:please )?(?:have|get|borrow)|i (?:need|want|would like)) (?!you\b|to\b)/, 'give me ')
+  // An invitation to do something together: going along is the answer, not going off alone.
+  const joint = t.match(/^(?:(?:do )?you want to |want to |lets? |let us |should we |shall we |how about we |we should )?(?:go |come )?(mining|caving|exploring|fishing|hunting|adventuring|on an adventure)(?: (?:with (?:me|us)|together))$/)
+  if (joint) return order('follow', `go ${joint[1]} with them`, { effort: 'medium', risk: 'low', together: joint[1] })
+  const m = t.match(HANDING) || t.match(GETTING)
+  if (!m) return null
+  const g = m.groups
+  const item = findItem(g.thing.trim())
+  if (!item) return null
+  const count = g.stack ? 64 : g.n ? Number(g.n) || COUNTS[g.n] || 1 : someOf(item)
+  // "a wood", "a dirt" is a slip for "some".
+  const n = /^an?$/.test(g.n || '') && /_log$|^dirt$|^sand$|cobblestone/.test(item) ? someOf(item) : count
+  return order(/^(?:give|hand|toss|throw|pass|lend|spare)$/.test(g.verb) ? 'give_item' : 'gather', `get ${n} ${item.replace(/_/g, ' ')}${/ (?:me|us)\b/.test(m[0]) ? ' for them' : ''}`, { item, count: n, handing: / (?:me|us)\b/.test(m[0]) })
+}
+
+module.exports = { clearOrder, thingNamed, isQuestion, planFor, wayFor, wayOrder, pickPrompt, checkPick, missing, fillIn, QUESTION }

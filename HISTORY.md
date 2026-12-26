@@ -1873,6 +1873,43 @@ That is 8 of 14 runs, and no deaths since the gravel was fixed. Seen once and no
 - Cave passages flooded to the ceiling: it doesn't find those by itself and digs round them.
 - The End, a stronghold, a real raid, a manhunt or duel with real people, a plugin server, Bedrock.
 
+## 60. A first session, played through before the user plays theirs
+
+The user: "anything else you could improve on and fix? I still haven't tested anything yet."
+
+So the first session was played for them on the cloud machine: a fresh clone, `npm install`, `npm run setup`, a natural 26.1 world on Mojang's server, the real `qwen3:4b-instruct`, and a stand-in friend (owner, name EndlessSkys) who chats while it gets its first tools. Install and setup worked as written (18 s). The conversation and two moments of play did not.
+
+### What went wrong and what it is now
+
+| Seen | Why | Now |
+| --- | --- | --- |
+| "thanks, follow me" → it handed over a log | the small model read the line in the light of the request before it | a line that is nothing but an order is read by rule (`requests.clearOrder`): follow, come, give me / get me N of a thing, mine N of a thing, go mining with me |
+| "can you get me some wood" → it crafted planks | the model picked item and kind | the same rule; "wood" is whatever wood it carries or sees; it hands over what it has, else fetches it |
+| "do you wanna go mining with me?" → it dug a mine by itself | a rule for owners' directions saw "go mining" | goes along for a few minutes and digs or chops beside you when you do (`task.together`, `Agent.workBeside`) |
+| "how do i find diamonds", "did you find any iron" → would have started digging (owners) | the same rule | questions, "im gonna ..." and invitations are not directions |
+| "where did you put your crafting table?" → a made-up place | it carried the table, and nothing in its facts said so | the facts name the thing asked about: on it, in its chests, standing where (`chatcontext.thingFacts`); a made-up place for something in its pockets is caught before it is sent |
+| Answers two or three lines behind | each line started its own reading and they queued up | one conversation at a time: lines that arrive while it works out an answer are read together afterwards; a plain order gets through at once |
+| "how do i find diamonds" from its owner → silence | every "how do i" started a walkthrough; the model's plan ran into the answer limit, came back unreadable, and nothing was said | a lesson is for what can be shown (make, build, smelt, place, "show me how", "how does this work"); other questions get an answer in words; a lesson that comes to nothing does too |
+| The lesson itself: made-up coordinates, 60 s | long steps with positions, no facts about the thing | 2 to 4 short steps from the game's own recipe data; only shows what it can make right then: 23 s on the same slow machine, "6 planks and 1 iron ingot" |
+| "how did you do that", "show me your base" → a lesson | a loose rule | they are ordinary questions |
+| "got it!" about a sheep, right after a request | a kill reaction that reads like a yes | other words, and none while someone waits for an answer |
+| A cow ran off: 20 s, 4 hits | the fight loop let it come closer, as with a zombie; every new route began with a stop | an animal is run down in a straight line where the ground allows it, hits only with the crosshair on it: cow 6–7 s with a wooden pickaxe, sheep 6–7 s with fists, pig 2–5 s, chicken 3–4 s |
+| The table "couldn't be put down" in its narrow dig, then a 123-block walk to some trees | no free spot beside it; that failure counted against every other place too | waits until it has landed, makes room, else steps to the nearest place with room (`actions.roomNear`); a refused spot no longer counts after a walk |
+
+**Pace:** the user said ordinary requests may take their time (§56), so the human delay before an answer stays. What changed is that a plain order no longer waits for a model to say what it means.
+
+**An old save:** a `brain.json` made by the version from before §52 loads in this one, with the old level name turned into `elite`.
+
+**With the real model after the fixes:** wood handed over; "i have my crafting table with me"; follow; along to the mine; "got 14 iron ingots in my chest"; "go deep in the deepslate layer, around y -59. mine in branches, not straight down. need iron pickaxe".
+
+**Tests:** `test/orders.test.js` is new, `test/voice.test.js` covers lessons, `test/tools/vanilla.js` has `hunt`. All 79 unit files pass; on the real server these were run again: hunt, fight, craft, stone, labels, bed, gap, hide, chest, stash, smelt, cave, wear, forget, gear, tree. `tree` failed once while the unit tests ran beside it: the check took a server too busy to answer for "none". It asks again now, and passed three times since.
+
+### Not checked
+
+- The refused table was not met again: natural spots gave a stone pickaxe both before and after the change (3 and 2 tries); the walk to a roomier spot is covered by a unit test only.
+- Mining beside a real player.
+- Everything §59 lists as not checked, above all the user's own PC.
+
 ## Where it stands now
 
 **Next for the user:**

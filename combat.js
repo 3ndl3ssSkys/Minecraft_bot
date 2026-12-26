@@ -70,6 +70,47 @@ function keepOff (entity, prof) {
   return Math.min(2.8, bodyReach(entity) + 0.45 + 0.65 * (prof.skill ?? 1))
 }
 
+/** Dinner: animals that never hit back, only bolt. */
+const isPrey = (entity) => entity?.type !== 'player' && THREAT_MOBS[entity?.name]?.aggro === 'passive'
+
+const NOT_THROUGH = /lava|fire|water|cactus|berry|powder_snow|cobweb|portal/
+const NOT_ON = /lava|magma|campfire|cactus/
+
+/**
+ * Open ground between it and someone running from it: can it simply hold sprint at them? Three lines as wide as the
+ * body, steps of one up or down allowed. → { jump: a step up right ahead } or null (then a route is planned).
+ */
+function straightTo (bot, to) {
+  const p = bot.entity.position
+  const dx = to.x - p.x
+  const dz = to.z - p.z
+  const len = Math.hypot(dx, dz)
+  if (len < 0.5) return { jump: false }
+  const at = (x, y, z) => { try { return bot.blockAt(new Vec3(Math.floor(x), y, Math.floor(z)), false) } catch { return null } }
+  const solid = (b) => b?.boundingBox === 'block'
+  let jump = false
+  for (const side of [0, 0.28, -0.28]) {
+    let y = Math.floor(p.y + 0.01)
+    for (let step = 0.4; step < len; step += 0.4) {
+      const x = p.x + dx / len * step - dz / len * side
+      const z = p.z + dz / len * step + dx / len * side
+      const feet = at(x, y, z)
+      if (!feet) return null
+      if (solid(feet)) {
+        if (solid(at(x, y + 1, z)) || solid(at(x, y + 2, z))) return null
+        if (step <= 1.6) jump = true
+        y++
+      } else if (!solid(at(x, y - 1, z))) {
+        y--
+        if (!solid(at(x, y - 1, z))) return null // a real drop: not at a run
+      }
+      const here = at(x, y, z)
+      if (solid(at(x, y + 1, z)) || NOT_THROUGH.test(here?.name || '') || NOT_ON.test(at(x, y - 1, z)?.name || '')) return null
+    }
+  }
+  return { jump }
+}
+
 /** Can it walk backwards here (away from `from`)? Floor, no wall, nothing nasty for the next block and a half. */
 function roomBehind (bot, from) {
   const p = bot.entity.position
@@ -362,8 +403,12 @@ async function fight (ctx, entity, style, maxSeconds) {
   const tactics = can('mobTactics') ? { ...known, splits: known.splits && can('splitChase') } : { player: known.player, flee: known.flee }
   const used = { potions: 0, gaps: 0, totems: 0, pearls: 0, arrows: 0, smashes: 0, webs: 0, axeBreaks: 0, jabs: 0, charges: 0 }
   // Zombies, spiders and the like have to touch it: a practised fighter doesn't let them.
-  const keep = tactics.player || tactics.ranged || tactics.rush || tactics.waitForSwoop || tactics.splits ? 0 : keepOff(entity, prof)
+  const keep = isPrey(entity) || tactics.player || tactics.ranged || tactics.rush || tactics.waitForSwoop || tactics.splits ? 0 : keepOff(entity, prof)
   if (tactics.flee) return { outcome: 'fled', hitsLanded: 0, hitsTaken: 0, healthLost: 0, durationMs: 0, used }
+
+  // An animal is no fight: nothing to dodge or block, only something quick to keep up with.
+  const prey = isPrey(entity)
+  if (prey) style = { ...style, strafe: false, crit: false, shield: false, backOff: false, wtap: false }
 
   let target = entity
   // Trying a spear out (spear.Practice): it fights with it while the fight is safe, and puts it away when it isn't.
@@ -671,6 +716,10 @@ async function fight (ctx, entity, style, maxSeconds) {
       }
 
       // --- Movement.
+      // Someone who runs is run down: sprint held straight at them while the ground allows it. A planned route stops
+      // and starts too much to catch anything.
+      const lane = (prey || tactics.player) && d > 1.2 && d < 9 && now >= s.backOffUntil && !bot.entity.isInWater ? straightTo(bot, target.position) : null
+      if (s.hop) { s.hop = false; bot.setControlState('jump', false) }
       if (now < s.backOffUntil) {
         lowerShield()
         if (bot.pathfinder.goal) bot.pathfinder.setGoal(null)
@@ -686,6 +735,15 @@ async function fight (ctx, entity, style, maxSeconds) {
         await bot.lookAt(eye(), true)
         setStrafe(null)
         for (const c of ['forward', 'back', 'sprint']) bot.setControlState(c, false)
+      } else if (d > 3.4 && lane) {
+        lowerShield()
+        setStrafe(null)
+        if (bot.pathfinder.goal) bot.pathfinder.setGoal(null)
+        await bot.lookAt(eye(), true)
+        bot.setControlState('back', false)
+        bot.setControlState('forward', true)
+        bot.setControlState('sprint', true)
+        if (lane.jump && bot.entity.onGround) { s.hop = true; bot.setControlState('jump', true) }
       } else if (d > 3.4) {
         lowerShield()
         setStrafe(null)
@@ -704,10 +762,11 @@ async function fight (ctx, entity, style, maxSeconds) {
         s.wasD = d
         const tooClose = Boolean(keep) && (d < keep - 0.3 || (d < keep && !soon())) && roomBehind(bot, target.position)
         bot.setControlState('back', tooClose)
-        const wantForward = now >= s.wtapUntil && !tactics.waitForSwoop && (keep ? d > (coming ? 3.15 : 2.9) && soon() : d > 2.2)
+        const wantForward = now >= s.wtapUntil && !tactics.waitForSwoop && (keep ? d > (coming ? 3.15 : 2.9) && soon() : d > (prey ? 1.3 : 2.2))
         bot.setControlState('forward', Boolean(wantForward || tactics.rush))
         // A critical hit only counts when it isn't sprinting: the sprint key comes up for the jump and the swing.
         bot.setControlState('sprint', Boolean(wantForward || tactics.rush) && !s.jumping)
+        if (prey && lane?.jump && bot.entity.onGround) { s.hop = true; bot.setControlState('jump', true) }
         if (style.strafe && can('strafe') && !tactics.rush) {
           setStrafe(strafeStep(s, now, prof.skill, Math.random, 1, prof.like))
         } else {
@@ -750,7 +809,13 @@ async function fight (ctx, entity, style, maxSeconds) {
             s.jumping = false
             bot.setControlState('jump', false)
             lowerShield()
-            if (d <= 3.2) {
+            // A click counts when the crosshair is on them. Who knows that waits the moment it takes; others just click.
+            s.patient ??= Math.random() < prof.skill
+            s.readyAt ||= now
+            const offIt = s.patient && now - s.readyAt < 900 && d > 1 && aimedNow(bot, target) === false
+            if (d <= 3.4 && !offIt) {
+              s.patient = null
+              s.readyAt = 0
               if (Math.random() < prof.missChance) bot.swingArm('right') // a flailing miss
               else bot.attack(target)
               s.lastAttack = now
@@ -775,6 +840,13 @@ async function fight (ctx, entity, style, maxSeconds) {
   }
   log?.debug?.(`fight used: ${JSON.stringify(used)}`)
   return { outcome, hitsLanded: s.hitsLanded, hitsTaken: s.hitsTaken, healthLost: Math.max(0, Math.round(startHealth - bot.health)), durationMs: Date.now() - started, used, spear: used.jabs || used.charges ? { jabs: used.jabs, hits: s.jabHits, charges: used.charges, practised: practice.on || practice.putAway, putAway: practice.putAway, broken: s.stabBroken } : null, resets: s.resets, pushedLow: s.pushedLow > 0, feints: s.feints || 0, fledWhy: s.fledWhy || '' }
+}
+
+/** Is the crosshair on them, within reach? null when the client layer isn't there to say. */
+function aimedNow (bot, target) {
+  const e = bot.entity
+  if (!bot._vanilla?.aimedAt || !e?.position) return null
+  return bot._vanilla.aimedAt(e.position.offset(0, Number.isFinite(e.eyeHeight) ? e.eyeHeight : 1.62, 0), e.yaw, e.pitch, target, 3)
 }
 
 /** Healing, totems and golden apples. Returns true if it spent time using something. */
@@ -1153,9 +1225,12 @@ function describeKit (bot) {
   if (k.pearl) parts.push(`${k.pearl.count} pearls`)
   const pots = [...Object.keys(k.drink).map((p) => `${p} potion`), ...Object.keys(k.splash).map((p) => `splash ${p}`)]
   if (pots.length) parts.push(pots.join(', '))
+  if (!parts.length && k.tool) parts.push(`only a ${k.tool.name}`)
   return parts.join(', ') || 'nothing but fists'
 }
 
 module.exports = {
+  isPrey,
+  straightTo,
   fight, shoot, canSee, readKit, describeKit, armorCut, availableStyles, gearPower, ownPower, opponentPower, boldness, attackCooldown, potionType, hasEffect, isBlocking, solveAim,
   throwItem, consume, douse, pearlEscape, hold, isOnFire, PROJECTILES, UNDEAD, MOB_TACTICS, ActionError, strafeStep, critShare, resets, keepOff, roomBehind, bodyReach }

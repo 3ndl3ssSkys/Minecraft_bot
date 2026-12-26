@@ -41,10 +41,23 @@ const agent = {
   // --- "show me how" → explain while doing it ---
   assert.ok(SHOW_ME.test('show me how to make a furnace'))
   assert.ok(SHOW_ME.test('how do i make a piston door'))
+  for (const t of ['how does this work', 'explain redstone', 'teach me to bridge', 'show me a cobble generator']) assert.ok(SHOW_ME.test(t), t)
+  for (const t of ['how did you do that', 'show me your base', 'show me where the village is', 'explain yourself', 'how do you like it', 'how would i know', 'how is it going', 'how do i find diamonds', 'how can i get a trident']) assert.ok(!SHOW_ME.test(t), t)
   assert.ok(!SHOW_ME.test('come here'))
   v.heard('TheBestWanderer show me how to make a furnace')
   assert.equal(queued.at(-1).name, 'explainAndShow')
   assert.match(queued.at(-1).args.topic, /furnace/)
+
+  // --- the short form of a step, and only showing what can be shown ---
+  const { readDo, canShow } = require(path.join(__dirname, '..', 'explain.js'))
+  assert.deepEqual(readDo('craftItem oak planks'), { name: 'craftItem', args: { itemName: 'oak_planks' } })
+  assert.deepEqual(readDo('placeTorch'), { name: 'placeTorch', args: {} })
+  for (const t of ['', 'nothing', 'moveToBlock 24 32 26', 'craftItem']) assert.equal(readDo(t), null, t)
+  const has = { registry: { itemsByName: { shield: { id: 1, name: 'shield' }, stick: { id: 2, name: 'stick' } } }, recipesFor: (id) => (id === 2 ? [{}] : []) }
+  const step = (itemName, say) => ({ say, action: { name: 'craftItem', args: { itemName } } })
+  assert.equal(canShow(has, step('shield', 'six planks and an iron ingot'), 'how do i make a shield'), false, 'no iron: just words')
+  assert.equal(canShow(has, step('stick', 'six planks and an iron ingot'), 'how do i make a shield'), false, 'sticks have nothing to do with it')
+  assert.equal(canShow(has, step('stick', 'two sticks first'), 'how do i make a pickaxe'), true)
 
   // --- speaking: one line at a time, waits for the page (or a time estimate) ---
   events.length = 0

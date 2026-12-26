@@ -288,7 +288,7 @@ const DEFAULT_CONFIG = {
       lowHealth: { enabled: true, chance: 1, cooldownSec: 60, threshold: 8, style: 'llm', templates: ['need to heal up...'] },
       hungry: { enabled: true, chance: 0.6, cooldownSec: 120, threshold: 6, style: 'template', templates: ["i'm starving", 'need food...'] },
       playerDied: { enabled: true, chance: 0.8, cooldownSec: 20, style: 'llm', templates: ['rip {player}', 'F'] },
-      killedMob: { enabled: true, chance: 0.3, cooldownSec: 30, style: 'template', templates: ['got it!', 'take that {mob}'] },
+      killedMob: { enabled: true, chance: 0.3, cooldownSec: 30, style: 'template', templates: ['take that {mob}', 'one {mob} less'] },
       hostileNearby: { enabled: true, chance: 0.4, cooldownSec: 90, style: 'template', templates: ['uh oh, {mob}', 'is that a {mob}?'] },
       toolBroke: { enabled: true, chance: 0.7, cooldownSec: 30, style: 'template', templates: ['aw my {item} broke'] },
       nightfall: { enabled: true, chance: 0.6, cooldownSec: 600, style: 'llm', templates: ["it's getting dark..."] },
@@ -2237,7 +2237,9 @@ class ChatResponder {
     // Its owner asks "show me how...": explain it step by step while doing it (explain.js).
     const isOwnerHere = this.agent.social.role(username) === 'owner'
     if (isOwnerHere && SHOW_ME.test(message) && this.isAddressed(username, message, whisper) && this.agent.executor?.availableTools().includes('explainAndShow')) {
-      this.agent.brain.queueAction({ name: 'explainAndShow', args: { topic: message } }, `${username} asked me to explain: ${message}`)
+      this.lookAtSpeaker(username)
+      memory.lastTalkedWith.set(username, Date.now())
+      this.agent.brain.queueAction({ name: 'explainAndShow', args: { topic: message, playerName: username } }, `${username} asked me to explain: ${message}`)
       this.agent.executor.abort('explaining something', { quiet: true })
       return
     }
@@ -2443,8 +2445,65 @@ class ChatResponder {
     if (bot.pathfinder?.isMoving?.() || HEAD_FREE.has(c)) Promise.resolve(bot._human?.glance?.(entity, 1000)).catch(() => {})
   }
 
+  /**
+   * Answer what has been said. One conversation at a time: while a reply is being worked out (seconds, on a small
+   * card), new lines wait and are read together afterwards, instead of each getting an answer that is two lines late.
+   * A line that is nothing but an order doesn't wait for that (plainOrder). Everyone is answered in turn.
+   */
   async flush () {
-    const batch = this.pending.splice(0)
+    if (!this.pending.length) return
+    const speaker = this.pending[0].username
+    const theirs = this.pending.filter((b) => b.username === speaker)
+    if (this.reading && !this.plainOrder(speaker, this.plain(theirs.map((b) => b.message).join(' ')))) return // picked up below
+    this.pending = this.pending.filter((b) => b.username !== speaker)
+    const first = !this.reading
+    if (first) this.reading = true
+    try { await this.answerBatch(theirs) } finally {
+      if (first) this.reading = false
+      if (first && this.pending.length) setTimeout(() => this.flush().catch((err) => this.agent.log.warn(`Reply failed: ${err.message}`)), 50)
+    }
+  }
+
+  /**
+   * "thanks, follow me", "can you get me some wood", "wanna go mining with me": a line that is only an order, as a
+   * request (requests.clearOrder), or null. "Get me wood" becomes a hand-over when it carries enough, else fetching it.
+   */
+  plainOrder (speaker, plain) {
+    const agent = this.agent
+    const { bot, personality, tasks, social } = agent
+    if (!bot?.registry || this.isEnemy(speaker)) return null
+    const names = [bot.username, personality?.name, ...(personality?.nicknames || [])]
+    const o = requests.clearOrder(plain, { names, findItem: (p) => requests.thingNamed(p, bot.registry) })
+    if (!o) return null
+    if (o.item === 'oak_log') { // "wood" is whatever wood there is
+      const inv = bot.inventory?.items?.() || []
+      const carried = inv.filter((i) => /_(log|stem)$/.test(i.name)).sort((a, b) => b.count - a.count)[0]?.name
+      const near = Object.keys(agent.perception?.latest?.nearbyBlocks || {}).find((n) => /_log$/.test(n))
+      if (!/\boak\b/.test(plain)) o.item = carried && tasks.countItem(carried) >= o.count ? carried : near || carried || o.item
+    }
+    if (o.kind === 'gather' && !o.handing && ['owner', 'admin'].includes(social.role(speaker))) return instructionFromText(plain) || o
+    if (o.handing) {
+      const have = tasks.countItem(o.item)
+      const easy = /_(log|stem|planks|wool|sapling)$|^(cobblestone|stone|dirt|sand|gravel|stick|torch|coal|wheat_seeds)$/.test(o.item)
+      o.kind = have >= o.count ? 'give_item' : easy || o.kind === 'gather' ? 'gather' : 'give_item'
+    }
+    return o
+  }
+
+  /** Carry out a direction the code understands by itself, or say it is already on it. */
+  async direct (speaker, order, { whisper, message, dangerNote, raw = {} }) {
+    const { tasks } = this.agent
+    const cur = tasks.active()
+    if (order.plan && cur?.plan && cur.from === speaker && cur.plan.name === order.plan.name) {
+      // More detail on what it is already doing ("staircase instead", "look for iron while you're at it").
+      if (order.item && order.item !== cur.item) Object.assign(cur, { item: order.item, plan: order.plan, description: order.description, startCount: tasks.countItem(order.item) })
+      cur.lastProgressAt = Date.now()
+      return this.sayNaturally(speaker, `${speaker} said: "${message}". You're already on it (${cur.description}) and you'll do it that way. Say ok briefly, in character.`, whisper)
+    }
+    return this.handleRequest(speaker, { ...raw, ...order }, { whisper, message, dangerNote })
+  }
+
+  async answerBatch (batch) {
     if (batch.length === 0) return
     const agent = this.agent
     const { bot, memory, personality, social, emotions, tasks } = agent
@@ -2482,6 +2541,16 @@ class ChatResponder {
     if (await agent.together?.hear(speaker, plain, { whisper, message: said.join(' ') })) {
       memory.lastTalkedWith.set(speaker, Date.now())
       return
+    }
+    // Nothing but an order: the words are the whole meaning, and a small model gets them wrong when the talk before
+    // was about something else ("thanks, follow me" → "get wood").
+    const order = this.plainOrder(speaker, plain)
+    if (order) {
+      agent.log.info(`"${said.join(' ')}" is a plain order: ${order.description}.`)
+      social.onChatAnalysis(speaker, { playerIntent: 'request', playerEmotion: 'neutral', trustImpact: /\b(?:please|thanks|thank you)\b/.test(plain) ? 1 : 0, likeImpact: 0 })
+      memory.lastTalkedWith.set(speaker, Date.now())
+      this.noteConversation(speaker)
+      return this.direct(speaker, order, { whisper, message: said.join(' '), dangerNote })
     }
     // A question worth a thought gets one: the bigger model, and a "hmm" when that takes a while.
     const pace = this.cfg.pace === false ? null : slang.paceOf(said.join(' '), { normal: this.cfg.replyDelayMs })
@@ -2561,17 +2630,11 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
     memory.lastTalkedWith.set(speaker, Date.now())
     this.noteConversation(speaker)
     // Directions the code can carry out itself ("mine down", "look for iron"): never lost to a misread.
-    const instruction = inCharge && !out.rule?.made ? instructionFromText(text) || instructionFromText(plain) : null
-    if (instruction) {
-      const cur = tasks.active()
-      if (cur?.plan && cur.from === speaker && cur.plan.name === instruction.plan.name) {
-        // More detail on what it is already doing ("staircase instead", "look for iron while you're at it").
-        if (instruction.item && instruction.item !== cur.item) Object.assign(cur, { item: instruction.item, plan: instruction.plan, description: instruction.description, startCount: tasks.countItem(instruction.item) })
-        cur.lastProgressAt = Date.now()
-        return this.sayNaturally(speaker, `${speaker} said: "${text}". You're already on it (${cur.description}) and you'll do it that way. Say ok briefly, in character.`, whisper)
-      }
-      return this.handleRequest(speaker, { ...(out.request || {}), ...instruction }, { whisper, message: text, dangerNote })
-    }
+    const instruction = inCharge && !out.rule?.made ? instructionFromText(plain) : null
+    if (instruction) return this.direct(speaker, instruction, { whisper, message: text, dangerNote, raw: out.request })
+    // Several lines at once, one of them a plain order: that one is what it does, whatever the model made of them all.
+    const among = said.length > 1 ? said.map((l) => this.plainOrder(speaker, this.plain(l))).filter(Boolean).at(-1) : null
+    if (among) return this.direct(speaker, among, { whisper, message: text, dangerNote })
     const recalled = out.remindsOfTask ? tasks.recall(speaker) : null
 
     // The model said "got it" without noting the rule: the words are plain enough.
@@ -2596,7 +2659,7 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
       return this.sayNaturally(speaker, `${speaker} reminded you about "${recalled.description}" — you had completely forgotten. You'll get on it.`, whisper)
     }
     if (out.reply) {
-      if (!enemy) out.reply = await this.grounded(out.reply, { system, user, speaker }) // bluffing an enemy is allowed
+      if (!enemy) out.reply = await this.grounded(out.reply, { system, user, speaker, asked: plain }) // bluffing an enemy is allowed
       if (!out.reply) return
       await agent.chat.send(out.reply, 'reply', { whisperTo: whisper && this.cfg.whisperReplies ? speaker : undefined })
       agent.longMemory?.noteChat(speaker, out.reply, true, speaker)
@@ -2653,14 +2716,14 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
    * A reply that claims things the facts don't back (items it doesn't carry, coordinates it can't know, flying) is
    * written again with the corrections; if the second try still gets it wrong, those sentences are left out.
    */
-  async grounded (reply, { user, speaker }) {
+  async grounded (reply, { user, speaker, asked = '' }) {
     const agent = this.agent
     const { bot, log } = agent
     const view = safe(() => {
       const foods = new Set(Object.keys(bot.registry.foodsByName || {}))
       const inv = agent.perception?.latest?.inventory?.items || {}
       const me = bot.entity.position
-      return { inventory: inv, stored: agent.containers?.stored?.() || {}, foods, coords: agent.coordsKnown() ? { x: me.x, y: me.y, z: me.z } : null, creative: /creative|spectator/.test(bot.game?.gameMode || '') }
+      return { inventory: inv, stored: agent.containers?.stored?.() || {}, placed: agent.standingThings?.() || [], asked, foods, coords: agent.coordsKnown() ? { x: me.x, y: me.y, z: me.z } : null, creative: /creative|spectator/.test(bot.game?.gameMode || '') }
     })
     if (!view) return reply
     const issues = chatcontext.groundingIssues(bot.registry, reply, view)
@@ -3760,6 +3823,8 @@ class EventReactor {
     if (now - (this.cooldowns.get(key) || 0) < (cfg.cooldownSec || 0) * 1000) return
     // Spawn greetings and task hand-overs ("here you go") always get through the global cooldown.
     if (!ALWAYS_REACT.has(type) && now - this.lastReactionAt < config.reactions.globalCooldownSec * 1000) return
+    // Someone is waiting for an answer: "got it" about a sheep right then reads as the answer.
+    if (/^(?:killedMob|itemPickup|blockMined|crafted)$/.test(type) && (agent.responder?.pending?.length || agent.responder?.reading)) return
     if (Math.random() > (cfg.chance ?? 1)) return
     this.cooldowns.set(key, now)
     this.lastReactionAt = now
@@ -3864,6 +3929,10 @@ const INSULT = /\b(idiot|stupid|dumb|moron|shut up|stfu|hate you|useless|trash|g
  */
 function instructionFromText (text) {
   const t = String(text || '').toLowerCase()
+  // Asking ("how do i find diamonds", "did you find any iron"), telling ("im gonna go mine some coal") and inviting
+  // ("go mining with me") are not telling it to go and dig.
+  if (requests.isQuestion(t) || /^(?:(?:hey|yo|ok|okay|oh|so|and|but|well|yeah|yes|no|nah|lol|bro)[ ,]+)*(?:i|im|i'm|ive|i've|we|he|she|they|my|our|there|theres|someone)\b(?! (?:need|want) you)/.test(t)) return null
+  if (/\bwith (?:me|us)\b|\btogether\b|\b(?:get|bring|give|grab|fetch|find) (?:me|us)\b/.test(t)) return null
   const oreWord = t.match(/\b(iron|diamonds?|gold|coal|redstone|lapis|copper|emeralds?)\b/)?.[1]
   const ore = oreWord?.replace(/s$/, '')
   const down = /\b(mine|dig|go|head|tunnel|stair ?case|stairs?)\b[^.!?]*\b(down|deeper|underground|below)\b|\bstair ?case\b|\b(strip|branch) ?min(e|ing)\b|\bgo mining\b/.test(t)
@@ -6047,6 +6116,34 @@ class Agent {
     }
   }
 
+  /** Tables, furnaces, chests, beds it knows of here: its own and others', with the way there in words. */
+  standingThings () {
+    const { places, bot } = this
+    if (!places || !bot?.entity) return []
+    const me = bot.entity.position
+    const dim = String(bot.game?.dimension)
+    const seen = new Set()
+    const out = []
+    for (const [p, mine] of [...(places.placed || []).map((p) => [p, true]), ...(places.stations || []).map((p) => [p, Boolean(p.mine)])]) {
+      const k = `${p.x},${p.y},${p.z}`
+      if (p.dim !== dim || seen.has(k)) continue
+      seen.add(k)
+      out.push({ name: p.name, mine, distance: Math.hypot(p.x - me.x, p.y - me.y, p.z - me.z), where: places.directions(p, me, { coords: this.coordsKnown() }) })
+    }
+    return out
+  }
+
+  /** Out with someone ("go mining with me"): a hand with what they are at, right beside them, or null (then it just goes along). */
+  workBeside (name) {
+    const { bot, executor } = this
+    const e = bot.players[name]?.entity
+    const a = this.activity?.of(name)
+    if (!a || !e || !bot.entity || e.position.distanceTo(bot.entity.position) > 10 || !['mining', 'chopping'].includes(a.label)) return null
+    const p = helpPlan(a)
+    if (!p || !executor.availableTools().includes(p.name)) return null
+    return { name: p.name, args: { ...p.args, count: 3, maxDistance: 8 }, why: `${a.label} next to ${name}` }
+  }
+
   /** The facts a chat reply can draw on (chatcontext.factsBlock): where, what it carries and does, the speaker, places. */
   chatView (speaker, message = '') {
     const { bot, memory, tasks, goals } = this
@@ -6082,6 +6179,7 @@ class Agent {
         queued: (tasks.queued?.() || []).slice(0, 3).map((q) => `${q.description} for ${q.from}`)
       },
       places: safe(() => recall.forChat(this.recallView({ speaker, speakerPos }), message)) || [],
+      things: /\b(?:where|have|got|any|how (?:many|much)|need|your|spare|left)\b/i.test(message) ? (safe(() => chatcontext.thingFacts(bot.registry, message, { inventory: s.inventory.items, stored: this.containers?.stored?.() || {}, placed: this.standingThings() })) || []).map((f) => f.line) : [],
       reading: safe(() => this.mind?.reading(4)) || [],
       thoughts: safe(() => this.mind?.recent(3).map((t) => t.text)) || [],
       notes: [this.spearPractice?.describe(), ...(safe(() => this.together?.notesFor(speaker)) || [])].filter(Boolean),
@@ -6646,20 +6744,19 @@ class Agent {
    */
   async planExplanation (topic, tools) {
     const s = this.perception?.snapshot()
-    const near = s ? Object.entries(s.nearbyBlocks || {}).slice(0, 14).map(([n, b]) => `${n}${b.nearest ? ` at ${b.nearest.x} ${b.nearest.y} ${b.nearest.z}` : ''}`) : []
-    const facts = knowledge.relevantFacts(topic, 3, this.knowledgeOpts())
+    // The game's own data on the thing (what it takes, where it's from), then know-how. Without it a small model makes it up.
+    const facts = [...new Set([...(safe(() => chatcontext.topicLines(this.bot.registry, topic, this.knowledgeOpts())) || []), ...knowledge.relevantFacts(topic, 2, this.knowledgeOpts())])].slice(0, 6)
     const sys = `${personaBlock(this.personality, this.bot.username)}
 
-Your friend asked you something in Minecraft and you're going to explain it out loud while showing it in the game, like a friend walking them through it.
-Plan 2 to 6 short steps. Each step: "say" = one or two short spoken sentences, in your own voice, no emojis; "action" = something you do in the game right then to show it (or null), using ONLY these: ${tools.join(', ')} with real arguments; "look" = a block position to look at while you say it (or null).
-Use what you actually have and what is really around you; if you can't show a step, just say it. Respond with ONLY JSON: {"steps": [{"say": "...", "action": {"name": "...", "args": {...}} or null, "look": {"x": 0, "y": 0, "z": 0} or null}]}`
-    const user = `They asked: "${topic}"
-Your inventory: ${s ? Object.entries(s.inventory.items).map(([n, c]) => `${c} ${n}`).join(', ') || 'nothing' : '?'}
-Around you: ${near.join('; ') || 'nothing notable'}
-${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
-` : ''}${facts.length ? `What you know: ${facts.join(' ')}
-` : ''}You are at ${s ? `${Math.floor(s.self.position.x)} ${Math.floor(s.self.position.y)} ${Math.floor(s.self.position.z)}` : '?'}.`
-    return this.llm.chat([{ role: 'system', content: sys }, { role: 'user', content: user }], { priority: PRIORITY.reply, label: 'explain' }).catch(() => null)
+A friend asked you something in Minecraft. Explain it while showing it in the game, like a friend walking them through it.
+Plan 2 to 4 short steps in the order you'd do them. "say" = one short spoken sentence (under 20 words), your own voice, no emojis. "do" = what you do right then to show it, or "". Use ONLY one of these with a real item or block name: ${tools.join(', ')}.
+Everything you say must come from "What you know" and what you carry: no made-up places, amounts or ingredients. If you can't show a step, leave "do" empty and just say it.
+Respond with ONLY JSON: {"steps": [{"say": "...", "do": "<one of the above, or nothing>"}]}`
+    const user = `What you know:
+${facts.map((f) => `- ${f}`).join('\n') || '- nothing special about this'}
+You carry: ${s ? Object.entries(s.inventory.items).map(([n, c]) => `${c} ${n}`).join(', ') || 'nothing' : '?'}
+${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}\n` : ''}They asked: "${topic}"`
+    return this.llm.chat([{ role: 'system', content: sys }, { role: 'user', content: user }], { priority: PRIORITY.reply, label: 'explain', maxTokens: 500 }).catch(() => null)
   }
 
   /** A minigame it hasn't played before on this network: read up on it in the background (Master and Impossible). */
@@ -6875,6 +6972,12 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}
       voice: this.voice,
       research: this.research,
       planExplanation: (topic, tools) => this.planExplanation(topic, tools),
+      answerInWords: (who, text) => {
+        if (!who || !this.responder || !this.chat.allows('reply')) return false
+        this.responder.pending.push({ username: who, message: text, whisper: false })
+        this.responder.flush().catch((err) => this.log.warn(`Reply failed: ${err.message}`))
+        return true
+      },
       highlight: (pos) => this.viewer?.server && this.viewer.highlight({ blocks: [{ pos, name: '' }], entities: [] }),
       notify: (type, data) => this.onActionEvent(type, data)
     })

@@ -18,7 +18,16 @@
  * Browsers only allow the microphone on localhost or https: set viewer.https for other PCs on your network.
  */
 
-const SHOW_ME = /\b(show me|explain|teach me|walk me through|how (do|does|did|would|can|should) (i|you|we|it|this|that)|how to)\b/i
+// Asking for a lesson: "show me how...", "how do i make...", "how does this work". Not about the bot itself ("how did
+// you do that", "show me your base", "explain yourself", "how do you like it").
+const SHOW_ME = new RegExp('\\b(?:' + [
+  "show me(?! (?:your|yours|where|around|the way|what (?:you|u)|our|my|it)\\b)",
+  'teach me', 'walk me through', 'how to (?!find|get|beat|kill|survive)',
+  "explain(?! (?:yourself|why (?:you|u|did)|what (?:you|u|happened))\\b)",
+  // Things that can be shown on the spot. "How do i find diamonds" is a question: that gets an answer in words.
+  "how (?:do|can|could|would|should) (?:i|you|we|u) (?:make|craft|build|smelt|cook|brew|enchant|repair|fix|plant|farm|place|put|use|open|light|wire|connect|power|set up|bridge|pillar|tower|clutch|dig|do (?:it|this|that)$)",
+  'how (?:do|does) (?:it|this|that|these|those) work'
+].join('|') + ')\\b', 'i')
 
 /** Split speech into sentences (short ones stay together) so the first can play while the rest is made. */
 function sentences (text) {
@@ -227,7 +236,7 @@ class Voice {
     if (!owners.includes(lower) && svcCfg.answerOthers === false) return
     this.svcTalk.set(lower, Date.now() + (this.cfg.conversationSeconds ?? 30) * 1000)
     if (owners.includes(lower) && SHOW_ME.test(text) && agent.executor?.availableTools().includes('explainAndShow')) {
-      agent.brain.queueAction({ name: 'explainAndShow', args: { topic: text } }, `${u.name} asked me to explain: ${text}`)
+      agent.brain.queueAction({ name: 'explainAndShow', args: { topic: text, playerName: u.name } }, `${u.name} asked me to explain: ${text}`)
       agent.executor.abort('explaining something', { quiet: true })
       return
     }

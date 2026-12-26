@@ -27,7 +27,7 @@ const PLENTY = [[WOOD, 24, (inv) => sum(inv, /_log$|_stem$/) + sum(inv, /_planks
 const VALUABLE = /diamond|netherite|emerald|totem|elytra|enchanted|golden_apple|beacon|nether_star|shulker|trident|heart_of_the_sea|ancient_debris/
 
 // Failures that are about where it stands, and the actions that end up somewhere else.
-const HERE_ONLY = new Set(['NOT_FOUND', 'NOT_IN_VIEW', 'NO_PATH', 'PATH_TIMEOUT', 'WRONG_PLACE'])
+const HERE_ONLY = new Set(['NOT_FOUND', 'NOT_IN_VIEW', 'NO_PATH', 'PATH_TIMEOUT', 'WRONG_PLACE', 'PLACE_FAILED'])
 const TRAVEL = /^(explore|moveToBlock|goBackTo|moveToPlayer|followPlayer|trackPlayer|rideTo|enterPortal|stripMine|climbOut)$/
 const GUARD_CODES = new Set(['TRIED_TWICE', 'ALREADY_HAVE', 'ENOUGH', 'NOT_HUNGRY', 'NOT_NIGHT', 'ALREADY_DONE', 'ALREADY_HERE', 'VALUABLE', 'RULE', 'NOT_YOURS', 'KNOWN'])
 const sum = (inv, re) => Object.entries(inv).filter(([n]) => re.test(n)).reduce((a, [, c]) => a + (Number(c) || 0), 0)

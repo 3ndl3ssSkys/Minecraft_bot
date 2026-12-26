@@ -83,6 +83,7 @@ function factsBlock (v = {}) {
   const w = v.where || {}
   lines.push(`Where you are: ${w.dim || 'overworld'}${w.biome ? `, ${w.biome.replace(/_/g, ' ')}` : ''}${w.coords ? `, at ${w.coords.x} ${w.coords.y} ${w.coords.z}` : ' (you don\'t know your coordinates)'}${w.layout ? `; ${w.layout}` : ''}.`)
   if (v.time) lines.push(`Time: ${v.time.phase}${Number.isFinite(v.time.day) ? ` (day ${v.time.day + 1} of this world)` : ''}${v.time.raining ? ', raining' : ''}. Your health ${Math.round(v.health ?? 20)}/20, food ${v.food ?? 20}/20.`)
+  if (v.things?.length) lines.push(`What they ask about: ${v.things.join('. ')}.`)
   if (v.places?.length) lines.push(`What you remember that fits: ${v.places.slice(0, 5).join('; ')}.`)
   if (v.reading?.length) lines.push(`What you make of where you are: ${v.reading.slice(0, 4).join('; ')}.`)
   if (v.thoughts?.length) lines.push(`On your mind just now: ${v.thoughts.slice(-3).join(' ')}`)
@@ -136,6 +137,33 @@ const MATERIAL = {
   lapis: /lapis/, wood: /_log$|_planks$|_wood$/, logs: /_log$/, planks: /_planks$/, stone: /^(stone|cobblestone|cobbled_deepslate)$/, cobble: /^cobblestone$/,
   torches: /^torch$/, obsidian: /obsidian/, netherite: /netherite/, wool: /_wool$/, arrows: /arrow$/, seeds: /_seeds$/
 }
+/**
+ * What it has of the things a message names, said outright: on it, in its chests, standing somewhere. Asked "where did
+ * you put your crafting table?" with the table in its pockets, a small model otherwise takes the nearest place in its
+ * facts. view: { inventory, stored, placed: [{ name, mine, where, distance }] }. → [{ name, carried, stored, standing, line }]
+ */
+function thingFacts (registry, text, view = {}) {
+  const inv = view.inventory || {}
+  const stored = view.stored || {}
+  const sum = (o, re) => Object.entries(o).filter(([n]) => re.test(n)).reduce((a, [, c]) => a + c, 0)
+  const named = (o, re) => Object.entries(o).filter(([n, c]) => c > 0 && re.test(n)).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([n, c]) => `${c} ${n.replace(/_/g, ' ')}`).join(' and ')
+  const asked = mentioned(registry, text).filter((m) => m.kind === 'thing').map((m) => ({ label: m.name.replace(/_/g, ' '), re: new RegExp(`^${m.name}$`) }))
+  for (const w of String(text || '').toLowerCase().split(/[^a-z]+/)) {
+    const re = MATERIAL[w] || MATERIAL[w.replace(/s$/, '')]
+    if (re && !asked.some((a) => a.label.includes(w.replace(/s$/, '')))) asked.push({ label: w, re })
+  }
+  return asked.slice(0, 2).map(({ label, re }) => {
+    const carried = sum(inv, re)
+    const inChests = sum(stored, re)
+    const there = (view.placed || []).filter((p) => re.test(p.name)).sort((a, b) => (b.mine ? 1 : 0) - (a.mine ? 1 : 0) || a.distance - b.distance)
+    const mine = there.filter((p) => p.mine)
+    const canStand = /_table$|^(furnace|smoker|blast_furnace|chest|barrel|anvil|.*_bed|loom|grindstone|stonecutter|brewing_stand|enchanting_table|torch|lodestone|bell|composter|cauldron)$/.test(label.replace(/ /g, '_'))
+    const standing = mine.length ? `yours stands ${mine[0].where}${mine.length > 1 ? ` (and ${mine.length - 1} more)` : ''}` : there.length ? `none of yours is standing anywhere; you know of someone's ${there[0].where}` : 'none of yours is standing anywhere'
+    const parts = [carried ? `you have ${named(inv, re)} on you, in your pockets` : 'you carry none', inChests ? `${named(stored, re)} in your own chests` : canStand ? null : 'none in your chests', canStand ? standing : null].filter(Boolean)
+    return { name: label, carried, stored: inChests, standing: mine.length, line: `${label}: ${parts.join('; ')}` }
+  })
+}
+
 const FOOD_WORD = /^(food|something to eat)$/
 const NUM = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, ten: 10, dozen: 12 }
 
@@ -173,6 +201,12 @@ function groundingIssues (registry, reply, view = {}) {
     else if (have === 0) issues.push(`you don't carry any ${what}`)
     else if (stated > have && stated - have >= 2) issues.push(`you carry ${have} ${what}, not ${stated}`)
   }
+  // "Where is your crafting table?" with the table in its pockets: any place it names is made up.
+  if (/\bwhere\b/i.test(view.asked || '')) {
+    for (const f of thingFacts(registry, view.asked, view)) {
+      if (f.carried && !f.standing && !f.stored && !/\b(on me|with me|carry(?:ing)?|have it|have mine|got it|still have|pockets?|inv(?:entory)?|bag|picked|took|hotbar|hold(?:ing)?)\b/i.test(reply || '')) issues.push(`the ${f.name} isn't standing anywhere: you have it on you`)
+    }
+  }
   if (!view.coords && /(-?\d{2,6})[ ,]+(-?\d{1,3})[ ,]+(-?\d{2,6})/.test(reply || '')) issues.push("you don't know any coordinates (give directions and distances instead)")
   if (!view.creative && /\b(i'?ll|i can|i could|let me|gonna|i will|imma)\s+(just\s+)?(fly|teleport|tp)\b/i.test(reply || '')) issues.push("you can't fly or teleport")
   return [...new Set(issues)]
@@ -185,4 +219,4 @@ function withoutClaims (registry, reply, view) {
   return kept.join(' ').trim()
 }
 
-module.exports = { mentioned, topicLines, factsBlock, abilities, groundingIssues, withoutClaims, whereLines }
+module.exports = { thingFacts, mentioned, topicLines, factsBlock, abilities, groundingIssues, withoutClaims, whereLines }

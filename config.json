@@ -138,7 +138,7 @@
       "lowHealth": { "enabled": true, "chance": 1, "cooldownSec": 60, "threshold": 8, "style": "llm", "templates": ["need to heal up..."] },
       "hungry": { "enabled": true, "chance": 0.6, "cooldownSec": 120, "threshold": 6, "style": "template", "templates": ["i'm starving", "need food..."] },
       "playerDied": { "enabled": true, "chance": 0.8, "cooldownSec": 20, "style": "llm", "templates": ["rip {player}", "F"] },
-      "killedMob": { "enabled": true, "chance": 0.3, "cooldownSec": 30, "style": "template", "templates": ["got it!", "take that {mob}"] },
+      "killedMob": { "enabled": true, "chance": 0.3, "cooldownSec": 30, "style": "template", "templates": ["take that {mob}", "one {mob} less"] },
       "hostileNearby": { "enabled": true, "chance": 0.4, "cooldownSec": 90, "style": "template", "templates": ["uh oh, {mob}", "is that a {mob}?"] },
       "toolBroke": { "enabled": true, "chance": 0.7, "cooldownSec": 30, "style": "template", "templates": ["aw my {item} broke"] },
       "nightfall": { "enabled": true, "chance": 0.6, "cooldownSec": 600, "style": "llm", "templates": ["it's getting dark..."] },

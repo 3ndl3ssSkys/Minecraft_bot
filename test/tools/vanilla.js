@@ -67,13 +67,16 @@ class Server {
 
   cmd (line) { if (!this.gone) this.proc.stdin.write(line + '\n') }
   async ask (line, re, ms = 3000) { const p = this.until(re, ms); this.cmd(line); return p }
-  async data (what) { return (await this.ask(`data get ${what}`, /(?:has the following (?:block|entity) data: (.*)|(?:Found no elements|No entity was found|The target block is not).*)$/))?.[1] ?? null }
+  /** What the server says it holds: '' for nothing there, null when it didn't answer in time. */
+  async data (what) { const m = await this.ask(`data get ${what}`, /(?:has the following (?:block|entity) data: (.*)|(?:Found no elements|No entity was found|The target block is not).*)$/); return m ? m[1] ?? '' : null }
   set (p, name, extra = '') { this.cmd(`setblock ${Math.floor(p.x)} ${Math.floor(p.y)} ${Math.floor(p.z)} ${name}${extra}`) }
   fill (a, b, name) { this.cmd(`fill ${a.x} ${a.y} ${a.z} ${b.x} ${b.y} ${b.z} ${name}`) }
   async is (p, name) { return Boolean(await this.ask(`execute if block ${Math.floor(p.x)} ${Math.floor(p.y)} ${Math.floor(p.z)} ${name}`, /^Test (passed|failed)/).then((m) => m?.[1] === 'passed')) }
   /** How many of an item the server thinks a player or a container has. */
   async count (what, item) {
-    const d = await this.data(what)
+    let d = null
+    for (let i = 0; i < 4 && d === null; i++) d = await this.data(what) // busy: no answer isn't "none"
+    if (d === null) throw new Error(`the server didn't say what is in ${what}`)
     let n = 0
     for (const m of String(d || '').matchAll(/\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}/g)) if (m[1].includes(`"minecraft:${item}"`)) n += Number(/\bcount: (\d+)/.exec(m[1])?.[1] || 1)
     return n
@@ -219,6 +222,26 @@ const checks = {
     }
     t.srv.cmd('time set 1000'); t.srv.cmd(`effect give ${NAME} instant_health 1 5`)
     assert(log.filter((l) => / dead$/.test(l)).length >= 2, log.join(' | '))
+    return log.join(' | ')
+  },
+  async hunt (t) { // dinner on the run: an animal that is hit bolts, and somebody with only fists has to keep up with it
+    const log = []
+    for (const [weapon, mob] of [['', 'sheep'], ['wooden_pickaxe', 'cow'], ['stone_sword', 'pig'], ['', 'chicken']]) {
+      t.srv.cmd(`clear ${NAME}`); if (weapon) await t.give(weapon, 1)
+      t.srv.cmd(`summon ${mob} ${t.at.x + 7} ${t.at.y} ${t.at.z} {Tags:["prey"],PersistenceRequired:1b}`); await wait(900)
+      const e = Object.values(t.bot.entities).filter((x) => x.name === mob).sort((a, b) => a.position.distanceTo(t.bot.entity.position) - b.position.distanceTo(t.bot.entity.position))[0]
+      assert(e, `the ${mob} should be there`)
+      const st = t.bot._vanilla?.stats || {}; const before = { ...st }
+      const row = []; const t0 = Date.now()
+      const tick = setInterval(() => { if (e.isValid) row.push(`${((Date.now() - t0) / 1000).toFixed(1)}:${e.position.distanceTo(t.bot.entity.position).toFixed(1)}${t.bot.pathfinder.goal ? 'p' : ''}${t.bot.getControlState('sprint') ? 's' : ''}`) }, 250)
+      const said = await t.timed('attackTarget', { entityId: e.id, maxSeconds: 20 }); clearInterval(tick)
+      await wait(1300)
+      const alive = await t.srv.ask('execute if entity @e[tag=prey]', /^Test (passed|failed)/)
+      log.push(`${weapon || 'fists'} vs ${mob}: ${said}, ${alive?.[1] === 'passed' ? 'still alive' : 'dead'}`)
+      if (opt('verbose')) console.log(`  ${weapon || 'fists'} vs ${mob}`, row.join(' '), JSON.stringify(Object.fromEntries(Object.entries(st).filter(([k, v]) => typeof v === 'number' && v !== before[k]).map(([k, v]) => [k, v - (before[k] || 0)]))))
+      t.srv.cmd('kill @e[tag=prey]'); t.srv.cmd('kill @e[type=item]'); await wait(300)
+    }
+    assert(log.every((l) => / dead$/.test(l)), log.join(' | '))
     return log.join(' | ')
   },
   async hide (t) { // shut in with a zombie outside: no harm done, and out again
