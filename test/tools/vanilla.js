@@ -547,6 +547,86 @@ const checks = {
     assert(Lee.health === 20 && !slain('Lee'), `Lee is on its side, health ${Lee.health}`)
     return `Alex after ${first} s, Kim after ${((Date.now() - s) / 1000).toFixed(1)} s, whispered to Lee: ${heard.join(' / ')}`
   },
+  async together (t) { // a house talked over with someone, the work shared, and built
+    const { srv, bot, agent } = t
+    const { Kim } = await t.people({ Kim: [6, 0, 0] })
+    const heard = []
+    Kim.on('chat', (from, m) => { if (from === NAME) heard.push(m) })
+    t.done(() => { agent.brain.paused = true; agent.together.joint.current = null; agent.builder.current = null })
+    await t.give('stone_shovel'); await t.give('stone_axe'); await t.give('cooked_beef', 8); await t.give('spruce_planks', 64); await t.give('spruce_planks', 64); await t.give('spruce_planks', 32)
+    const told = async (l, re) => { const n = heard.length; Kim.chat(l); assert(await t.soon(() => heard.slice(n).some((m) => re.test(m)), 14000), `after "${l}" it said ${heard.slice(n).join(' / ') || 'nothing'}`); await wait(500) }
+    await told(`${NAME} lets build a small cabin together`, /\d .*\?$/)
+    await told('make it 5x5, spruce with a flat roof', /5x5 spruce .* flat roof/)
+    await told('ill get the logs, you get the rest', /./)
+    // The logs are Kim's: it has the planks, starts, and asks for them when that is what is missing.
+    await told('ok go', /go|on it|starting/)
+    const plan = agent.builder.current
+    assert(plan && plan.with.includes('Kim'), 'the plan should be under way')
+    agent.brain.paused = false; agent.brain.wake()
+    const s = Date.now()
+    assert(await t.soon(() => plan.placed > 10, 30000), `it should be building: ${plan.placed} placed, ${agent.executor.current?.name}`)
+    const logs = plan.materials.spruce_log || 0
+    const asked = await t.soon(() => heard.some((m) => /got the wood/.test(m)), 50000)
+    srv.cmd(`give Kim spruce_log ${logs + 4}`)
+    await wait(600)
+    if (Kim.entity.position.distanceTo(bot.entity.position) > 5) { srv.cmd(`tp Kim ${NAME}`); await wait(600) }
+    await Kim.lookAt(bot.entity.position.offset(0, 1.2, 0), true)
+    await Kim.toss(Kim.registry.itemsByName.spruce_log.id, null, logs + 4)
+    const ok = await t.soon(() => !agent.together.joint.current, 100000)
+    assert(ok, `not finished: ${plan.cursor} of ${plan.steps.length}; ${agent.together.joint.line()}; said ${heard.join(' / ')}`)
+    // What the server has standing there, against the plan.
+    const walls = plan.steps.filter((x) => x.role && !x.optional && !x.fixed)
+    let right = 0
+    const some = walls.filter((_, i) => i % Math.ceil(walls.length / 24) === 0)
+    for (const c of some) if (await srv.is(`${c.x} ${c.y} ${c.z}`, plan.palette[c.role])) right++
+    assert(right >= some.length - 1, `${right} of ${some.length} blocks checked are right`)
+    return `${plan.size.w}x${plan.size.d} ${plan.style}, ${plan.placed} blocks in ${Math.round((Date.now() - s) / 1000)} s${asked ? ', asked for the logs' : ''}; ${right} of ${some.length} checked. said: ${heard.join(' / ')}`
+  },
+  async barter (t) { // a trade settled in chat and swapped by hand; the wrong thing thrown first; then one who never pays
+    const { Kim } = await t.people({ Kim: [9, 0, 2] })
+    const { agent, srv, bot } = t
+    await t.give('diamond', 4)
+    srv.cmd('give Kim iron_ingot 30'); srv.cmd('give Kim cobblestone 5'); await wait(800)
+    const heard = []
+    Kim.on('chat', (from, m) => { if (from === NAME) heard.push(m) })
+    t.done(() => { agent.brain.paused = true; agent.together.barter.deal = null })
+    const throws = async (item, n) => {
+      await Kim.lookAt(bot.entity.position.offset(0, 1.2, 0), true); await wait(150)
+      await Kim.toss(Kim.registry.itemsByName[item].id, null, n)
+    }
+    agent.social.profile('Kim').trust = 50
+    Kim.chat(`${NAME} trade you 3 iron for a diamond?`)
+    assert(await t.soon(() => agent.together.barter.talk, 4000), `it should name another price; said ${heard}`)
+    const price = agent.together.barter.talk.get.count
+    await wait(1500)
+    Kim.chat(`ok ${price} then`)
+    assert(await t.soon(() => agent.together.barter.deal, 3000), 'that is a deal')
+    agent.brain.paused = false; agent.brain.wake()
+    assert(await t.soon(() => bot.entity.position.distanceTo(Kim.entity.position) < 5, 15000), 'it should come over')
+    const s = Date.now()
+    await throws('cobblestone', 5)
+    assert(await t.soon(async () => false, 100) || await t.soon(() => heard.some((m) => /cobble/.test(m)), 12000), `the wrong thing should be noticed; said ${heard.join(' / ')}`)
+    await throws('iron_ingot', price)
+    assert(await t.soon(() => !agent.together.barter.deal, 25000), `should be done by now: ${agent.together.barter.line()}`)
+    await wait(2500)
+    const [iron, gem, back] = [await srv.bag('iron_ingot', NAME), await srv.bag('diamond', 'Kim'), await srv.bag('cobblestone', 'Kim')]
+    assert(iron === price && gem === 1 && back === 5, `bot has ${iron} iron, Kim ${gem} diamond and ${back} cobble`)
+    const took = ((Date.now() - s) / 1000).toFixed(1)
+    // Someone it trusts by now gets the diamond first, and keeps it.
+    agent.social.profile('Kim').trust = 80
+    await wait(3000)
+    Kim.chat(`${NAME} 14 iron for another diamond?`)
+    if (await t.soon(() => agent.together.barter.talk, 3000)) { await wait(2500); Kim.chat('ok deal') }
+    assert(await t.soon(() => agent.together.barter.deal?.gave, 15000), `the diamond goes first this time: ${agent.together.barter.line()}`)
+    await wait(6000)
+    assert(bot.entity.position.distanceTo(Kim.entity.position) < 5, 'it should stand there waiting for its iron')
+    agent.together.barter.deal.since -= 25000 // no need to sit the patience out twice
+    await wait(14000)
+    if (agent.together.barter.deal) agent.together.barter.deal.since -= 45000
+    assert(await t.soon(() => agent.together.barter.owes('Kim'), 15000), `it should see that nothing came: ${agent.together.barter.line()}`)
+    await wait(1500)
+    return `${price} iron for a diamond after asking for 3, swapped in ${took} s; the second time Kim owes ${agent.together.barter.owes('Kim').count}, trust ${Math.round(agent.social.profile('Kim').trust)}. said: ${heard.join(' / ')}`
+  },
   async runner (t) { // the other way round: Alex comes after it with a sword, and it gets away
     const { Alex } = await t.people({ Alex: [14, 0, 0] })
     t.srv.cmd('give Alex iron_sword 1'); await wait(500)

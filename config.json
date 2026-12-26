@@ -301,7 +301,9 @@
     "manhunt": { "role": "hunter", "target": "", "team": [], "headStartMinutes": 10, "lives": 0, "timeLimitMinutes": 0 },
     "pvp": { "opponents": [], "firstTo": 3, "until": "low", "countdown": 3, "kit": "" },
     "rival": { "players": [], "attack": "ready" },
-    "server": { "base": "auto", "shareChests": true }
+    "server": { "base": "auto", "shareChests": true },
+    "trade": { "enabled": true, "ask": true },
+    "buildTogether": true
   },
   "memory": {
     "enabled": true,

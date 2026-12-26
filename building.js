@@ -88,7 +88,7 @@ function stats (values) {
 }
 
 /** Best spot near the bot for a w×d footprint. */
-function findSite (bot, terrain, w, d, style, center, dangerCost) {
+function findSite (bot, terrain, w, d, style, center, dangerCost, pull = 0.08) {
   let best = null
   for (let ox = center.x - 18; ox <= center.x + 18 - w; ox += 2) {
     for (let oz = center.z - 18; oz <= center.z + 18 - d; oz += 2) {
@@ -106,7 +106,7 @@ function findSite (bot, terrain, w, d, style, center, dangerCost) {
       const st = stats(heights)
       const range = st.max - st.min
       const distance = Math.hypot(ox + w / 2 - center.x, oz + d / 2 - center.z)
-      let score = range * 2 + st.sd * 3 + trees * 0.4 + distance * 0.08 + (dangerCost?.(ox, st.median, oz) || 0)
+      let score = range * 2 + st.sd * 3 + trees * 0.4 + distance * pull + (dangerCost?.(ox, st.median, oz) || 0)
       score += style.stilts ? -Math.min(range, 6) * 0.5 : water * 3
       if (style.earthCover) score += range >= 3 ? -4 : 6 // burrows want a hillside
       if (!best || score < best.score) best = { ox, oz, score, st, range, water, trees }
@@ -159,13 +159,14 @@ const between = (rng, [a, b]) => a + Math.floor(rng() * (b - a + 1))
 /**
  * Plan a building near the bot.
  * @param bot mineflayer bot
- * @param opts { purpose, concept, size, owner }
+ * @param opts { purpose, concept, size, owner, complexity } and what was agreed with someone (joint.js): dims [w, d],
+ *   height, roof, porch, chimney, materials { wall, roof, floor, frame }, at { x, y, z }, seed, with (who builds along)
  * @param helpers { dangerCost(x,y,z) }
  */
 function planBuilding (bot, opts = {}, helpers = {}) {
   const purpose = PURPOSES[opts.purpose] ? opts.purpose : 'house'
-  const p = bot.entity.position.floored()
-  const seedText = `${bot.username}|${opts.concept || ''}|${p.x},${p.z}|${Date.now() >> 16}`
+  const p = opts.at ? new Vec3(Math.floor(opts.at.x), Math.floor(opts.at.y ?? bot.entity.position.y), Math.floor(opts.at.z)) : bot.entity.position.floored()
+  const seedText = opts.seed || `${bot.username}|${opts.concept || ''}|${p.x},${p.z}|${Date.now() >> 16}`
   const rng = seededRandom(seedText)
   let styleName = styleFromConcept(opts.concept, purpose, rng)
   // Be practical: a stone keep only when it asked for one or has the stone; otherwise wood.
@@ -185,9 +186,16 @@ function planBuilding (bot, opts = {}, helpers = {}) {
   let w = style.tower ? 5 : between(rng, SIZES[sizeName][0])
   let d = style.tower ? 5 : between(rng, SIZES[sizeName][1])
   if (rng() < 0.5) [w, d] = [d, w]
+  // Settled with someone: their numbers, their roof (a beginner still builds what a beginner can).
+  const most = cx < 2 ? 7 : cx < 4 ? 9 : 13
+  if (opts.dims) [w, d] = opts.dims.map((n) => Math.max(5, Math.min(most, Math.round(n))))
+  if (opts.roof && (opts.roof === 'flat' || cx >= 1)) style.roofs = [opts.roof]
+  if (opts.height) style.wallHeight = [Math.max(3, Math.min(style.tower ? 14 : cx < 3 ? 4 : 7, Math.round(opts.height)))]
+  if (opts.porch !== undefined) style.porch = opts.porch && cx >= 2 ? 1 : 0
+  if (opts.chimney !== undefined) style.chimney = opts.chimney && cx >= 2 ? 1 : 0
 
   const terrain = readTerrain(bot, p.x, p.y, p.z, 20)
-  const site = findSite(bot, terrain, w, d, style, p, helpers.dangerCost)
+  const site = findSite(bot, terrain, w, d, style, p, helpers.dangerCost, opts.at ? 0.6 : 0.08)
   if (!site) return { ok: false, reason: 'No buildable spot nearby (too steep, too much water, or someone else\'s builds in the way).' }
 
   // --- How to meet the ground.
@@ -405,8 +413,12 @@ function planBuilding (bot, opts = {}, helpers = {}) {
   }
   const palette = {}
   for (const role of Object.keys(roleNeeds)) palette[role] = chooseMaterial(candidates[role] || [role], inv, registry, roleNeeds[role])
+  // Nobody said which wood: the kind that grows here, where its pockets don't hold enough of another.
+  if (opts.wood) for (const [role, m] of Object.entries(palette)) if (/_(planks|log|fence)$/.test(m) && (inv[m] || 0) < roleNeeds[role]) { const here = `${opts.wood}_${m.split('_').at(-1)}`; if (registry.blocksByName[here]) palette[role] = here }
+  const agreed = {}
+  for (const [role, m] of Object.entries(opts.materials || {})) if (palette[role] && registry.blocksByName[m]) palette[role] = agreed[role] = m
   // A little personality: sometimes an accent frame of a different wood.
-  if (rng() < (cx >= 6 ? 0.6 : cx >= 3 ? 0.3 : 0) && /_log$/.test(palette.frame || '')) {
+  if (!opts.materials && rng() < (cx >= 6 ? 0.6 : cx >= 3 ? 0.3 : 0) && /_log$/.test(palette.frame || '')) {
     const alt = expand('LOG', registry).filter((n) => n !== palette.frame && inv[n] > 4)[0]
     if (alt) palette.frame = alt
   }
@@ -441,6 +453,8 @@ function planBuilding (bot, opts = {}, helpers = {}) {
       extras,
       palette,
       candidates,
+      agreed,
+      with: opts.with || [],
       steps,
       cursor: 0,
       placed: 0,
@@ -503,6 +517,7 @@ function materialFor (plan, step, bot) {
   const inv = inventoryCounts(bot)
   const current = plan.palette[step.role]
   if (inv[current] > 0) return current
+  if (plan.agreed?.[step.role]) return null // they settled on this one: get more of it
   const options = (plan.candidates[step.role] || []).flatMap((c) => expand(c, bot.registry))
   const alt = options.find((n) => inv[n] > 0)
   if (alt) { plan.palette[step.role] = alt; return alt }
@@ -531,4 +546,65 @@ function describePlan (plan) {
     `${plan.extras.length ? `, ${plan.extras.join(', ')}` : ''}, door facing ${plan.front}. ${done}% built (${plan.cursor}/${plan.steps.length} steps).`
 }
 
-module.exports = { planBuilding, materialFor, remaining, describePlan, inventoryCounts, STYLES, PURPOSES, SOFT, CLASSES }
+/** From here on something else instead: { role: block } they asked for, or from → to (another wood: its logs and fences too). */
+function changeMaterial (plan, change, registry) {
+  plan.agreed ||= {}
+  if (change.from) {
+    const wood = (n) => n.match(/^(.*)_(planks|log|fence)$/)
+    const [a, b] = [wood(change.from), wood(change.to)]
+    for (const [role, m] of Object.entries(plan.palette)) {
+      const k = wood(m)
+      const to = m === change.from ? change.to : a && b && k && k[1] === a[1] ? `${b[1]}_${k[2]}` : null
+      if (to && registry.blocksByName[to]) { plan.palette[role] = to; if (plan.agreed[role]) plan.agreed[role] = to }
+    }
+    return
+  }
+  for (const [role, m] of Object.entries(change)) if (plan.palette[role] && registry.blocksByName[m]) plan.palette[role] = plan.agreed[role] = m
+}
+
+/**
+ * Something is still to come (someone brings it): put first what can go in without it, no further than the next part
+ * of the build, so nobody has to reach the corner posts under a finished roof. Returns how many steps that is.
+ */
+function bringForward (plan, bot, have) {
+  const inv = { ...have }
+  const rest = plan.steps.slice(plan.cursor)
+  const materialOf = (s) => s.fixed || plan.palette[s.role]
+  const blocked = rest.find((s) => !s.remove && !s.optional && !(inv[materialOf(s)] > 0))
+  if (!blocked) return 0
+  const upTo = PHASES.indexOf(blocked.phase) + 1
+  const set = new Set()
+  const solid = (x, y, z) => set.has(`${x},${y},${z}`) || bot.blockAt(new Vec3(x, y, z))?.boundingBox === 'block'
+  const now = []; const later = []
+  for (const s of rest) {
+    const m = s.remove ? null : materialOf(s)
+    const ok = PHASES.indexOf(s.phase) <= upTo && (s.remove || (!s.optional && inv[m] > 0 &&
+      [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]].some(([x, y, z]) => solid(s.x + x, s.y + y, s.z + z))))
+    if (!ok) { later.push(s); continue }
+    if (m) { inv[m]--; set.add(`${s.x},${s.y},${s.z}`) }
+    now.push(s)
+  }
+  if (now.length) plan.steps.splice(plan.cursor, rest.length, ...now, ...later)
+  return now.filter((s) => !s.remove).length
+}
+
+/** What the next `n` blocks to place take: { item: count }. */
+function soonNeeds (plan, n = 40) {
+  const out = {}
+  for (let i = plan.cursor, k = 0; i < plan.steps.length && k < n; i++) {
+    const s = plan.steps[i]
+    if (s.remove || s.optional || s.fixed) continue
+    const m = plan.palette[s.role]
+    out[m] = (out[m] || 0) + 1
+    k++
+  }
+  return out
+}
+
+/** Is what stands there good enough for this step? With someone building along, their block counts too. */
+function goodEnough (plan, step, name, registry) {
+  if (!plan.with?.length || !step.role || step.fixed) return false
+  return (plan.candidates[step.role] || []).some((c) => expand(c, registry).includes(name)) && !/^(dirt|grass_block|stone|coarse_dirt|podzol|andesite|diorite|granite|sandstone)$/.test(name)
+}
+
+module.exports = { bringForward, changeMaterial, soonNeeds, goodEnough, planBuilding, materialFor, remaining, describePlan, inventoryCounts, STYLES, PURPOSES, SOFT, CLASSES }

@@ -8,6 +8,8 @@
  *   duel.js       duels: rounds and a score, or a server's duels plugin
  *   household.js  shared chests with signs, living with someone, a base with a group
  *   standing.js   requests for later, and the answer to someone it can't stand
+ *   barter.js     trading with players: offers, prices, and the hand-over
+ *   joint.js      a building planned with someone and built side by side
  *   landmarks.js  who lives where and who died where, in words a player would use
  *
  * Everything that decides is in those files; this one feeds them what the bot sees and hears, and turns what they say
@@ -20,6 +22,12 @@ const manhunt = require('./manhunt')
 const duels = require('./duel')
 const household = require('./household')
 const standing = require('./standing')
+const barter = require('./barter')
+const joint = require('./joint')
+const building = require('./building')
+const { rayDir } = require('./pointing')
+const { Vec3 } = require('vec3')
+const { thingNamed } = require('./requests')
 const { placeFromText } = require('./landmarks')
 const { answer: whereAnswer } = require('./whereabouts')
 const combat = require('./combat')
@@ -60,6 +68,8 @@ class Together {
     this.duel = new duels.Duel(saved.duels)
     this.home = new household.Household(saved.household)
     this.standing = new standing.Standing(saved.standing)
+    this.barter = new barter.Barter(saved.barter)
+    this.joint = new joint.Joint(saved.joint)
     this.locator = new manhunt.Locator()
     this.joined = new Map() // name (lower) -> when they came online
     this.claims = new Map() // name (lower) -> where they said they were
@@ -271,6 +281,7 @@ class Together {
     safe(() => lm.onBiome(state?.world?.biome, this.bot.entity.position, this.dim))
     safe(() => this.checkStanding(state, now))
     safe(() => this.askForRoom(now))
+    safe(() => this.askForTrade(now))
   }
 
   /** The hunt chosen before it joined starts when the other side is in the world (two minutes after the first of them, at most). */
@@ -409,7 +420,7 @@ class Together {
   seen (name) { const e = this.visible(name); return e ? { id: e.id, distance: e.position.distanceTo(this.bot.entity.position) } : null }
 
   step (now = Date.now()) {
-    const s = this.huntStep(now) || this.duelStep(now) || this.rivalStep(now)
+    const s = this.huntStep(now) || this.duelStep(now) || this.rivalStep(now) || this.barterStep(now) || this.jointStep(now)
     if (!s) return null
     // The same thing failed a moment ago: a breath before the next try, not ten tries a second.
     const a = this.agent.memory?.actions?.at(-1)
@@ -441,6 +452,224 @@ class Together {
       beats: (id) => safe(() => agent.brain.fightOrFlight(bot.entities[id])) === 'fight'
     })
     return m ? this.make({ name: m.name, args: m.args }, m.why, m.name === 'retreat' ? 'nervous' : 'determined') : null
+  }
+
+  /** A trade under way: over to them, its own side, waiting for theirs (barter.js). */
+  barterStep (now = Date.now()) {
+    const { agent, barter } = this
+    const t = barter.talk // it just named a price: it stays for the answer, it doesn't walk off
+    if (!barter.deal && t && now - t.at < 12000 && (this.seen(t.with)?.distance ?? 99) < 12 && !agent.dangerLevel?.().match?.(/high|low/)) return this.make({ name: 'wait', args: { seconds: 2 } }, `Waiting for ${t.with}'s answer about the trade.`, 'neutral')
+    if (!barter.deal || this.hunt.phase === 'hunting' || this.duel.active || agent.dangerLevel?.() === 'high') return null
+    const { inv } = this.kit()
+    const name = barter.deal.with
+    const last = agent.memory?.actions?.at(-1)
+    const m = barter.move({
+      now, online: Boolean(this.online(name)), near: this.seen(name)?.distance ?? null, count: (n) => inv[n] || 0, fetching: Boolean(agent.brain?.obtain),
+      last: last && { action: last.action, ok: last.ok, at: last.at }
+    })
+    if (!m) return null
+    this.say(m.say)
+    if (m.obtain) agent.brain.startObtain(m.obtain.item, m.obtain.count)
+    if (m.done) this.dealDone(name, m)
+    return m.name ? this.make({ name: m.name, args: m.args }, m.why, 'focused') : null
+  }
+
+  /** What a trade does to how it feels about them. */
+  dealDone (name, m) {
+    const { agent } = this
+    const h = this.barter.history.at(-1)
+    agent.learning?.markDirty?.()
+    if (m.done === 'ok') {
+      agent.social.adjustTrust(name, 3, `kept their side of a trade (${barter.amount(h.got.item, h.got.count)})`, { incident: false })
+      agent.social.adjustAffinity(name, 1.5, 'a fair trade', { quiet: true })
+      agent.emotions?.stimulate?.({ joy: 0.12 }, `a good trade with ${name}`)
+      agent.memory?.addEvent?.('trade', `You traded ${name} ${barter.amount(h.gave.item, h.gave.count)} for ${barter.amount(h.got.item, h.got.count)}.`)
+    } else if (m.done === 'cheated') {
+      const debt = this.barter.owes(name)
+      agent.social.adjustTrust(name, -18, `took your ${barter.owned(h.gave.item, h.gave.count)} in a trade and never paid`)
+      agent.social.adjustAffinity(name, -8, 'cheated you in a trade')
+      agent.emotions?.stimulate?.({ anger: 0.35, sadness: 0.1 }, `${name} cheated you in a trade`)
+      agent.memory?.addEvent?.('trade', `${name} took your ${barter.owned(h.gave.item, h.gave.count)} and never gave the ${barter.amount(debt.item, debt.count)} you agreed on.`)
+    } else agent.memory?.addEvent?.('trade', `The trade with ${name} came to nothing.`)
+  }
+
+  /** They threw something (EventReactor): part of a trade, or a gift after all? */
+  received (name, item, count) {
+    const part = this.barter.received(name, item, count)
+    const plan = this.agent.builder?.current
+    if (!part && plan && this.joint.received(name, item, count, safe(() => building.remaining(plan, this.bot).counts) || {})) {
+      if (Date.now() - (this.thankedAt || 0) > 20000) { this.thankedAt = Date.now(); this.say(pick(['nice, thx', 'thx, thats perfect', 'ty', 'sweet'])) }
+      this.agent.social.adjustAffinity(name, 0.5, 'brought material for the build', { quiet: true })
+      this.agent.brain?.wake?.()
+      return true
+    }
+    if (this.barter.paidUp) {
+      const who = this.barter.paidUp
+      this.barter.paidUp = null
+      this.agent.social.adjustTrust(who, 10, 'paid what they still owed you', { incident: false })
+      this.say(pick(['ok, were even', 'took you long enough. were good']))
+    }
+    return part
+  }
+
+  // --------------------------------------------------------------------------------------------------------------
+  // Building something together (joint.js)
+  // --------------------------------------------------------------------------------------------------------------
+
+  /** The spot they look at, from where they stand: what "over there" means. */
+  lookedAt (name) {
+    const e = this.visible(name)
+    if (!e) return null
+    const hit = safe(() => this.bot.world.raycast(e.position.offset(0, 1.62, 0), new Vec3(...Object.values(rayDir({ yaw: e.yaw, pitch: e.pitch, fov: 70 }, 0, 0))), 80))
+    return hit?.position || null
+  }
+
+  /** The wood to build with here: what it carries plenty of, else what grows around it. */
+  woodHere () {
+    const { inv } = this.kit()
+    const of = (n) => n.match(/^(.*)_(?:log|planks)$/)?.[1]
+    const sums = {}
+    for (const [n, c] of Object.entries(inv)) if (of(n) && !/stripped/.test(n)) sums[of(n)] = (sums[of(n)] || 0) + c * (/_log$/.test(n) ? 4 : 1)
+    const most = Object.entries(sums).sort((a, b) => b[1] - a[1])[0]
+    if (most?.[1] >= 32) return most[0]
+    const near = Object.keys(this.agent.perception?.latest?.nearbyBlocks || {}).find((n) => /_log$/.test(n) && !/stripped/.test(n))
+    return near ? of(near) : most?.[0] || null
+  }
+
+  /** A real design at the spot, without taking it on yet; null when that is too far off to see. */
+  draft (idea) {
+    const { agent, bot } = this
+    const me = bot.entity.position
+    const c = this.joint.current
+    const at = idea.at || (c.here ||= { x: me.x, y: me.y, z: me.z })
+    if (Math.hypot(at.x - me.x, at.z - me.z) > 44) return null
+    return building.planBuilding(bot, { ...idea, at, owner: agent.builder.owner, complexity: safe(() => agent.intelligence.level('building')) ?? 4 },
+      { dangerCost: (x, y, z) => safe(() => agent.learning.movement.costAt({ x, y, z })) || 0 })
+  }
+
+  /** "lets build a tower together", "bigger", "ill get the wood", "go". Returns true when it was about that. */
+  buildTalk (name, text, { whisper, addressed }) {
+    if (this.cfg.buildTogether === false) return false
+    const { agent } = this
+    const p = agent.social.profile(name)
+    if (!this.joint.isWith(name) && (agent.social.isHostile(name) || p.affinity < 35)) return false // the usual way says no
+    const plan = agent.builder?.current
+    const was = this.joint.isWith(name) ? this.joint.current : null
+    const r = this.joint.onChat(name, text, {
+      now: Date.now(), addressed, busy: this.hunt.phase === 'hunting' || this.duel.active || agent.dangerLevel?.() === 'high', woodNear: this.woodHere(),
+      plan: (idea) => this.draft(idea), percent: plan ? Math.round((plan.cursor / Math.max(1, plan.steps.length)) * 100) : 0,
+      remaining: () => (plan && this.joint.current?.state !== 'talk' ? building.remaining(plan, this.bot) : null),
+      where: (place, who) => (place === 'here' ? this.visible(who)?.position : place === 'there' ? this.lookedAt(who) : safe(() => agent.places.resolve(place, this.bot.entity.position, this.dim, { speaker: who }))) || null,
+      suggest: () => (agent.places?.home ? pick(['storage room', 'workshop', 'lookout']) : 'house').replace(' room', '')
+    })
+    if (!r) return false
+    const c = this.joint.current
+    for (const l of [r.say].flat()) this.say(l, { to: whisper ? name : null })
+    if (r.start && c) {
+      if (plan && r.plan) c.aside = plan // its own project waits
+      if (r.plan) agent.builder.current = r.plan
+      agent.memory?.addEvent?.('build', `You and ${name} agreed to build a ${c.idea.word} together.`)
+    }
+    if (r.materials && plan) building.changeMaterial(plan, r.materials, this.bot.registry)
+    if (r.stop) this.jointOver('off', was)
+    if (r.start || r.stop) {
+      const brain = agent.brain
+      if (brain) brain.obtain = brain.seek = brain.plan = null
+      const cur = agent.executor?.current?.name
+      if (cur && !HANDS_FULL.has(cur)) agent.executor.abort(r.stop ? 'the build is off' : `building with ${name}`, { quiet: true })
+      brain?.dropThought?.()
+      brain?.wake?.()
+    }
+    if (r.changed) agent.learning?.markDirty?.()
+    return true
+  }
+
+  /** It is built, or off: back to its own project, if it had one going. */
+  jointOver (how, was) {
+    const { agent } = this
+    agent.builder.current = was.aside || null
+    if (how === 'built') {
+      agent.social.adjustTrust(was.with, 4, `built a ${was.idea.word} together with you`, { incident: false })
+      agent.social.adjustAffinity(was.with, 3, 'building something together', { quiet: true })
+    }
+    agent.learning?.markDirty?.()
+  }
+
+  /** The next thing to do for a build with someone: talk, look, gather, build. */
+  jointStep (now = Date.now()) {
+    const { agent, bot } = this
+    const c = this.joint.current
+    if (!c || this.hunt.phase === 'hunting' || this.duel.active || agent.dangerLevel?.() === 'high') return null
+    // It just asked something: it stays for the answer.
+    if (c.state === 'talk') return now - c.spokeAt < 25000 && (this.seen(c.with)?.distance ?? 99) < 16 && agent.dangerLevel?.() === 'none' ? this.make({ name: 'wait', args: { seconds: 2 } }, `Talking over the ${c.idea.word} with ${c.with}.`, 'content') : null
+    if (!this.joint.working || agent.tasks?.active?.()) return null
+    // Hunger and bedtime come first, like for anyone.
+    const last = agent.memory?.actions?.at(-1)
+    const need = (safe(() => agent.strategyOptions()) || []).find((o) => o.urgent && ['eat', 'cook', 'food', 'sleep'].includes(o.id) && !(last && !last.ok && last.action === o.action.name && now - last.at < 60000))
+    if (need && !agent.brain?.obtain) return this.make(need.action, need.why, 'calm')
+    const plan = agent.builder?.current
+    const { inv } = this.kit()
+    const at = c.idea.at || c.here || bot.entity.position
+    const wood = this.woodHere()
+    const m = this.joint.move({
+      now, inv, plan, finished: Boolean(!plan && (agent.builder?.history?.at(-1)?.finishedAt || 0) > (c.startedAt || Infinity)),
+      remaining: plan ? building.remaining(plan, bot) : null, soon: plan ? building.soonNeeds(plan) : {}, near: this.seen(c.with)?.distance ?? null, online: Boolean(this.online(c.with)),
+      fetching: Boolean(agent.brain?.obtain), site: plan ? Math.hypot(plan.origin.x - bot.entity.position.x, plan.origin.z - bot.entity.position.z) : 0, wood, at: Math.hypot(at.x - bot.entity.position.x, at.z - bot.entity.position.z), draw: (idea) => this.draft(idea),
+      forward: () => (plan ? building.bringForward(plan, bot, inv) : 0)
+    })
+    if (!m) return null
+    for (const l of [m.say].flat()) this.say(l)
+    if (m.swap && plan) building.changeMaterial(plan, m.swap, bot.registry)
+    if (m.done) this.jointOver(m.done, c)
+    if (m.obtain) agent.brain.startObtain(m.obtain.item, m.obtain.count)
+    return m.name ? this.make({ name: m.name, args: m.args }, m.why, 'focused') : null
+  }
+
+  /** What barter.js weighs an offer with. */
+  barterView (name) {
+    const { agent } = this
+    const { inv, worn } = this.kit()
+    const p = agent.social.profile(name)
+    const job = agent.brain?.obtain
+    const names = [job?.item, ...(safe(() => agent.strategyOptions()) || []).map((o) => o.action?.args?.itemName)].filter(Boolean)
+    const tier = safe(() => agent.intelligence.knowledgeTier()) ?? 4
+    return {
+      inv, worn, registry: this.bot.registry, tier, wants: barter.needsFrom(names).filter((n) => !worn.includes(n)), count: (n) => inv[n] || 0,
+      affinity: p.affinity, trust: p.trust, helpful: agent.personality?.helpfulness, trader: agent.config.mind?.playstyle === 'trader',
+      near: (this.seen(name)?.distance ?? 99) < 5, enemy: agent.social.isHostile(name) || p.affinity < 20, busy: this.hunt.phase === 'hunting' || this.duel.active || agent.dangerLevel?.() === 'high'
+    }
+  }
+
+  /** "5 iron for a diamond?" and what follows. Returns true when it was about trading. */
+  tradeTalk (name, text, { whisper, addressed }) {
+    if (this.cfg.trade?.enabled === false) return false
+    const { agent } = this
+    const r = this.barter.onChat(name, text, this.barterView(name), {
+      addressed, findItem: (t) => thingNamed(t, this.bot.registry), names: [this.bot.username, agent.personality?.name, ...(agent.personality?.nicknames || [])]
+    })
+    if (!r) return false
+    this.say(r.say, { to: whisper ? name : null })
+    if (r.start || r.changed) {
+      const cur = agent.executor?.current?.name
+      if (cur && !['attackTarget', 'retreat', 'eatFood', 'giveItem'].includes(cur)) agent.executor.abort(`a trade with ${name}`, { quiet: true })
+      agent.brain?.dropThought?.()
+      agent.brain?.wake?.()
+    }
+    return true
+  }
+
+  /** It needs something it can't seem to find, and someone it gets on with is standing there: ask for a trade. */
+  askForTrade (now) {
+    const { agent } = this
+    const job = agent.brain?.obtain
+    if (this.cfg.trade?.enabled === false || this.cfg.trade?.ask === false || !job || job.flex || (job.fails || 0) + (job.explores || 0) < 2) return
+    if (this.hunt.active || this.duel.active || this.joint.working || agent.dangerLevel?.() !== 'none') return
+    const people = Object.keys(this.bot.players).filter((n) => n !== this.bot.username && (this.seen(n)?.distance ?? 99) < 20 && !agent.social.isHostile(n) && this.barter.owes(n) === null)
+      .map((n) => ({ name: n, affinity: agent.social.profile(n).affinity })).sort((a, b) => b.affinity - a.affinity)
+    if (!people.length) return
+    const need = Math.max(1, job.count - this.count(job.item))
+    const asks = this.barter.ask(barter.needsFrom([job.item])[0] || job.item, need, people, this.barterView(people[0].name), now)
+    if (asks) this.say(asks.say)
   }
 
   duelStep (now = Date.now()) {
@@ -631,6 +860,10 @@ class Together {
       this.beginHunt(was.foes || [was.target], { by: name, team: was.team, role: was.role === 'runner' ? 'hunter' : 'runner' })
       return true
     }
+    // A trade or a building being talked over: the one they were on last gets the line first ("ok" can mean either).
+    const talks = [() => this.buildTalk(name, text, { whisper, addressed }), () => this.tradeTalk(name, text, { whisper, addressed })]
+    if (this.barter.deal || (this.barter.talk?.at || 0) > (this.joint.isWith(name) ? this.joint.current.spokeAt : 0)) talks.reverse()
+    if (talks.some((f) => f())) return true
     // --- "hunt me", "lets do a manhunt, me and Kim vs you", "can we hunt you": nobody gets hunted who didn't ask for it or say yes
     if (addressed && !hunt.active && !this.noBots && HUNT_ME.test(text) && HUNT_ASK.test(text) && !HUNT_TALK.test(text)) {
       const names = Object.keys(this.bot.players).filter((n) => n !== this.bot.username)
@@ -948,14 +1181,14 @@ class Together {
 
   /** What is going on in all this right now (state.playing). */
   promptLines () {
-    return [this.hunt.line(), this.duel.line(), this.home.line(),
+    return [this.hunt.line(), this.duel.line(), this.barter.line(), this.joint.line(), this.home.line(),
       ...(this.standing.list.length ? [`Promised for later: ${this.standing.lines(4).join('; ')}.`] : [])].filter(Boolean)
   }
 
   /** What matters when talking to this person. */
   notesFor (name) {
     const promised = this.standing.lines(4, name)
-    return [this.hunt.line(), this.duel.line(), this.duel.recordLine(name), this.home.line(), promised.length ? `You promised ${name}: ${promised.map((l) => l.replace(/^[^:]+: /, '')).join('; ')}` : ''].filter(Boolean)
+    return [this.hunt.line(), this.duel.line(), this.duel.recordLine(name), this.barter.line(), ...this.barter.notesFor(name), this.joint.line(), ...this.joint.notesFor(name), this.home.line(), promised.length ? `You promised ${name}: ${promised.map((l) => l.replace(/^[^:]+: /, '')).join('; ')}` : ''].filter(Boolean)
   }
 
   /** !play, !hunt, !duel, !share, !requests. Returns the answer, or null for a command it doesn't know. */
@@ -1019,7 +1252,7 @@ class Together {
     }
   }
 
-  toJSON () { return { play: { mode: this.play.mode, base: this.baseMode }, hunt: this.hunt.toJSON(), duels: this.duel.toJSON(), household: this.home.toJSON(), standing: this.standing.toJSON() } }
+  toJSON () { return { play: { mode: this.play.mode, base: this.baseMode }, hunt: this.hunt.toJSON(), duels: this.duel.toJSON(), household: this.home.toJSON(), standing: this.standing.toJSON(), barter: this.barter.toJSON(), joint: this.joint.toJSON() } }
 }
 
 /** The [ACCEPT] in a clickable message. */

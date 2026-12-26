@@ -2219,7 +2219,7 @@ const ACTIONS = {
           const fixedItem = step.fixed && bot.inventory.items().find((i) => i.name === step.fixed || i.name.endsWith(`_${step.fixed}`))
           if (step.fixed && !fixedItem) { plan.cursor++; continue }
           const material = fixedItem ? fixedItem.name : building.materialFor(plan, step, bot)
-          if (cur.name === material) { plan.cursor++; continue }
+          if (cur.name === material || building.goodEnough(plan, step, cur.name, bot.registry)) { plan.cursor++; continue }
           if (!material) {
             if (step.optional) { plan.cursor++; continue }
             const { missing } = building.remaining(plan, bot)
@@ -2715,6 +2715,7 @@ class ActionExecutor {
       if (bedrock && BEDROCK_UNSUPPORTED.has(name)) return false
       // Only on offer where they mean something (together.js decides when): the model's list stays short.
       if (name === 'faceOff' && !this.duel?.()?.current) return false
+      if (name === 'awaitTrade' && !this.barter?.()?.deal) return false
       if (name === 'settleIn' && (!this.household?.room || this.household.room.settled)) return false
       if (name === 'stockChest' && !this.household?.chests?.length) return false
       // Game modes: adventure can't break or place blocks; spectator can only look around and talk.
@@ -2806,6 +2807,7 @@ class ActionExecutor {
       duel: this.duel, // () => the duel (duel.js)
       fairGame: this.fairGame, // (name) => fighting them is part of a game right now
       teammate: this.teammate, // (name) => on its side in a manhunt
+      drops: this.drops, // item entity id → { player, gift, deathOf }: where a thing on the ground came from
       household: this.household, // shared chests, a room, a group base (household.js)
       risk: this.risk, // () => how much it will risk (mind.riskTolerance; next to nothing on one life)
       oneLife: this.oneLife, // () => playing on one life (mind.hardcore)
@@ -2903,6 +2905,7 @@ require('./network').install(ACTIONS, { argNumber, argString, ActionError, sleep
 // Playing with others: hunting someone down, duels, shared chests and moving in (manhunt.js, duel.js, household.js).
 require('./manhunt').install(ACTIONS, { argString, ActionError, sleep, gotoGoal, goals, throwIfAborted }, SHORT)
 require('./duel').install(ACTIONS, { argString, ActionError, sleep, gotoGoal, goals, throwIfAborted, equipBestWeapon }, SHORT)
+require('./barter').install(ACTIONS, { argString, argNumber, ActionError, sleep, gotoGoal, goals, throwIfAborted, collectNearbyDrops, inventorySummary }, SHORT)
 require('./household').install(ACTIONS, { argString, ActionError, sleep, gotoGoal, goals, placeAt, placeNearby, goNextTo, throwIfAborted, Vec3 }, SHORT)
 require('./tech').install(ACTIONS, { argNumber, argString, ActionError, sleep, gotoGoal, goals, placeAt, digWithAbort, findInventoryItem, throwIfAborted }, SHORT)
 

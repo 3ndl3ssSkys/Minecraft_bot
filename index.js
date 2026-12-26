@@ -477,7 +477,12 @@ const DEFAULT_CONFIG = {
     server: {
       base: 'auto', // own: a place of its own | join: with you or the group | auto: its own, unless it is asked to live with someone or build together
       shareChests: true // chests with signs for what others may take or borrow (modes server and companion, or when asked)
-    }
+    },
+    trade: {
+      enabled: true, // "5 iron for a diamond?": weigh it, haggle, and swap by hand (barter.js)
+      ask: true // offer someone near by a trade when it can't find something it needs
+    },
+    buildTogether: true // "lets build a tower together": talk the plan over, share the work (joint.js)
   },
   // Long-term memory: what it keeps across sessions (in its save file). Independent of intelligence.learn,
   // which only stops skill growth.
@@ -2328,7 +2333,7 @@ class ChatResponder {
       if (duel) { brain.truces.set(target.username, Date.now()); brain.reflexCooldowns.set(`pvp:${target.username}`, Date.now() + 60000) }
       const task = tasks.active()
       const theirs = Boolean(task && task.from.toLowerCase() === username.toLowerCase())
-      if (u.kind === 'stop' && (boss || theirs)) brain.dropWork(username)
+      if (u.kind === 'stop' && (boss || theirs || agent.together?.joint?.isWith(username))) brain.dropWork(username)
       executor.abort(`${username} said ${u.kind}`)
       brain.forced = brain.forced.filter((d) => !d.heldUp) // "stop" five times is one stop
       brain.queueAction({ name: 'wait', args: { seconds: u.stay ? 30 : u.kind === 'wait' ? 8 : 5 } }, `${username} said "${message}"`, { heldUp: true })
@@ -3681,7 +3686,8 @@ class EventReactor {
       if (!item) return
       const from = this.drops.get(collected.id)
       this.drops.delete(collected.id)
-      if (from?.gift && Date.now() - from.at < 60000) social.onGift(from.player, item.name, item.count)
+      const trade = from?.player && Date.now() - from.at < 60000 && safe(() => this.agent.together?.received(from.player, item.name, item.count))
+      if (from?.gift && !trade && Date.now() - from.at < 60000) social.onGift(from.player, item.name, item.count)
       this.trigger('itemPickup', { item: item.name })
     })
 
@@ -4077,6 +4083,7 @@ class Brain {
 
   /** Someone who may say so called it off: the job it was on, and everything lined up behind it. */
   dropWork (by) {
+    this.agent.together?.joint?.pause()
     const t = this.agent.tasks.active()
     if (t) this.agent.tasks.cancel(t.id, by)
     this.clearForced()
@@ -5862,7 +5869,7 @@ class Agent {
     }
     if (Object.keys(this.settingOverrides).length) log.info(`In-game settings restored: ${Object.keys(this.settingOverrides).join(', ')}`)
     // The modes, the manhunt, duels, living with others and promises for later (together.js).
-    this.together = new Together(this, { play: saved.play, hunt: saved.hunt, duels: saved.duels, household: saved.household, standing: saved.standing })
+    this.together = new Together(this, { play: saved.play, hunt: saved.hunt, duels: saved.duels, household: saved.household, standing: saved.standing, barter: saved.barter, joint: saved.joint })
   }
 
   /** What the bot knows right now (for knowledge lookups and prompts). */
@@ -7018,9 +7025,11 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}\n`
     this.executor.duel = () => this.together.duel
     this.executor.fairGame = (name) => this.fairGame(name)
     this.executor.teammate = (name) => this.together.hunt.isMate(name)
+    this.executor.barter = () => this.together.barter
     this.executor.household = this.together.home
     this.executor.canSee = (e) => (safe(() => this.senses.visibleShare(bot, e)) ?? 1) > 0
     this.reactor = new EventReactor(this)
+    this.executor.drops = this.reactor.drops
     this.responder = new ChatResponder(this)
     this.brain = new Brain(this)
     this.smalltalk = new SmallTalk(this)
@@ -7163,7 +7172,7 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}\n`
       emotions.stimulate({ joy: 0.35 }, `you finished building your ${data.name}`)
       memory.addEvent('build', `You finished building ${data.name}.`)
       this.learning.reflect(`You finished building ${data.name} (${data.placed} blocks).`)
-      this.reactor.trigger('buildDone', data)
+      if (!this.together?.joint?.working) this.reactor.trigger('buildDone', data) // built with someone: together.js has the word
       return
     }
     if (type === 'gaveItem') {
