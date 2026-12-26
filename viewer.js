@@ -7,6 +7,9 @@
  * game mode, what it's doing, its goal and last thought, its inventory, the chat log, and a box to give it !commands,
  * talk to it, or make it say something in game. Always behind a key (viewer.password, or one made for you: data/viewer-key.txt).
  *
+ * viewer.watch adds a second page, /watch, that needs no key: the view, hearts and hotbar, nothing to click, no chat, no
+ * thoughts. What it is sent is moved sideways by a fixed amount, so it doesn't give away where in the world the bot is.
+ *
  * prismarine-viewer knows Minecraft up to 1.21.4. Newer worlds (26.x) are translated block by block to the nearest
  * version it knows (same block names; unknown blocks become stone or air), so the view stays readable.
  */
@@ -21,6 +24,7 @@ const viewmodels = require('./viewmodels')
 const viewworld = require('./viewworld')
 
 const MAX_FEED = 300
+const MAX_WATCHERS = 8 // pages on the view-only link at once: each is sent the world around the bot
 
 /** Map every block state of one version to the same block in another (by name; exact state when the properties match). */
 function stateMap (srcData, dstData) {
@@ -180,10 +184,15 @@ class BotViewer {
     const allowed = (req) => !password || req.query?.key === password || req.headers['x-key'] === password
 
     // Scripts the pages load by plain <script src> can't carry the key; they hold nothing private.
-    const open = (p) => p.startsWith('/view/') || p === '/voice-client.js' || p === '/favicon.ico'
-    app.use((req, res, next) => (allowed(req) || open(req.path)) ? next() : res.status(401).send('Wrong or missing key (add ?key=your-password to the address).'))
+    const open = (p) => (p.startsWith('/view/') && p !== '/view/env') || ['/voice-client.js', '/hud.js', '/hud.css', '/favicon.ico'].includes(p)
+    // The view-only page, for people without the key (viewer.watch): only to look at, never a POST.
+    const watching = (req) => Boolean(this.cfg.watch) && req.method === 'GET' && ['/watch', '/watch/state', '/view/env', '/icons'].includes(req.path)
+    app.use((req, res, next) => (allowed(req) || open(req.path) || watching(req)) ? next() : res.status(401).send('Wrong or missing key (add ?key=your-password to the address).'))
     app.use(pv.express.json())
     app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'web', 'panel.html')))
+    app.get('/watch', (req, res) => this.cfg.watch ? res.sendFile(path.join(__dirname, 'web', 'watch.html')) : res.status(404).send('Watching is switched off (viewer.watch).'))
+    app.get('/watch/state', (req, res) => this.cfg.watch ? res.json(this.watchState()) : res.status(404).json({ online: false }))
+    for (const f of ['hud.js', 'hud.css']) app.get(`/${f}`, (req, res) => res.set('Cache-Control', 'no-cache').sendFile(path.join(__dirname, 'web', f)))
     // Voice (voice.js): a small page to talk with it, and the routes the page uses.
     const voice = agent.voice
     app.get('/voice', (req, res) => res.sendFile(path.join(__dirname, 'web', 'voice.html')))
@@ -248,8 +257,10 @@ class BotViewer {
     app.get('/view/env', (req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive' })
       let last = ''
+      const full = allowed(req)
       const send = () => {
-        const e = safe(() => this.env())
+        if (!full && !this.cfg.watch) return void res.end()
+        const e = safe(() => full ? this.env() : this.moved(this.env()))
         const text = e && JSON.stringify(e)
         if (text && text !== last) { last = text; res.write(`data: ${text}\n\n`) }
       }
@@ -283,10 +294,16 @@ class BotViewer {
     })
 
     pv.setupRoutes(app, '/view') // after our routes: its compression would buffer the live event stream
-    io.use((socket, next) => (!password || socket.handshake.query?.key === password || socket.handshake.headers.referer?.includes(`key=${password}`)) ? next() : next(new Error('unauthorized')))
+    io.use((socket, next) => {
+      if (!password || socket.handshake.query?.key === password || socket.handshake.headers.referer?.includes(`key=${password}`)) return next()
+      if (!this.cfg.watch) return next(new Error('unauthorized'))
+      if (this.watchers() >= MAX_WATCHERS) return next(new Error('too many people are watching'))
+      socket.data.watch = true
+      next()
+    })
     io.on('connection', (socket) => this.onViewer(socket, pv))
 
-    server.listen(port, bindHost, () => agent.log.info(`Viewer: ${tls ? 'https' : 'http'}://${bindHost === '0.0.0.0' ? 'localhost' : bindHost}:${port}/?key=${encodeURIComponent(password)} (the bot's view, inventory, coordinates and chat; keep the key to yourself: it gives owner control)`))
+    server.listen(port, bindHost, () => agent.log.info(`Viewer: ${tls ? 'https' : 'http'}://${bindHost === '0.0.0.0' ? 'localhost' : bindHost}:${port}/?key=${encodeURIComponent(password)} (the bot's view, inventory, coordinates and chat; keep the key to yourself: it gives owner control)${this.cfg.watch ? `\n        Only watching, no key needed: ${this.watchUrl()}` : ''}`))
     server.on('error', (err) => agent.log.warn(`Viewer could not start on port ${port}: ${err.message}`))
     this.server = server
     this.io = io
@@ -295,6 +312,52 @@ class BotViewer {
     this.timer = setInterval(() => this.broadcast('state', this.status()), 1000)
     this.timer.unref?.()
     return this.url
+  }
+
+  // ------------------------------------------------------------------ watching without a key (viewer.watch)
+
+  watchUrl () { return `${this.cfg.https ? 'https' : 'http'}://${this.cfg.host === '0.0.0.0' ? 'localhost' : this.cfg.host}:${this.cfg.port}/watch` }
+
+  watchers () { return this.io ? [...this.io.of('/').sockets.values()].filter((s) => s.data.watch).length : 0 }
+
+  /** Turn the view-only page on or off while it runs; off also ends the pages that are open. */
+  setWatch (on) {
+    this.cfg.watch = Boolean(on)
+    if (!on && this.io) for (const s of this.io.of('/').sockets.values()) if (s.data.watch) s.disconnect(true)
+  }
+
+  /** What the view-only page may know: how it looks on a player's own screen. No position, chat, goals, thoughts or names of others. */
+  watchState () {
+    const s = this.status()
+    if (!s.online) return { online: false }
+    const out = {}
+    for (const k of ['online', 'botId', 'name', 'health', 'food', 'xp', 'xpProgress', 'hotbar', 'selected', 'gameMode', 'hardcore', 'fov']) out[k] = s[k]
+    return out
+  }
+
+  /** Whole chunks, so the world still lines up: whoever watches sees it around 0, 0 instead of where it is. */
+  shift () {
+    const p = this.agent.bot?.entity?.position
+    if (!this._shift && p) this._shift = { x: -(Math.floor(p.x) >> 4) * 16, z: -(Math.floor(p.z) >> 4) * 16 }
+    return this._shift || { x: 0, z: 0 }
+  }
+
+  /** The same thing with every position in it moved by shift(). */
+  moved (o) {
+    if (!o) return o
+    const { x: dx, z: dz } = this.shift()
+    const at = (p) => (p && Number.isFinite(p.x) ? { ...p, x: p.x + dx, z: p.z + dz } : p)
+    const out = { ...o }
+    for (const k of ['look', 'dig', 'pos']) if (k in out) out[k] = at(out[k])
+    return out
+  }
+
+  /** A socket for someone who only watches: everything it is sent goes through moved(). */
+  watchSocket (socket) {
+    const at = (d) => { const { x, z } = this.shift(); return { ...d, x: d.x + x, z: d.z + z } }
+    const chunk = (d) => { const { x, z } = this.shift(); return { ...d, x: d.x + x / 16, z: d.z + z / 16, ...(d.signs ? { signs: d.signs.map(at) } : {}) } }
+    const by = { column: chunk, unload: chunk, block: at, position: (d) => this.moved(d), entity: (d) => { const e = this.moved(d); delete e.uuid; return e }, world: (d) => d }
+    return { on: (...a) => socket.on(...a), emit: (ev, d) => { if (by[ev]) socket.emit(ev, by[ev](d)) } }
   }
 
   stop () {
@@ -532,12 +595,12 @@ class BotViewer {
   /** Outline what was pointed at in every open view for 20 s. */
   highlight (r) {
     if (!this.io) return
-    for (const id of this.marks || []) this.io.emit('primitive', { id })
+    for (const id of this.marks || []) this.io.to('full').emit('primitive', { id })
     this.marks = []
     const add = (start, end, color) => {
       const id = `point-${this.marks.length}`
       this.marks.push(id)
-      this.io.emit('primitive', { id, type: 'boxgrid', start, end, color })
+      this.io.to('full').emit('primitive', { id, type: 'boxgrid', start, end, color })
     }
     for (const b of r.blocks.slice(0, 6)) add({ x: b.pos.x, y: b.pos.y, z: b.pos.z }, { x: b.pos.x + 1, y: b.pos.y + 1, z: b.pos.z + 1 }, 'yellow')
     for (const e of r.entities.slice(0, 6)) {
@@ -792,6 +855,11 @@ class BotViewer {
   onViewer (socket, pv) {
     const bot = this.agent.bot
     if (!bot?.entity) { socket.disconnect(); return }
+    if (socket.data.watch) { // only ever the page with positions moved
+      if (safe(() => bot.registry.isNewerOrEqualTo('1.13')) === false) return void socket.disconnect()
+      return this.onGameViewer(this.watchSocket(socket))
+    }
+    socket.join('full')
     if (socket.handshake.query?.engine === 'game') return this.onGameViewer(socket)
     const known = pv.getVersion(bot.version)
     const viewVersion = known || '1.21.4'

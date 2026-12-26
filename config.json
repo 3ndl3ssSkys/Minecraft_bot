@@ -298,7 +298,7 @@
   },
   "play": {
     "mode": "own",
-    "manhunt": { "target": "", "headStartMinutes": 10, "lives": 0, "timeLimitMinutes": 0 },
+    "manhunt": { "role": "hunter", "target": "", "team": [], "headStartMinutes": 10, "lives": 0, "timeLimitMinutes": 0 },
     "pvp": { "opponents": [], "firstTo": 3, "until": "low", "countdown": 3, "kit": "" },
     "rival": { "players": [], "attack": "ready" },
     "server": { "base": "auto", "shareChests": true }
@@ -382,6 +382,7 @@
     "fov": 70,
     "engine": "game",
     "gameFiles": true,
+    "watch": false,
     "https": false
   },
   "research": {
@@ -473,6 +474,9 @@
   "logging": {
     "level": "info",
     "logThoughts": true,
+    "file": true,
+    "keepFiles": 10,
+    "maxFileMb": 20,
     "trainingData": false
   }
 }

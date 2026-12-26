@@ -714,6 +714,7 @@ function assertMayFightPlayer (ctx, name, sparring, game = false) {
   if (config.behavior.protectedPlayers.some((p) => p.toLowerCase() === lower)) {
     throw new ActionError('NOT_ALLOWED', `${name} is protected; you won't attack them.`)
   }
+  if (ctx.teammate?.(name)) throw new ActionError('NOT_ALLOWED', `${name} is on your side in this manhunt.`)
   // A manhunt, a duel you both agreed to, a rival: part of the game (together.js).
   if (ctx.fairGame?.(name)) return
   if (pvp.neverAttackOwners && ctx.social?.role(name) === 'owner' && !sparring) {
@@ -2752,7 +2753,7 @@ class ActionExecutor {
   async execute (name, args = {}) {
     const started = Date.now()
     const base = { action: name, args }
-    const finish = (r) => ({ ...base, ...r, durationMs: Date.now() - started })
+    const finish = (r) => { const out = { ...base, ...r, durationMs: Date.now() - started }; this.log?.tally?.action(name, out); return out }
 
     if (this.current) return finish({ ok: false, code: 'BUSY', message: `Already running ${this.current.name}.` })
     const action = ACTIONS[name]
@@ -2804,6 +2805,7 @@ class ActionExecutor {
       trail: this.trail, // (name) => what it has to go on about someone out of sight (together.js, manhunt.js)
       duel: this.duel, // () => the duel (duel.js)
       fairGame: this.fairGame, // (name) => fighting them is part of a game right now
+      teammate: this.teammate, // (name) => on its side in a manhunt
       household: this.household, // shared chests, a room, a group base (household.js)
       risk: this.risk, // () => how much it will risk (mind.riskTolerance; next to nothing on one life)
       oneLife: this.oneLife, // () => playing on one life (mind.hardcore)

@@ -35,7 +35,11 @@ const GIVE_UP = /\b(?:i (?:give up|surrender|forfeit|quit|am done)|you win|you g
 const BREAK = /^(?:stop|wait|pause|time ?out|hold on|truce|be right back|one sec|please stop)\b.{0,24}$/
 const YES = /^(?:yes|yeah|yep|sure|ok|okay|please|of course|go ahead|alright|absolutely|why not)\b/
 const NO = /^(?:no|nah|not now|go|keep going|continue|carry on|i am (?:back|ready)|ready|back)\b/
-const HUNT_ME = /\b(?:man ?hunt|hunt me|come hunt me|try to hunt me)\b/
+const HUNT_ME = /\b(?:man ?hunt|hunt(?:ing)?)\b/
+const HUNT_ASK = /\b(?:hunt me|let'?s|let us|want to|wanna|play|do|start|down for|up for|try|help me|can|could|with me|vs|versus|against|you run|run)\b/
+const HUNT_TALK = /\b(?:how|was|were|did|yesterday|last|video|not|never|hunt(?:ing)? (?:you|me|him|her|them) down)\b/
+const IN = /^(?:i am in|i am down|in|down|count me in|let'?s go|let us go|bet)\b/
+const SWAP = /^(?:(?:ok(?:ay)? |now )*(?:switch|swap)(?: sides| roles)?|(?:ok(?:ay)? |now )*(?:you run|your turn to run|my turn to hunt|i hunt|we hunt|your turn to hunt|you hunt|my turn to run))\b/
 const TAUNTS = ['well well', 'wrong place to be', 'been waiting for this', 'fight me', 'thats my spot', 'hey. nice gear, ill take it']
 // Busy with something a sighting doesn't interrupt.
 const HANDS_FULL = new Set(['attackTarget', 'retreat', 'trackPlayer', 'faceOff', 'eatFood', 'respawn', 'hide', 'stayHidden', 'comeOut'])
@@ -66,6 +70,7 @@ class Together {
     this.pendingRoom = null // someone offered it a place, and it asked where that is
     this.pendingAt = 0
     this.huntSet = this.hunt.active
+    this.asking = null // a hunt someone proposed with others in it: who still has to say yes
   }
 
   get cfg () { return this.agent.config.play || {} }
@@ -96,7 +101,7 @@ class Together {
 
   /** May it fight this player right now, as part of the game being played? 'hunt' | 'duel' | 'rival' | null. */
   fairGame (name, now = Date.now()) {
-    if (!name || this.isProtected(name)) return null
+    if (!name || this.isProtected(name) || this.hunt.isMate(name)) return null
     if (this.hunt.isTarget(name)) {
       if (this.hunt.phase === 'hunting') return now < this.pausedUntil ? null : 'hunt'
       const hit = this.agent.lastAttacker // in the head start it only defends itself
@@ -108,12 +113,18 @@ class Together {
   }
 
   /** Are hits between them part of a game (no hard feelings: no trust lost, no grudge)? */
-  inGame (name) { return Boolean(this.hunt.isTarget(name) || (this.duel.isOpponent(name) && !['asked'].includes(this.duel.state)) || this.isRival(name)) }
+  inGame (name) { return Boolean(this.hunt.isTarget(name) || this.hunt.isMate(name) || (this.duel.isOpponent(name) && !['asked'].includes(this.duel.state)) || this.isRival(name)) }
 
   /** Nothing to lose by dying: a duel round, or a hunt with lives to spare. */
   allIn (name) {
     if (this.duel.fair(name)) return !this.agent.oneLife?.()
-    return this.hunt.isTarget(name) && !this.hunt.current.lives && !this.agent.oneLife?.()
+    return this.hunt.isTarget(name) && !this.hunt.runs && !this.hunt.current.lives && !this.agent.oneLife?.()
+  }
+
+  /** How much it risks in the game going on: a hunter with lives to spare takes chances, a runner has one life. */
+  risk (r) {
+    if (this.hunt.phase !== 'hunting') return r
+    return this.hunt.runs ? Math.min(r, 0.3) : this.hunt.current.lives ? r : Math.max(r, 0.8)
   }
 
   // --------------------------------------------------------------------------------------------------------------
@@ -147,7 +158,7 @@ class Together {
     const text = msg.toString()
     if (/^chat\.type\.advancement/.test(msg.translate || '') && /Free the End/i.test(text)) {
       const by = Object.keys(this.bot.players).find((n) => text.includes(n))
-      this.say(this.hunt.onDragonKilled(by))
+      this.say(this.hunt.onDragonKilled(by, this.bot.username))
       return
     }
     if (this.noBots) return
@@ -192,8 +203,9 @@ class Together {
     if (this.duel.isOpponent(name)) this.say(this.duel.onDeath(name, this.bot.username))
     if (this.hunt.isTarget(name)) {
       const by = killer && low(killer) === low(this.bot.username)
-      if (this.hunt.phase === 'hunting') this.agent.memory?.addEvent('hunt', `The manhunt is over: ${name} died${by ? ', and you got them' : ''}.`)
-      this.say(this.hunt.onTargetDeath())
+      const runners = this.hunt.phase === 'hunting' && !this.hunt.runs
+      this.say(this.hunt.onTargetDeath(name))
+      if (runners) this.agent.memory?.addEvent('hunt', `${this.hunt.active ? `One runner less: ${name}` : `The manhunt is over: ${name}`} died${by ? ', and you got them' : ''}.`)
     }
   }
 
@@ -205,8 +217,8 @@ class Together {
   /** A fight ended (attackTarget). */
   onFight (d) { if (d?.isPlayer) this.say(this.duel.onFight(d.label, d.outcome)) }
 
-  say (lines, { to = null, now = false } = {}) {
-    for (const l of [].concat(lines || []).filter(Boolean)) this.agent.chat?.send(l, 'reply', { exact: true, now, ...(to ? { whisperTo: to } : {}) })?.catch?.(() => {})
+  say (lines, { to = null, now = false, hurry = false } = {}) {
+    for (const l of [].concat(lines || []).filter(Boolean)) this.agent.chat?.send(l, 'reply', { exact: true, now, hurry, ...(to ? { whisperTo: to } : {}) })?.catch?.(() => {})
   }
 
   /** Something in character about a situation, with plain words to fall back on. */
@@ -224,11 +236,17 @@ class Together {
     if (!this.bot?.entity || agent.dead) return
     this.startSetHunt()
     if (hunt.active) {
-      const lines = hunt.tick({ now, online: Boolean(this.online(hunt.current.target)) })
+      const lines = hunt.tick({ now, online: hunt.foes().some((n) => this.online(n)) })
       this.say(lines, { now: true }) // "time's up" is worth nothing after the first hit
-      const e = hunt.active && this.visible(hunt.current.target)
-      if (e) hunt.sighted(e.position, now)
+      if (!hunt.runs) {
+        for (const n of hunt.foes()) {
+          const e = this.visible(n)
+          if (e && hunt.sighted(e.position, now, n)) this.callOut(n, e.position, now)
+        }
+        this.pickRunner(now)
+      }
     }
+    if (this.asking && now - this.asking.at > 45000) this.settleAsked()
     // A plugin's countdown ends in a title ("FIGHT!").
     const t = this.duel.state === 'plugin' && agent.network?.title
     if (t && now - t.at < 1500 && /^\s*(?:fight|go|start)!*\s*$/i.test(`${t.text}`)) this.duel.go()
@@ -236,7 +254,7 @@ class Together {
     const cur = agent.executor?.current?.name
     if (!HANDS_FULL.has(cur) && now - (this.jumpedAt || 0) > 2000 && !agent.reflexes?.busy) {
       const step = this.huntStep(now) || (this.duel.state === 'round' ? this.duelStep(now) : null)
-      if (step?.action.name === 'attackTarget') {
+      if (step && ['attackTarget', 'retreat'].includes(step.action.name)) {
         this.jumpedAt = now
         if (cur) agent.executor.abort('they are right here', { quiet: true })
         agent.brain?.dropThought?.()
@@ -255,25 +273,36 @@ class Together {
     safe(() => this.askForRoom(now))
   }
 
-  /** The hunt chosen before it joined starts when the one it hunts is in the world. */
+  /** The hunt chosen before it joined starts when the other side is in the world (two minutes after the first of them, at most). */
   startSetHunt () {
     if (!this.play.is('manhunt') || this.huntSet) return
     const m = this.cfg.manhunt || {}
-    const want = m.target || this.owners()[0]
-    if (!want) { this.huntSet = true; this.agent.log.warn('Manhunt: nobody to hunt. Set play.manhunt.target (npm run play asks for it).'); return }
-    const target = this.online(want)
-    if (target) this.beginHunt(target, { minutes: m.headStartMinutes, lives: m.lives, limit: m.timeLimitMinutes })
+    const want = manhunt.listOf(m.target).length ? manhunt.listOf(m.target) : this.owners().slice(0, 1)
+    if (!want.length) { this.huntSet = true; this.agent.log.warn('Manhunt: nobody to hunt. Set play.manhunt.target (npm run play asks for it).'); return }
+    const here = want.filter((n) => this.online(n))
+    if (!here.length) { this.firstHere = 0; return }
+    this.firstHere ||= Date.now()
+    if (here.length < want.length && Date.now() - this.firstHere < 2 * MIN) return
+    this.beginHunt(want.map((n) => this.online(n) || n), { minutes: m.headStartMinutes, lives: m.lives, limit: m.timeLimitMinutes, team: manhunt.listOf(m.team), role: m.role === 'runner' ? 'runner' : 'hunter' })
   }
 
-  beginHunt (target, { minutes, lives, limit, by = '' } = {}) {
+  /** @param {string|string[]} who who it hunts, or who hunts it (role "runner") */
+  beginHunt (who, { minutes, lives, limit, by = '', team = [], role = 'hunter' } = {}) {
     this.huntSet = true
-    if (this.isProtected(target)) { this.agent.log.warn(`${target} is in behavior.protectedPlayers: no hunt.`); return { ok: false, error: `${target} is protected` } }
-    if (this.agent.config.pvp?.mode === 'never') { this.agent.log.warn('pvp.mode is "never": it can\'t hunt anyone.'); return { ok: false, error: 'pvp.mode is never' } }
+    this.asking = null
+    const runs = role === 'runner'
+    const named = manhunt.listOf(who)
+    const foes = runs ? named : named.filter((n) => !this.isProtected(n))
+    if (!foes.length) { this.agent.log.warn(`${named.join(', ')} is in behavior.protectedPlayers: no hunt.`); return { ok: false, error: `${named.join(', ')} is protected` } }
+    if (!runs && this.agent.config.pvp?.mode === 'never') { this.agent.log.warn('pvp.mode is "never": it can\'t hunt anyone.'); return { ok: false, error: 'pvp.mode is never' } }
     const m = this.cfg.manhunt || {}
-    const say = this.hunt.start(target, { minutes: minutes ?? m.headStartMinutes ?? 10, lives: this.agent.oneLife?.() ? 1 : lives ?? m.lives ?? 0, limit: limit ?? m.timeLimitMinutes ?? 0, by })
+    const min = minutes ?? m.headStartMinutes ?? 10
+    const say = this.hunt.start(foes, { minutes: min, lives: this.agent.oneLife?.() ? 1 : lives ?? m.lives ?? 0, limit: limit ?? m.timeLimitMinutes ?? 0, by, role, team: manhunt.listOf(team).filter((n) => !foes.some((f) => low(f) === low(n))).map((n) => this.online(n) || n) })
     this.pausedUntil = 0
+    this.toldMates = new Map()
+    if (runs && this.bot?.entity) { const p = this.bot.entity.position; this.hunt.current.from = { x: p.x, z: p.z, dim: this.dim } }
     this.agent.log.info(this.hunt.line())
-    this.agent.memory?.addEvent('hunt', `A manhunt started: you hunt ${target} after a head start of ${minutes ?? m.headStartMinutes ?? 10} minutes.`)
+    this.agent.memory?.addEvent('hunt', `A manhunt started: ${runs ? `${manhunt.andList(foes)} hunt you` : `you hunt ${manhunt.andList(foes)}`} after a head start of ${min} minutes.`)
     this.say(say)
     return { ok: true }
   }
@@ -283,6 +312,84 @@ class Together {
     this.huntSet = true
     this.askedOff = 0
     if (['attackTarget', 'trackPlayer'].includes(this.agent.executor?.current?.name)) this.agent.executor.abort('the hunt is over')
+  }
+
+  /** Several runners: the one it can see, else the one it knows most about. It doesn't run to and fro between them. */
+  pickRunner (now = Date.now()) {
+    const { hunt, agent } = this
+    const foes = hunt.foes().filter((n) => this.online(n))
+    if (hunt.phase !== 'hunting' || !foes.length || hunt.foes().length < 2) return
+    const was = hunt.current.target
+    const seen = foes.map((n) => ({ n, s: this.seen(n) })).filter((x) => x.s).sort((a, b) => a.s.distance - b.s.distance)
+    if (seen.length) {
+      const cur = seen.find((x) => x.n === was)
+      if (!cur || cur.s.distance > seen[0].s.distance + 6) hunt.focus(seen[0].n, now)
+    } else if (!foes.includes(was) || now - (hunt.current.focusAt || 0) > 20000) {
+      const best = foes.map((n) => ({ n, sure: (safe(() => this.trail(n).leads()[0]?.sure) || 0) + (n === was ? 0.15 : 0) })).sort((a, b) => b.sure - a.sure)[0]
+      if (!hunt.focus(best.n, now)) hunt.current.focusAt = now
+    }
+    // On somebody else's trail when this one walked by.
+    const cur = agent.executor?.current
+    if (hunt.current.target !== was && cur?.name === 'trackPlayer') { agent.executor.abort(`after ${hunt.current.target} now`, { quiet: true }); agent.brain?.wake?.() }
+  }
+
+  /** It has a runner in sight: the ones hunting with it hear where, in a whisper (the runners read public chat too). */
+  callOut (name, pos, now = Date.now()) {
+    const { hunt, agent } = this
+    const mates = hunt.team().map((n) => this.online(n)).filter(Boolean).slice(0, 4)
+    if (!mates.length || hunt.phase !== 'hunting' || now - (this.toldMates?.get(low(name)) || 0) < 40000) return
+    ;(this.toldMates ||= new Map()).set(low(name), now)
+    let where
+    if (agent.coordsKnown?.()) where = `at ${Math.floor(pos.x)} ${Math.floor(pos.y)} ${Math.floor(pos.z)}`
+    else {
+      const spot = safe(() => agent.places.landmarks.spot(pos, this.dim, {}))
+      where = spot && !/^somewhere/.test(spot) ? spot : 'near me'
+    }
+    for (const m of mates) this.say(`${pick(['i see', 'found', 'got eyes on'])} ${name} ${where}`, { to: m, now: true, hurry: true })
+  }
+
+  /** What someone hunting with it says about where a runner is. */
+  mateSays (name, text, resolve) {
+    const { hunt, agent } = this
+    const c = manhunt.callout(text, hunt.foes())
+    if (!c) return
+    const about = c.who || (hunt.foes().length === 1 ? hunt.foes()[0] : hunt.current.target)
+    const w = this.visible(name)?.position || safe(() => agent.whereabouts?.of(name, this.dim, { maxAge: 2 * MIN }))
+    let pos = null
+    let label = ''
+    if (c.place) {
+      const line = c.place.replace(new RegExp(`\\b${low(about).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:'s)?\\b`, 'g'), 'i').replace(/\b(?:he|she|they)\b/g, 'i').replace(/\bi (?:is|are|went|goes|ran|was)(?: to)?\b/g, 'i am at').replace(/\bi (?=at|by|near|in|over|inside)/g, 'i am ')
+      const a = safe(() => whereAnswer(line, { resolve, coords: agent.coordsKnown() }))
+      if (a?.pos) { pos = a.pos; label = a.label || '' }
+    } else if (c.dir && w) { pos = { x: w.x + c.dir.x * 45, z: w.z + c.dir.z * 45 }; label = 'which way they went' } else if (c.here && w) { pos = { x: w.x, y: w.y, z: w.z }; label = `near ${name}` }
+    if (!pos) return
+    const t = hunt.track(about)
+    t.told = { x: pos.x, z: pos.z, ...(Number.isFinite(pos.y) ? { y: pos.y } : {}), at: Date.now(), by: name, label, dim: this.dim }
+    t.searched = t.searched.filter((s) => Math.hypot(s.x - pos.x, s.z - pos.z) >= 20) // looked there before they said so
+    agent.log.info(`${name} called out ${about}${label ? ` (${label})` : ''}`)
+    if (hunt.phase !== 'hunting' || this.seen(hunt.current.target)) return
+    hunt.focus(about)
+    if (agent.executor?.current?.name === 'trackPlayer') { agent.executor.abort(`${name} knows where ${about} is`, { quiet: true }); agent.brain?.wake?.() }
+  }
+
+  /** "lets do a manhunt, me and Kim vs you": asks whoever didn't say so themselves whether they're in. */
+  proposeHunt (name, teams, o) {
+    const foes = teams.foes.filter((n) => teams.role === 'runner' || !this.isProtected(n))
+    const ask = foes.filter((n) => low(n) !== low(name) && this.online(n))
+    if (!foes.length) return false
+    if (!ask.length) { this.beginHunt(foes, { ...o, role: teams.role, team: teams.team, by: name }); return true }
+    this.asking = { by: name, teams, o, yes: foes.filter((n) => low(n) === low(name)), wait: new Set(ask.map(low)), at: Date.now() }
+    this.say(`${manhunt.andList(ask.map((n) => n.replace(/^[.*]/, '')))}, you in${teams.role === 'runner' ? '' : ' to get hunted'}? yes or no`)
+    return true
+  }
+
+  /** Everyone asked has answered (or 45 seconds went by): it starts with who said yes. */
+  settleAsked () {
+    const a = this.asking
+    this.asking = null
+    if (!a) return
+    if (!a.yes.length) { this.say(pick(['ok no manhunt then', 'nobody? ok never mind'])); return }
+    this.beginHunt(a.yes, { ...a.o, role: a.teams.role, team: a.teams.team, by: a.by })
   }
 
   // --------------------------------------------------------------------------------------------------------------
@@ -314,9 +421,26 @@ class Together {
 
   huntStep (now = Date.now()) {
     const h = this.hunt
+    if (h.runs) return this.runStep(now)
     if (h.phase !== 'hunting' || now < this.pausedUntil || !this.online(h.current.target)) return null
     const m = h.move({ now, visible: this.seen(h.current.target), health: this.bot.health, hunger: this.bot.food, ...this.kit() })
     return m ? this.make({ name: m.name, args: m.args }, m.why) : null
+  }
+
+  /** The other way round: it is the one they hunt. */
+  runStep (now = Date.now()) {
+    const { agent, bot, hunt } = this
+    if (!hunt.active || now < this.pausedUntil) return null
+    const hit = agent.lastAttacker
+    const last = agent.memory?.actions?.at(-1)
+    const from = hunt.current.from
+    const m = hunt.flight({
+      now, me: bot.entity.position, health: bot.health, start: from && from.dim === this.dim ? from : null,
+      hunters: hunt.foes().map((n) => ({ name: n, ...this.seen(n) })).filter((x) => x.id !== undefined),
+      hit: Boolean(hit && hunt.isTarget(hit.name) && now - hit.at < 4000), failed: Boolean(last && !last.ok && last.action === 'explore' && now - last.at < 5000),
+      beats: (id) => safe(() => agent.brain.fightOrFlight(bot.entities[id])) === 'fight'
+    })
+    return m ? this.make({ name: m.name, args: m.args }, m.why, m.name === 'retreat' ? 'nervous' : 'determined') : null
   }
 
   duelStep (now = Date.now()) {
@@ -370,21 +494,22 @@ class Together {
   trail (name) {
     const { agent } = this
     const key = low(name)
-    const t = this.hunt.isTarget(name) ? this.hunt : (this.tracks.has(key) ? this.tracks : this.tracks.set(key, { last: null, searched: [], spin: 0 })).get(key)
+    const hunted = this.hunt.isTarget(name)
+    const t = hunted ? this.hunt.track(name) : (this.tracks.has(key) ? this.tracks : this.tracks.set(key, { last: null, searched: [], spin: 0 })).get(key)
     const me = () => this.bot.entity.position
     const marks = agent.places?.landmarks
     const inDim = (p) => (p && (!p.dim || p.dim === this.dim) ? p : null)
     const view = () => {
       const w = safe(() => agent.whereabouts?.of(name, this.dim, { maxAge: 10 * MIN }))
       const seen = this.visible(name)
-      if (seen && t !== this.hunt) t.last = { pos: { x: seen.position.x, y: seen.position.y, z: seen.position.z }, at: Date.now(), vel: null }
+      if (seen && !hunted) t.last = { pos: { x: seen.position.x, y: seen.position.y, z: seen.position.z }, at: Date.now(), vel: null }
       const uuid = this.bot.players[this.online(name)]?.uuid
       const f = inDim(marks?.lastFallen(name))
       const said = this.claims.get(key)
       return {
         me: me(), seen: t.last || (w ? { pos: { x: w.x, y: w.y ?? me().y, z: w.z }, at: w.at } : null),
         locator: this.locator.read(uuid, me()), compass: manhunt.compassHeading({ items: this.bot.inventory.slots.filter(Boolean), spawnMoves: this.spawnMoves, me: me(), dim: this.dim }),
-        said: inDim(said), died: f ? { x: f.x, y: f.y, z: f.z, at: f.at } : null,
+        told: inDim(t.told), said: inDim(said), died: f ? { x: f.x, y: f.y, z: f.z, at: f.at } : null,
         base: inDim(marks?.marks?.find((m) => m.kind === 'base' && low(m.by) === key)), spawn: inDim(marks?.spawn), searched: t.searched
       }
     }
@@ -420,6 +545,7 @@ class Together {
         if (p.kind === 'base' && !mine && this.home.group && this.home.group.x === null) this.settleGroup(pos)
       }
     }
+    if (this.hunt.isMate(name) && !this.hunt.runs) safe(() => this.mateSays(name, text, resolve))
     if (this.hunt.isTarget(name) || this.tracks.has(low(name)) || this.duel.isOpponent(name)) {
       const w = /\b(?:i am|at|near|by|over|in|coords?|come)\b/.test(text) && safe(() => whereAnswer(text, { resolve, coords: agent.coordsKnown() }))
       if (w?.pos) {
@@ -446,7 +572,7 @@ class Together {
     const boss = agent.social?.role(name) === 'owner'
     const to = whisper ? name : null
     // --- The manhunt
-    if (hunt.active && (boss || hunt.isTarget(name))) {
+    if (hunt.active && (boss || hunt.isTarget(name) || hunt.isMate(name))) {
       if (HUNT_OFF.test(text)) { this.endHunt('off'); return true }
       if (hunt.isTarget(name)) {
         if (this.askedOff && now - this.askedOff < 45000) {
@@ -459,7 +585,11 @@ class Together {
             return true
           }
         }
-        if (hunt.phase === 'hunting' && GIVE_UP.test(text)) { this.endHunt('caught'); return true }
+        if (hunt.phase === 'hunting' && GIVE_UP.test(text)) {
+          this.say(hunt.out(name))
+          if (!hunt.active) this.endHunt()
+          return true
+        }
         if (BREAK.test(text)) {
           this.pausedUntil = now + 45000
           this.askedOff = now
@@ -482,20 +612,36 @@ class Together {
       }
     }
     if (cue?.kind === 'challenge' && addressed) return this.challenged(name, cue, whisper)
-    // "again" right after a manhunt.
-    const was = hunt.history.at(-1)
-    if (!hunt.active && was && low(was.target) === low(name) && now - was.at < 3 * MIN && /^(?:again|rematch|one more|another (?:round|one)|run it back)\b/.test(text)) {
-      this.beginHunt(this.online(name) || name, { by: name })
+    // "you in?"
+    if (this.asking?.wait.has(low(name)) && (YES.test(text) || IN.test(text) || /^no?(?:pe|ah)?\b|\bnot (?:me|now|today)\b/.test(text))) {
+      const a = this.asking
+      a.wait.delete(low(name))
+      if (YES.test(text) || IN.test(text)) a.yes.push(this.online(name) || name)
+      if (!a.wait.size) this.settleAsked()
       return true
     }
-    // --- "hunt me", "lets do a manhunt, 5 min head start": only the one who wants to be hunted can start one here
-    if (addressed && !hunt.active && !this.noBots && HUNT_ME.test(text) && /\b(?:hunt me|let'?s|want to|wanna|play|do|start|down for|up for|try)\b/.test(text) && !/\b(?:how|was|were|did|yesterday|last|video|not|never)\b/.test(text)) {
+    // "again" right after a manhunt, the same way or with the sides swapped.
+    const was = hunt.history.at(-1)
+    const wasIn = was && [...(was.foes || [was.target]), ...(was.team || [])].some((n) => low(n) === low(name))
+    if (!hunt.active && wasIn && now - was.at < 3 * MIN && /^(?:again|rematch|one more|another (?:round|one)|run it back)\b/.test(text)) {
+      this.beginHunt(was.foes || [was.target], { by: name, team: was.team, role: was.role })
+      return true
+    }
+    if (!hunt.active && wasIn && now - was.at < 3 * MIN && SWAP.test(text) && !agent.oneLife?.()) {
+      this.beginHunt(was.foes || [was.target], { by: name, team: was.team, role: was.role === 'runner' ? 'hunter' : 'runner' })
+      return true
+    }
+    // --- "hunt me", "lets do a manhunt, me and Kim vs you", "can we hunt you": nobody gets hunted who didn't ask for it or say yes
+    if (addressed && !hunt.active && !this.noBots && HUNT_ME.test(text) && HUNT_ASK.test(text) && !HUNT_TALK.test(text)) {
+      const names = Object.keys(this.bot.players).filter((n) => n !== this.bot.username)
+      const teams = manhunt.readTeams(text, { speaker: this.online(name) || name, bot: [this.bot.username, agent.personality?.name, ...(agent.personality?.nicknames || [])].filter(Boolean), names })
+      if (!teams || (!teams.named && !/\bman ?hunt\b/.test(text))) return false
       if (!boss && (agent.social.isHostile(name) || agent.social.profile(name).affinity < 35)) return false
+      if (teams.role === 'runner' && agent.oneLife?.()) { this.tell(name, `${name} wants to hunt you in a manhunt. You're on one life and won't risk it for a game. Say no in a few words.`, whisper, ['nah im on one life', 'not with one life lol']); return true }
       const m = text.match(/\b(\d{1,3}) ?(?:m|min|mins|minutes?)\b/)
       const l = text.match(/\b(\d{1,2}|one|two|three|five) (?:lives|life)\b/)
       const n = l ? Number(l[1]) || { one: 1, two: 2, three: 3, five: 5 }[l[1]] : undefined
-      this.beginHunt(this.online(name) || name, { minutes: m ? Number(m[1]) : undefined, lives: n, by: name })
-      return true
+      return this.proposeHunt(name, teams, { minutes: m ? Number(m[1]) : undefined, lives: n })
     }
     return false
   }
@@ -821,18 +967,26 @@ class Together {
         const r = this.play.set(word)
         if (!r.ok) return r.error
         this.agent.learning?.markDirty?.()
-        if (r.mode === 'manhunt') { this.huntSet = false; return `manhunt it is. target: ${this.cfg.manhunt?.target || this.owners()[0] || 'nobody set (!hunt <player>)'}` }
+        if (r.mode === 'manhunt') { this.huntSet = false; return `manhunt it is. ${this.cfg.manhunt?.role === 'runner' ? 'hunted by' : 'target'}: ${manhunt.listOf(this.cfg.manhunt?.target).join(', ') || this.owners()[0] || 'nobody set (!hunt <player>)'}` }
         if (this.hunt.active) this.endHunt('off')
         return `ok, from now on: ${r.mode} (${r.about}).`
       }
       case 'hunt': {
-        if (!word || word === 'status') return this.hunt.line() || `no hunt on. ${this.hunt.history.length ? `last one: ${this.hunt.history.at(-1).target}, ${this.hunt.history.at(-1).result}` : 'usage: hunt <player> [minutes] | off'}`
+        if (!word || word === 'status') return this.hunt.line() || `no hunt on. ${this.hunt.history.length ? `last one: ${manhunt.andList(this.hunt.history.at(-1).foes || [this.hunt.history.at(-1).target])}, ${this.hunt.history.at(-1).result}` : 'usage: hunt <player> [player...] [with <player>...] [minutes] | hunt you [minutes] (you run) | off'}`
         if (['off', 'stop', 'end', 'cancel'].includes(word)) { if (!this.hunt.active) return 'no hunt on.'; this.endHunt('off'); return 'hunt called off.' }
-        const target = this.online(word === 'me' ? username : rest[0])
-        if (!target) return `${rest[0]} isn't online.`
-        const min = Number(rest[1])
-        const r = this.beginHunt(target, { minutes: Number.isFinite(min) ? min : undefined, by: username })
-        return r.ok ? `hunting ${target}, head start ${Number.isFinite(min) ? min : this.cfg.manhunt?.headStartMinutes ?? 10} min. "hunt off" ends it.` : r.error
+        const words = rest.map((x) => String(x).replace(/,$/, '')).filter((x) => x && !/^(?:and|,)$/i.test(x))
+        const min = words.map(Number).find((n) => Number.isFinite(n))
+        const people = words.filter((x) => !Number.isFinite(Number(x)))
+        const k = people.findIndex((x) => /^with$/i.test(x))
+        const runs = /^(?:you|yourself|bot)$/i.test(people[0]) || low(people[0]) === low(this.bot.username)
+        const named = (list) => list.map((x) => (/^me$/i.test(x) ? username : x))
+        const foes = named(runs ? [] : k < 0 ? people : people.slice(0, k))
+        const team = named(k < 0 ? [] : people.slice(k + 1))
+        if (runs) foes.push(...(team.length ? team.splice(0) : [username]))
+        const away = [...foes, ...team].find((n) => !this.online(n))
+        if (away) return `${away} isn't online.`
+        const r = this.beginHunt(foes.map((n) => this.online(n)), { minutes: min, by: username, team, role: runs ? 'runner' : 'hunter' })
+        return r.ok ? `${runs ? `running from ${foes.join(', ')}` : `hunting ${this.hunt.foes().join(', ')}${team.length ? ` with ${team.join(', ')}` : ''}`}, head start ${min ?? this.cfg.manhunt?.headStartMinutes ?? 10} min. "hunt off" ends it.` : r.error
       }
       case 'duel': {
         if (!word || word === 'score') return this.duel.active ? this.duel.score() : `no duel on. usage: duel <player> [first to] | off${this.duel.recordLine(username) ? `. ${this.duel.recordLine(username)}` : ''}`

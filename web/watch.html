@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Watching</title>
+<link rel="stylesheet" href="/hud.css">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color: #e8e8e8; font: 14px/1.4 system-ui, sans-serif; }
+  #viewbox { position: fixed; inset: 0; }
+  iframe { width: 100%; height: 100%; border: 0; display: block; pointer-events: none; }
+  #who { position: absolute; left: 10px; top: 8px; text-shadow: 0 1px 2px #000; }
+  #off { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; text-align: center; background: #000c; padding: 20px; }
+</style>
+</head>
+<body>
+<!-- The view-only page (viewer.watch): what the bot sees, with its hearts and hotbar. Nothing here can talk to it, and
+     nothing sent to this page says where in the world it is. -->
+<div id="viewbox">
+  <iframe id="view" title="What the bot sees"></iframe>
+  <div class="hudbar" id="hudbar"></div>
+  <div id="who"></div>
+  <div id="off"></div>
+</div>
+<script src="/hud.js"></script>
+<script>
+'use strict'
+let shown = null
+function say (text) { $('off').textContent = text; $('off').style.display = text ? 'flex' : 'none' }
+async function look () {
+  let s = null
+  try { const r = await fetch('/watch/state'); s = r.ok ? await r.json() : { online: false, gone: true } } catch { /* the bot isn't running */ }
+  if (!s || !s.online) {
+    say(!s ? "The bot isn't running right now." : s.gone ? 'Watching is switched off.' : "The bot isn't in a world right now.")
+    $('hudbar').innerHTML = ''; hudKey = ''
+    if (!s || s.gone) shown = null
+    return
+  }
+  S = s
+  say('')
+  $('who').textContent = s.name
+  document.title = `Watching ${s.name}`
+  if (s.botId !== shown) { shown = s.botId; $('view').src = `/view/?engine=game&fov=${s.fov}&smooth=1&fx=1&bob=1` }
+  renderHud(s)
+}
+look()
+setInterval(look, 1000)
+addEventListener('resize', () => { hudKey = ''; if (S) renderHud(S) })
+</script>
+</body>
+</html>

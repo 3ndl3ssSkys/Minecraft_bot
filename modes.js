@@ -8,7 +8,7 @@
  *   server     one of a group: helps out and shares, and keeps its own agenda (own base, own goals)
  *   neutral    fair to everyone, on nobody's side, earns and expects nothing
  *   rival      competes with you: wants to be ahead, and fights its rivals when it likes its chances
- *   manhunt    hunts one player after a head start (manhunt.js)
+ *   manhunt    hunts one player or several after a head start, alone or in a team, or is the one who runs (manhunt.js)
  *   pvp        duels: rounds, a score, rematches (duel.js)
  *
  * Set with "npm run play" (asks and starts), "npm run setup", `npm run set -- play.mode server`, a start flag
@@ -32,7 +32,7 @@ const ABOUT = {
   server: 'helps the group and shares, with its own base and goals',
   neutral: 'fair to everyone, on nobody\'s side',
   rival: 'competes with you and fights you when it likes its chances',
-  manhunt: 'hunts one player after a head start',
+  manhunt: 'hunts you (or several of you) after a head start, or runs while you hunt it',
   pvp: 'duels you or your friends, with rounds and a score'
 }
 
@@ -47,6 +47,8 @@ const SETTINGS = {
   pvp: { 'mind.playstyle': 'fighter', 'pvp.allowSparring': true }
 }
 
+const low = (s) => String(s || '').toLowerCase()
+const listOf = (v) => (Array.isArray(v) ? v : String(v || '').split(',')).map((x) => String(x).trim()).filter(Boolean)
 const getPath = (o, k) => k.split('.').reduce((a, p) => a?.[p], o)
 function setPath (o, k, v) {
   const parts = k.split('.')
@@ -62,8 +64,13 @@ function setPath (o, k, v) {
  */
 function apply (config, mode, { chosen = () => false } = {}) {
   const before = {}
+  // Its owner is on its own side in this hunt: no reason to stop listening to them.
+  const m = config.play?.manhunt || {}
+  const foes = listOf(m.target)
+  const owners = config.behavior?.owners || []
+  const friend = mode === 'manhunt' && foes.length > 0 && owners.length > 0 && !owners.some((o) => foes.some((f) => low(f) === low(o)))
   for (const [k, v] of Object.entries(SETTINGS[mode] || {})) {
-    if (chosen(k)) continue
+    if (chosen(k) || (friend && /ownerLoyalty|levels\.owner/.test(k))) continue
     before[k] = getPath(config, k)
     setPath(config, k, v)
   }
@@ -71,12 +78,14 @@ function apply (config, mode, { chosen = () => false } = {}) {
 }
 const undo = (config, before) => { for (const [k, v] of Object.entries(before || {})) setPath(config, k, v) }
 
-/** The start flags: --mode, --target, --after (minutes), --lives, --opponents, --first-to. Returns the index it read up to. */
+/** The start flags: --mode, --target, --with, --role (hunter or runner), --after (minutes), --lives, --opponents, --first-to. Returns the index it read up to. */
 function readFlag (args, i, out) {
   const next = () => args[++i]
   switch (args[i]) {
     case '--mode': case '--play': out.mode = next(); break
     case '--target': case '--hunt': out.target = next(); if (args[i - 1] === '--hunt') out.mode = out.mode || 'manhunt'; break
+    case '--with': case '--team': out.team = listOf(next()); break
+    case '--role': out.role = /^run/i.test(next()) ? 'runner' : 'hunter'; break
     case '--after': case '--head-start': out.after = Number(next()); break
     case '--lives': out.lives = Number(next()); break
     case '--opponents': case '--opponent': out.opponents = String(next() || '').split(',').map((s) => s.trim()).filter(Boolean); break
@@ -94,7 +103,9 @@ function withFlags (config, flags = {}) {
     if (!m) throw new Error(`Unknown mode "${flags.mode}" (use ${MODES.join(', ')})`)
     p.mode = m
   }
-  if (flags.target) { p.manhunt.target = flags.target; if (p.mode === 'rival') p.rival.players = [flags.target]; if (p.mode === 'pvp' && !flags.opponents) p.pvp.opponents = [flags.target] }
+  if (flags.target) { p.manhunt.target = flags.target; if (p.mode === 'rival') p.rival.players = listOf(flags.target); if (p.mode === 'pvp' && !flags.opponents) p.pvp.opponents = listOf(flags.target) }
+  if (flags.team) p.manhunt.team = flags.team
+  if (flags.role) p.manhunt.role = flags.role
   if (Number.isFinite(flags.after)) p.manhunt.headStartMinutes = Math.max(0, flags.after)
   if (Number.isFinite(flags.lives)) p.manhunt.lives = Math.max(0, Math.floor(flags.lives))
   if (flags.opponents?.length) p.pvp.opponents = flags.opponents
@@ -122,7 +133,9 @@ function promptLines (mode, { owner = 'your owner', play = {}, household = null 
       const who = (play.rival?.players || []).join(', ') || owner
       return [`You are competing with ${who}. You want to be ahead: better gear, further along, winning when you fight. You tease and trash-talk like a good-natured opponent, never hand them an advantage, and don't tell them where your base is or what you carry. You fight fair: no breaking their builds, no stealing from their chests.`]
     }
-    case 'manhunt': return ['This is a manhunt: a game you both agreed to. You are the hunter. Everything you do serves that: gear up quickly, find them, take them down. Banter is part of it; giving away where you are or what you plan is not.']
+    case 'manhunt': return [play.manhunt?.role === 'runner'
+      ? 'This is a manhunt: a game you all agreed to. You are the one they hunt. Get far away from where you started, gear up quickly, and play for the ender dragon: killing it wins. Avoid the hunters unless you can clearly beat one. Banter is part of it; saying where you are or what you plan is not.'
+      : 'This is a manhunt: a game you all agreed to. You are the hunter. Everything you do serves that: gear up quickly, find them, take them down. Banter is part of it; giving away where you are or what you plan is not.']
     case 'pvp': return ['You are here for PvP: duels with the people you play with. You take it seriously and stay a good sport: gg after every match, no excuses, no gloating beyond a joke. Between matches you gear up, eat and practise.']
     default: return []
   }
@@ -141,10 +154,13 @@ async function questions (ask, say, { owner = '', current = {} } = {}) {
   const out = { mode }
   const number = async (q, def, min = 0) => { const n = Number(await ask(q, String(def))); return Number.isFinite(n) ? Math.max(min, n) : def }
   if (mode === 'manhunt') {
+    const role = /^r/i.test(String(await ask('Does it hunt, or do you hunt it (hunt / run)', current.manhunt?.role === 'runner' ? 'run' : 'hunt'))) ? 'runner' : 'hunter'
     out.manhunt = {
-      target: String(await ask('Who does it hunt (their username)', current.manhunt?.target || owner)).trim(),
+      role,
+      target: listOf(await ask(role === 'runner' ? 'Who hunts it (usernames, commas)' : 'Who does it hunt (usernames, commas)', listOf(current.manhunt?.target).join(', ') || owner)).join(', '),
+      team: listOf(await ask(role === 'runner' ? 'Who runs with it (usernames, or nobody)' : 'Who hunts with it (usernames, or nobody)', listOf(current.manhunt?.team).join(', ') || 'nobody')).filter((n) => !/^(?:nobody|none|no)$/i.test(n)),
       headStartMinutes: await number('Head start in minutes, counted while they are in the world', current.manhunt?.headStartMinutes ?? 10),
-      lives: Math.floor(await number('How many lives does the bot get (0 = as many as it needs)', current.manhunt?.lives ?? 0))
+      ...(role === 'runner' ? {} : { lives: Math.floor(await number('How many lives does the bot get (0 = as many as it needs)', current.manhunt?.lives ?? 0)) })
     }
   } else if (mode === 'pvp') {
     const who = String(await ask('Who may duel it (usernames with commas, or everyone)', (current.pvp?.opponents || []).join(', ') || owner || 'everyone'))

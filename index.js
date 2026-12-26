@@ -86,6 +86,7 @@ const { Senses } = require('./senses')
 const { ContainerIntel, signText } = require('./containers')
 const { Reflexes, avoidHazards } = require('./reflexes')
 const { Goals, STATUSES: GOAL_STATUSES } = require('./goals')
+const logfile = require('./logfile')
 
 // ===========================================================================
 // Logging
@@ -98,7 +99,7 @@ const RESET = '\x1b[0m'
 function createLogger (level = 'info') {
   const threshold = LEVELS[process.env.BOT_DEBUG || process.argv.includes('--debug') ? 'debug' : level] ?? LEVELS.info
   const write = (tag, color, msg) => {
-    const ts = new Date().toISOString().slice(11, 19)
+    const ts = new Date().toTimeString().slice(0, 8)
     const out = `${COLORS[color] || ''}[${ts}] ${tag.padEnd(5)}${RESET} ${msg}`
     if (tag === 'ERROR' || tag === 'WARN') console.error(out)
     else console.log(out)
@@ -455,7 +456,9 @@ const DEFAULT_CONFIG = {
     // sides | rival: competes with you | manhunt: hunts a player after a head start | pvp: duels with a score
     mode: 'own',
     manhunt: {
-      target: '', // who it hunts ('' = the first owner)
+      role: 'hunter', // hunter: it hunts the target | runner: the target hunts it, and it wins by killing the ender dragon
+      target: '', // who it hunts, or who hunts it; several with commas ('' = the first owner)
+      team: [], // who is on its side: it won't hit them, and whispers to them where it sees a runner
       headStartMinutes: 10, // counted while they are in the world
       lives: 0, // how often the bot may die before the hunted player wins (0 = as often as it takes)
       timeLimitMinutes: 0 // the hunted player wins by lasting this long after the head start (0 = no limit)
@@ -517,6 +520,9 @@ const DEFAULT_CONFIG = {
     fov: 70, // field of view in the browser, in degrees (Minecraft's "Normal" is 70); the page has a slider too
     engine: 'game', // "game": our own renderer, drawn from the game's own block and mob files with its light; "classic": prismarine-viewer's
     gameFiles: true, // fetch the game's block and mob files for the bot's exact version once (a few MB, kept next to the save)
+    // true: a second page, http://<this-pc>:3007/watch, that needs no key and can only watch: the view, hearts and hotbar. No
+    // chat, thoughts, coordinates or controls. Whoever has the link sees what the bot sees, so mind who that is.
+    watch: false,
     https: false // serve https (self-signed) so other PCs on your network can use the microphone (voice page)
   },
   // Looking things up online (research.js): minigames, designs, strategies. Only for Master and Impossible (configured level).
@@ -591,6 +597,11 @@ const DEFAULT_CONFIG = {
   logging: {
     level: 'info',
     logThoughts: true,
+    // Save what the console shows (and the finer lines it leaves out) to <bot save folder>/logs/, one file per start: "npm run log"
+    // shows the newest. Keys, passwords, addresses and your Windows user name are left out, so it can be sent to someone.
+    file: true,
+    keepFiles: 10, // older ones are deleted
+    maxFileMb: 20, // a longer session goes on in a second file
     // Record every model decision (prompt, answer, and whether the action worked) to <bot save folder>/training/decisions.jsonl.
     // That's the raw material for fine-tuning a small model on what worked (see TRAINING.md). ~5-10 KB per decision.
     trainingData: false
@@ -1995,8 +2006,8 @@ class ChatManager {
     return msg
   }
 
-  /** exact: said as it is, even if it was said a moment ago (a countdown, a score). */
-  async deliver (text, category, { whisperTo, fallback, exact = false } = {}) {
+  /** exact: said as it is, even if it was said a moment ago (a countdown, a score). hurry: typed on the run (where someone is). */
+  async deliver (text, category, { whisperTo, fallback, exact = false, hurry = false } = {}) {
     const { bot, log, memory } = this.agent
     if (!this.allows(category)) { log.debug(`chat (${category}) blocked by mode "${this.cfg.mode}": ${text}`); return null }
     if (!bot?.entity) return null
@@ -2015,7 +2026,7 @@ class ChatManager {
     const danger = this.agent.dangerLevel()
     if (danger === 'high' && category !== 'system') {
       if (category === 'unprompted') return null
-      msg = shortenForDanger(msg, this.cfg.danger.maxChars)
+      if (!hurry) msg = shortenForDanger(msg, this.cfg.danger.maxChars)
       if (!msg) return null
     }
 
@@ -2038,7 +2049,7 @@ class ChatManager {
     }
     if (this.cfg.typingCharsPerSecond > 0 && category !== 'system') {
       // The chat box is open: the bot stands still while it types (quickly, if it's in danger).
-      const ms = Math.min(danger === 'high' ? 700 : 6000, (msg.length / this.cfg.typingCharsPerSecond) * 1000)
+      const ms = Math.min(danger === 'high' || hurry ? 700 : 6000, (msg.length / this.cfg.typingCharsPerSecond) * 1000)
       if (this.cfg.stopToType && this.agent.executor) await this.agent.executor.pauseFor(ms)
       else await sleep(ms)
     }
@@ -2671,6 +2682,7 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
     const agent = this.agent
     // In a game: the one it hunts isn't owed the truth, the one it duels is a friend with a sword.
     if (agent.together?.hunt.isTarget(name)) return true
+    if (agent.together?.hunt.isMate(name)) return agent.social.isHostile(name) // a stray hit from someone on its side
     if (agent.together?.duel.isOpponent(name)) return agent.social.isHostile(name)
     const cur = agent.executor?.current
     const fighting = cur?.name === 'attackTarget' && agent.bot.entities[cur.args?.entityId]?.username === name && !cur.args?.sparring
@@ -2968,6 +2980,13 @@ ${speaker}'s latest message${said.length > 1 ? 's' : ''}: ${said.map((m) => `"${
         return reply(`chat mode set to ${arg}.`)
       case 'viewer': {
         if (rest[0] === 'off') { agent.viewer.stop(); agent.config.viewer.enabled = false; return reply('viewer off.') }
+        if (rest[0] === 'watch') {
+          agent.viewer.setWatch(rest[1] !== 'off')
+          if (rest[1] === 'off') return reply('nobody can watch without the key now.')
+          const up = agent.viewer.start()
+          agent.config.viewer.enabled = Boolean(up)
+          return reply(up ? `anyone with this link can watch (no key, no controls): ${agent.viewer.watchUrl()}` : 'viewer unavailable (npm install in the bot folder adds it).')
+        }
         const url = agent.viewer.start()
         agent.config.viewer.enabled = Boolean(url)
         return reply(url ? `viewer on: ${url}` : 'viewer unavailable (npm install in the bot folder adds it).')
@@ -3585,6 +3604,7 @@ class EventReactor {
       const killer = this.pendingKiller
       if (bot.entity && agent.executor?.current?.name !== 'respawn') agent.places.onDeath(bot.entity.position.clone(), String(bot.game?.dimension), killer ? `killed by ${killer}` : cause)
       learning.stats.deaths++
+      if (agent.log.tally) agent.log.tally.deaths++
       learning.markDirty()
       safe(() => agent.endRun(killer ? `killed by ${killer}` : cause)) // on one life, that was the run (mind.hardcore)
       agent.tasks.onDeath()
@@ -6307,7 +6327,7 @@ class Agent {
   risk () {
     const r = this.config.mind?.riskTolerance ?? 0.5
     if (this.oneLife()) return Math.min(r, 0.15)
-    return this.together?.hunt.phase === 'hunting' && !this.together.hunt.current.lives ? Math.max(r, 0.8) : r // a hunter with lives to spare takes chances
+    return this.together?.risk(r) ?? r
   }
 
   /** Is fighting this player part of a game right now? 'hunt' | 'duel' | 'rival' | null (together.js). */
@@ -6997,6 +7017,7 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}\n`
     this.executor.trail = (name) => this.together.trail(name)
     this.executor.duel = () => this.together.duel
     this.executor.fairGame = (name) => this.fairGame(name)
+    this.executor.teammate = (name) => this.together.hunt.isMate(name)
     this.executor.household = this.together.home
     this.executor.canSee = (e) => (safe(() => this.senses.visibleShare(bot, e)) ?? 1) > 0
     this.reactor = new EventReactor(this)
@@ -7447,6 +7468,21 @@ ${s?.contraptions?.length ? `Contraptions here: ${s.contraptions.join(' | ')}\n`
 // Entry point
 // ===========================================================================
 
+/** The session's log file (logfile.js): everything from here on also goes there. Null when it's off or can't be written. */
+function openLogFile (config, log) {
+  if (config.logging.file === false) return null
+  const file = new logfile.LogFile({
+    dir: logfile.dirFor(__dirname, config), keep: config.logging.keepFiles, maxMb: config.logging.maxFileMb,
+    scrub: logfile.scrubber({ secrets: logfile.secretsOf(config), hosts: logfile.hostsOf(config) })
+  })
+  if (!file.open(logfile.headerFor({ config, defaults: DEFAULT_CONFIG, root: __dirname, version: require('./package.json').version }))) { log.warn(`No log file this time: ${file.error}`); return null }
+  logfile.attach(log, file)
+  log.tally = file.tally // the Agent counts what it does in there
+  log.info(`Saving this session to ${path.relative(__dirname, file.file)} ("npm run log" shows it).`)
+  setInterval(() => file.summary(), 10 * 60000).unref()
+  return file
+}
+
 function main () {
   const bootLog = createLogger('info')
   let config
@@ -7457,10 +7493,15 @@ function main () {
     process.exit(1)
   }
   const log = createLogger(config.logging.level)
+  const file = openLogFile(config, log)
   const agent = new Agent(config, log)
 
   process.on('SIGINT', () => agent.shutdown())
   process.on('SIGTERM', () => agent.shutdown())
+  // Closing the window (Windows) or losing the terminal: save first, like Ctrl+C.
+  process.on('SIGHUP', () => agent.shutdown())
+  if (process.platform === 'win32') process.on('SIGBREAK', () => agent.shutdown())
+  process.on('exit', () => file?.close())
   process.on('unhandledRejection', (err) => log.error(`Unhandled rejection: ${err?.stack || err}`))
   process.on('uncaughtException', (err) => log.error(`Uncaught exception: ${err?.stack || err}`))
 

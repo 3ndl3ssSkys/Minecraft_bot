@@ -521,6 +521,62 @@ const checks = {
     const mate = await t.mate({ follow: true })
     const said = await t.timed('guidePlayer', { playerName: 'Tester', place: 'surface' })
     return `${said} | Tester ${mate.entity.position.distanceTo(t.bot.entity.position).toFixed(1)} blocks from it, at y ${mate.entity.position.y.toFixed(0)}`
+  },
+  async team (t) { // a manhunt set up in chat, two runners against the bot and Lee, who says where the far one is
+    const { Alex, Kim, Lee } = await t.people({ Alex: [12, 0, 3], Kim: [70, 0, 10], Lee: [3, 0, -3] })
+    await t.give('iron_sword', 1); await t.give('bread', 8)
+    const heard = []
+    Lee.on('whisper', (from, m) => heard.push(m))
+    const from = t.srv.lines.length
+    const slain = (n) => t.srv.lines.slice(from).some((l) => l.startsWith(`${n} was slain by ${NAME}`))
+    t.done(() => { t.agent.brain.paused = true; t.agent.together.endHunt('off') })
+    Alex.chat(`${NAME} manhunt, me and Kim vs you and Lee, 0 min head start`)
+    await wait(1500)
+    assert(!t.agent.together.hunt.active, 'Kim has to say yes first')
+    Kim.chat('yes')
+    assert(await t.soon(() => t.agent.together.hunt.phase === 'hunting', 6000), 'the hunt should be on')
+    t.agent.brain.paused = false; t.agent.brain.wake()
+    const s = Date.now()
+    assert(await t.soon(() => slain('Alex'), 40000), 'Alex, in sight, should be dead by now')
+    const first = ((Date.now() - s) / 1000).toFixed(1)
+    const k = Kim.entity.position.floored()
+    Lee.chat(`Kim is at ${k.x} ${k.y} ${k.z}`)
+    assert(await t.soon(() => slain('Kim'), 50000), `Kim should be dead by now: ${t.agent.together.hunt.line()}`)
+    await wait(600)
+    assert(!t.agent.together.hunt.active, 'and that ends it')
+    assert(Lee.health === 20 && !slain('Lee'), `Lee is on its side, health ${Lee.health}`)
+    return `Alex after ${first} s, Kim after ${((Date.now() - s) / 1000).toFixed(1)} s, whispered to Lee: ${heard.join(' / ')}`
+  },
+  async runner (t) { // the other way round: Alex comes after it with a sword, and it gets away
+    const { Alex } = await t.people({ Alex: [14, 0, 0] })
+    t.srv.cmd('give Alex iron_sword 1'); await wait(500)
+    t.done(() => { clearInterval(Alex._chase); t.agent.brain.paused = true; t.agent.together.endHunt('off') })
+    Alex.chat(`${NAME} can i hunt you? 0 min head start`)
+    assert(await t.soon(() => t.agent.together.hunt.phase === 'hunting' && t.agent.together.hunt.runs, 6000), 'it should be the one who runs')
+    t.agent.brain.paused = false; t.agent.brain.wake()
+    const from = t.bot.entity.position.clone()
+    const { pathfinder, Movements, goals } = require('mineflayer-pathfinder')
+    Alex.loadPlugin(pathfinder); Alex.pathfinder.setMovements(new Movements(Alex))
+    await Alex.equip(Alex.inventory.items()[0], 'hand')
+    let hits = 0
+    let near = 99
+    Alex._chase = setInterval(() => {
+      const e = Alex.players[NAME]?.entity
+      if (!e) return
+      const d = e.position.distanceTo(Alex.entity.position)
+      near = Math.min(near, d)
+      Alex.pathfinder.setGoal(new goals.GoalFollow(e, 1), true)
+      if (d < 3 && Date.now() - (Alex._hit || 0) > 650) { Alex._hit = Date.now(); hits++; Alex.lookAt(e.position.offset(0, 1.4, 0), true); Alex.attack(e) }
+    }, 100)
+    await wait(35000)
+    clearInterval(Alex._chase); Alex.pathfinder.setGoal(null)
+    const gone = t.bot.entity.position.distanceTo(from)
+    const apart = t.bot.entity.position.distanceTo(Alex.entity.position)
+    assert(t.agent.together.hunt.active, 'it should still be alive and running')
+    assert(gone > 60, `it only got ${gone.toFixed(0)} blocks away in 35 s`)
+    Alex.chat('ok i give up')
+    assert(await t.soon(() => !t.agent.together.hunt.active, 5000), 'and that ends it')
+    return `${gone.toFixed(0)} blocks away after 35 s, ${apart.toFixed(0)} ahead of Alex (closest ${near.toFixed(1)}, ${hits} swings at it), health ${t.bot.health}`
   }
 }
 
@@ -670,6 +726,7 @@ async function main () {
   bot.on('forcedMove', () => { if (Date.now() > expected) put++ })
   bot.on('kicked', (r) => console.log('KICKED', JSON.stringify(r)))
   let mate = null
+  const people = {}
   if (opt('trace')) { // where it is, which keys are down, and the next point of the route, five times a second
     let path = []
     const t0 = Date.now()
@@ -767,6 +824,22 @@ async function main () {
           log.push(`${d.action.name}${d.action.args?.itemName ? ` ${d.action.args.itemName}` : ''} ${r.ok ? 'ok' : `[${r.code}] ${r.message}`}`)
         }
         return log
+      },
+      soon: async (fn, ms) => { for (const end = Date.now() + ms; Date.now() < end; await wait(100)) if (fn()) return true; return false },
+      people: async (who) => { // { name: [dx, dy, dz] }: other players, standing there with nothing on them
+        const out = {}
+        for (const [name, d] of Object.entries(who)) {
+          if (!people[name]) {
+            people[name] = require('mineflayer').createBot({ host: '127.0.0.1', port: PORT, username: name, version: bot.version, auth: 'offline' })
+            people[name].on('error', () => {})
+            await new Promise((resolve) => people[name].once('spawn', resolve))
+          }
+          const p = at.offset(d[0] + 0.5, d[1], d[2] + 0.5)
+          for (const c of [`clear ${name}`, `effect give ${name} instant_health 1 5`, `spawnpoint ${name} ${at.x - 60} ${FEET} ${at.z - 90}`, `tp ${name} ${p.x} ${p.y} ${p.z}`]) srv.cmd(c)
+          out[name] = people[name]
+        }
+        await wait(1500)
+        return out
       },
       mate: async ({ follow = false } = {}) => {
         if (!mate) {

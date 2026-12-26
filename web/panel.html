@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Bot viewer</title>
+<link rel="stylesheet" href="/hud.css">
 <style>
   :root {
     --bg: #101114; --panel: #1b1d22; --panel2: #23262c; --line: #33373f; --text: #e8e8e8; --dim: #9aa0aa;
@@ -16,7 +17,6 @@
   button { cursor: pointer; background: var(--panel2); }
   button:hover { border-color: #565c66; }
   button.on { background: #2f4a32; border-color: var(--accent); }
-  .pix { image-rendering: pixelated; image-rendering: crisp-edges; }
 
   .app { display: grid; grid-template-columns: minmax(0, 1fr) 400px; height: 100vh; }
   .app.nopanel { grid-template-columns: minmax(0, 1fr) 0; }
@@ -34,19 +34,6 @@
   .tools input[type=range] { width: 90px; padding: 0; }
   .crosshair { position: absolute; left: 50%; top: 50%; width: 18px; height: 18px; margin: -9px 0 0 -9px; pointer-events: none; opacity: .8; }
 
-  /* hotbar, hearts, food like the game */
-  .hudbar { position: absolute; left: 50%; bottom: 6px; transform: translateX(-50%) scale(var(--hs, 2)); transform-origin: 50% 100%; width: 182px; pointer-events: none; }
-  .hudbar .stats { display: flex; justify-content: space-between; height: 10px; margin-bottom: 1px; }
-  .hudbar .row9 { display: flex; gap: -1px; }
-  .hudbar .row9 > div { width: 8px; height: 9px; position: relative; }
-  .hudbar .row9 img { position: absolute; left: 0; top: 0; width: 9px; height: 9px; }
-  .hudbar .xp { position: relative; height: 5px; margin: 1px 0 1px; }
-  .hudbar .xp img { position: absolute; left: 0; top: 0; height: 5px; }
-  .hudbar .xp .lvl { position: absolute; left: 50%; top: -9px; transform: translateX(-50%); font: bold 8px/1 monospace; color: #80ff20; text-shadow: 1px 1px 0 #000; }
-  .hotbar { position: relative; width: 182px; height: 22px; }
-  .hotbar > img.bg { position: absolute; left: 0; top: 0; width: 182px; height: 22px; }
-  .hotbar > img.sel { position: absolute; top: -1px; width: 24px; height: 23px; }
-  .hotbar .hb { position: absolute; top: 3px; width: 16px; height: 16px; --s: 1; }
 
   /* chat, like the game: a few fading lines; T opens the history */
   .chat { position: absolute; left: 6px; bottom: calc(var(--hudh, 0px) + 10px); width: min(560px, calc(100% - 12px)); font: 13px/1.35 ui-monospace, Consolas, monospace; pointer-events: none; }
@@ -89,12 +76,6 @@
   .inv .slot { position: absolute; width: calc(16px * var(--s)); height: calc(16px * var(--s)); }
   .inv .slot:hover::after { content: ''; position: absolute; inset: 0; background: rgba(255,255,255,.4); }
   .inv .who { position: absolute; left: calc(26px * var(--s)); top: calc(8px * var(--s)); width: calc(49px * var(--s)); height: calc(70px * var(--s)); display: flex; align-items: center; justify-content: center; text-align: center; color: #fff; font: bold 12px/1.2 monospace; text-shadow: var(--mc-shadow); padding: 4px; word-break: break-all; }
-  .it { position: relative; width: 100%; height: 100%; }
-  .it canvas, .it img { width: 100%; height: 100%; display: block; image-rendering: pixelated; }
-  .it .n { position: absolute; right: -1px; bottom: -3px; color: #fff; font: bold calc(9px * var(--s, 2)) / 1 monospace; text-shadow: calc(1px * var(--s, 2)) calc(1px * var(--s, 2)) 0 #3f3f3f; }
-  .it .txt { position: absolute; inset: 0; font: 8px/1 monospace; color: #222; overflow: hidden; word-break: break-all; display: flex; align-items: center; justify-content: center; text-align: center; background: rgba(255,255,255,.35); }
-  .it .dur { position: absolute; left: 12%; right: 12%; bottom: 6%; height: 12%; background: #000; }
-  .it .dur > div { height: 50%; }
   .tip { position: fixed; z-index: 10; pointer-events: none; background: rgba(16,0,16,.94); border: 2px solid #2a0a5e; outline: 1px solid #100010; color: #fff; padding: 4px 8px; font: 13px/1.4 monospace; text-shadow: var(--mc-shadow); display: none; }
   .tip .sub { color: #aaa; }
 
@@ -244,93 +225,14 @@
 </div>
 <div class="tip" id="tip"></div>
 <script src="/voice-client.js"></script>
+<script src="/hud.js"></script>
 
 <script>
 'use strict'
-const key = new URLSearchParams(location.search).get('key') || ''
-const q = key ? `?key=${encodeURIComponent(key)}` : ''
-const $ = (id) => document.getElementById(id)
-const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
-const pretty = (n) => String(n || '').replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
 const store = { get (k, d) { try { const v = localStorage.getItem('botview.' + k); return v === null ? d : JSON.parse(v) } catch { return d } }, set (k, v) { try { localStorage.setItem('botview.' + k, JSON.stringify(v)) } catch {} } }
 const post = (url, body) => fetch(url + q, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json()).catch(() => ({ ok: false, error: 'not sent' }))
-let S = null // last state
 let botId = null
-let texBase = '/view/textures/1.21.4/'
-
-// ------------------------------------------------------------------ icons
-const icons = {} // name -> spec | null
-const iconWait = new Set()
-const imgs = {}
-const drawn = {} // name -> data URL
-function img (src) {
-  if (!imgs[src]) { imgs[src] = new Promise((res) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => res(null); i.src = src }) }
-  return imgs[src]
-}
-let iconTimer = null
-function needIcons (names) {
-  const missing = names.filter((n) => n && !(n in icons) && !iconWait.has(n))
-  if (!missing.length) return
-  missing.forEach((n) => iconWait.add(n))
-  clearTimeout(iconTimer)
-  iconTimer = setTimeout(async () => {
-    const list = [...iconWait]
-    const r = await fetch(`/icons${q}${q ? '&' : '?'}names=${list.join(',')}`).then((x) => x.json()).catch(() => null)
-    if (!r) return
-    texBase = r.base
-    for (const n of list) { icons[n] = r.icons[n] ?? null; iconWait.delete(n) }
-    await Promise.all(list.map(drawIcon))
-    if (S) { renderInv(S); renderHud(S) }
-  }, 30)
-}
-function tintFace (ctx, color) {
-  if (!color) return
-  ctx.globalCompositeOperation = 'multiply'; ctx.fillStyle = color; ctx.fillRect(0, 0, 16, 16)
-  ctx.globalCompositeOperation = 'source-over'
-}
-async function drawIcon (name) {
-  const spec = icons[name]
-  if (!spec) return
-  const c = document.createElement('canvas')
-  c.width = c.height = 32
-  const ctx = c.getContext('2d')
-  ctx.imageSmoothingEnabled = false
-  if (spec.flat) {
-    const im = await img(texBase + spec.flat)
-    if (!im) return
-    ctx.drawImage(im, 0, 0, im.width, im.width, 0, 0, 32, 32)
-    if (spec.tint) { ctx.globalCompositeOperation = 'multiply'; ctx.fillStyle = spec.tint; ctx.fillRect(0, 0, 32, 32); ctx.globalCompositeOperation = 'destination-in'; ctx.drawImage(im, 0, 0, im.width, im.width, 0, 0, 32, 32); ctx.globalCompositeOperation = 'source-over' }
-  } else if (spec.cube) {
-    const [up, left, right] = await Promise.all([img(texBase + spec.cube.up), img(texBase + spec.cube.left), img(texBase + spec.cube.right)])
-    const half = Boolean(spec.half)
-    const sideH = half ? 7 : 14
-    const top = half ? 7 : 0
-    // corners of the little isometric block (32 px icon)
-    const L = [3, 9 + top]; const T = [16, 2 + top]; const C = [16, 16 + top]; const R = [29, 9 + top]
-    const face = (im, o, u, v, shade, tint, srcHalf) => {
-      if (!im) return
-      const s = im.width
-      ctx.save()
-      ctx.setTransform(u[0] / 16, u[1] / 16, v[0] / 16, v[1] / 16, o[0], o[1])
-      ctx.beginPath(); ctx.rect(0, 0, 16, 16); ctx.clip()
-      ctx.drawImage(im, 0, srcHalf ? s / 2 : 0, s, srcHalf ? s / 2 : s, 0, 0, 16, 16)
-      if (tint) { ctx.globalCompositeOperation = 'multiply'; ctx.fillStyle = tint; ctx.fillRect(0, 0, 16, 16); ctx.globalCompositeOperation = 'destination-in'; ctx.drawImage(im, 0, srcHalf ? s / 2 : 0, s, srcHalf ? s / 2 : s, 0, 0, 16, 16) }
-      if (shade) { ctx.globalCompositeOperation = 'source-atop'; ctx.fillStyle = `rgba(0,0,0,${shade})`; ctx.fillRect(0, 0, 16, 16) }
-      ctx.restore()
-    }
-    face(up, L, [T[0] - L[0], T[1] - L[1]], [C[0] - L[0], C[1] - L[1]], 0, spec.tint)
-    face(left, L, [C[0] - L[0], C[1] - L[1]], [0, sideH], 0.22, spec.tintSides, half)
-    face(right, C, [R[0] - C[0], R[1] - C[1]], [0, sideH], 0.42, spec.tintSides, half)
-  }
-  drawn[name] = c.toDataURL()
-}
-function itemHtml (it) {
-  if (!it) return ''
-  needIcons([it.name])
-  const pic = drawn[it.name] ? `<img class="pix" src="${drawn[it.name]}" alt="">` : `<div class="txt">${esc(pretty(it.name).slice(0, 14))}</div>`
-  const dur = it.dur != null && it.dur < 1 ? `<div class="dur"><div style="width:${Math.round(it.dur * 100)}%;background:hsl(${Math.round(it.dur * 120)},100%,50%)"></div></div>` : ''
-  return `<div class="it" data-name="${esc(it.name)}" data-count="${it.count}">${pic}${dur}${it.count > 1 ? `<span class="n">${it.count}</span>` : ''}</div>`
-}
+window.onIcons = (s) => renderInv(s)
 
 // ------------------------------------------------------------------ tooltips
 document.addEventListener('mousemove', (e) => {
@@ -367,49 +269,6 @@ function renderInv (s) {
     <div class="who">${esc(s.name)}</div>
     ${SLOTS.map(([kind, i, x, y]) => `<div class="slot" style="left:calc(${x}px * var(--s));top:calc(${y}px * var(--s))">${itemHtml(get(kind, i))}</div>`).join('')}
   </div>`
-}
-
-// ------------------------------------------------------------------ hearts, food, xp, hotbar
-let hudKey = ''
-function hudScale () {
-  const w = $('viewbox').clientWidth
-  return w > 900 ? 2 : w > 520 ? 1.5 : 1
-}
-function renderHud (s) {
-  const k = JSON.stringify([s.health, s.food, s.xp, s.xpProgress, s.hotbar, s.selected, hudScale(), Object.keys(drawn).length, s.gameMode, s.hardcore])
-  if (k === hudKey) return
-  hudKey = k
-  const box = $('hudbar')
-  box.style.setProperty('--hs', hudScale())
-  // the chat sits above the hotbar, like in the game
-  $('viewbox').style.setProperty('--hudh', s.online && !/spectator/.test(s.gameMode || '') ? `${Math.round((/creative/.test(s.gameMode || '') ? 24 : 42) * hudScale())}px` : '0px')
-  if (!s.online || /creative|spectator/.test(s.gameMode || '')) {
-    box.innerHTML = s.online && s.gameMode === 'creative' ? hotbarHtml(s) : ''
-    return
-  }
-  const H = texBase + 'gui/sprites/hud/'
-  const hc = s.hardcore ? 'hardcore_' : ''
-  let hearts = ''
-  for (let i = 0; i < 10; i++) {
-    const v = s.health - i * 2
-    const fill = v >= 2 ? `heart/${hc}full.png` : v === 1 ? `heart/${hc}half.png` : ''
-    hearts += `<div><img class="pix" src="${H}heart/container.png">${fill ? `<img class="pix" src="${H}${fill}">` : ''}</div>`
-  }
-  let food = ''
-  for (let i = 0; i < 10; i++) {
-    const v = s.food - i * 2
-    const fill = v >= 2 ? 'food_full.png' : v === 1 ? 'food_half.png' : ''
-    food += `<div><img class="pix" src="${H}food_empty.png">${fill ? `<img class="pix" src="${H}${fill}">` : ''}</div>`
-  }
-  box.innerHTML = `<div class="stats"><div class="row9">${hearts}</div><div class="row9" style="flex-direction:row-reverse">${food}</div></div>
-    <div class="xp"><img class="pix" src="${H}experience_bar_background.png" style="width:182px"><div style="position:absolute;left:0;top:0;width:${Math.round((s.xpProgress || 0) * 182)}px;height:5px;overflow:hidden"><img class="pix" src="${H}experience_bar_progress.png" style="width:182px"></div>${s.xp ? `<span class="lvl">${s.xp}</span>` : ''}</div>
-    ${hotbarHtml(s)}`
-}
-function hotbarHtml (s) {
-  const H = texBase + 'gui/sprites/hud/'
-  return `<div class="hotbar"><img class="bg pix" src="${H}hotbar.png">
-    <img class="sel pix" src="${H}hotbar_selection.png" style="left:${-1 + s.selected * 20}px">
-    ${s.hotbar.map((it, i) => it ? `<div class="hb" style="left:${3 + i * 20}px">${itemHtml(it)}</div>` : '').join('')}</div>`
 }
 
 // ------------------------------------------------------------------ F3 text

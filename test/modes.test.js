@@ -66,7 +66,9 @@ for (const m of modes.MODES) if (m !== 'own') assert.ok(modes.promptLines(m, { o
 
 ;(async () => {
   const run = async (answers) => { const a = [...answers]; return modes.questions(async (q, d) => a.shift() || d || '', () => {}, { owner: 'Sam', current: {} }) }
-  assert.deepEqual(await run(['6', '', '15', '2']), { mode: 'manhunt', manhunt: { target: 'Sam', headStartMinutes: 15, lives: 2 } })
+  assert.deepEqual(await run(['6', '', '', '', '15', '2']), { mode: 'manhunt', manhunt: { role: 'hunter', target: 'Sam', team: [], headStartMinutes: 15, lives: 2 } })
+  assert.deepEqual(await run(['6', 'hunt', 'Kim,Alex', 'Sam', '15', '2']), { mode: 'manhunt', manhunt: { role: 'hunter', target: 'Kim, Alex', team: ['Sam'], headStartMinutes: 15, lives: 2 } })
+  assert.deepEqual(await run(['6', 'run', 'Sam, Kim', '', '3']), { mode: 'manhunt', manhunt: { role: 'runner', target: 'Sam, Kim', team: [], headStartMinutes: 3 } })
   assert.deepEqual(await run(['pvp', 'Sam, Alex', '5', 'death']), { mode: 'pvp', pvp: { opponents: ['Sam', 'Alex'], firstTo: 5, until: 'death' } })
   assert.deepEqual(await run(['banana', 'server', 'with you']), { mode: 'server', server: { base: 'join' } })
   assert.equal((await run([])).mode, 'own')

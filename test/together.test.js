@@ -28,7 +28,7 @@ function make ({ mode = 'own', play = {}, saved = {}, likes = {}, hates = [], in
   const accepted = []
   const agent = {
     config, bot, log: quiet, said, accepted, sessionStart: Date.now() - 3600000, dead: false, aborted: [],
-    chat: { send: async (l) => { said.push(l) } },
+    chat: { send: async (l, kind, o = {}) => { said.push(l); if (o.whisperTo) agent.whispers.push([o.whisperTo, l]) } }, whispers: [],
     responder: { sayNaturally: async (to, situation, w, fallback) => { said.push(fallback[0]); agent.situation = situation }, planRequest: async () => null },
     social: { role: (n) => (n === 'Sam' ? 'owner' : 'player'), isHostile: (n) => hates.includes(n), profile: (n) => ({ affinity: likes[n] ?? 50, trust: 50, notes: hates.includes(n) ? ['killed you twice'] : [], stats: { killsOnBot: hates.includes(n) ? 2 : 0 } }), noteRequest () {} },
     tasks: { active: () => null, mayInstruct: () => false, obedienceFor: () => 0, normalize: (n, r) => ({ ...r }), accept: (n, d) => accepted.push({ n, ...d.req }) },
@@ -90,6 +90,100 @@ const has = (said, re) => said.some((l) => re.test(l))
     assert.equal(chat('Rude', 'hunt me'), false)
     assert.ok(chat('Alex', 'lets do a manhunt, 5 min head start and 3 lives'))
     assert.deepEqual([t.hunt.current.target, t.hunt.current.headMs, t.hunt.current.lives], ['Alex', 300000, 3])
+  }
+  { // a team hunt from chat: whoever didn't ask for it themselves is asked first
+    const { t, agent, bot, said, join, chat } = make({ likes: { Alex: 60, Kim: 50, Lee: 50 }, inv: [{ name: 'iron_sword', count: 1 }, { name: 'bread', count: 9 }] })
+    join('Alex', 5); join('Kim', 30); join('Lee', 8)
+    assert.ok(chat('Alex', 'manhunt, me and Kim vs you and Lee, 0 min head start'))
+    assert.equal(t.hunt.active, false, 'Kim has not agreed yet')
+    assert.ok(has(said, /Kim, you in to get hunted/))
+    assert.equal(chat('Kim', 'what are you guys building'), false)
+    assert.ok(chat('Kim', 'yeah sure'))
+    assert.deepEqual([t.hunt.foes(), t.hunt.team()], [['Alex', 'Kim'], ['Lee']])
+    const now = Date.now() + 5000
+    t.tick(now); t.tick(now + 1000)
+    assert.equal(t.hunt.phase, 'hunting')
+    // its own side is never fair game, whatever happened
+    agent.lastAttacker = { name: 'Lee', at: Date.now() }
+    assert.equal(t.fairGame('Lee'), null); assert.ok(t.inGame('Lee'), 'a stray hit is not held against them')
+    // the nearest one first; the teammate is told where, in a whisper and only now and then
+    assert.equal(t.step().action.args.entityId, bot.players.Alex.entity.id)
+    assert.ok(agent.whispers.length >= 1 && agent.whispers.every(([to, l]) => to === 'Lee' && /(Alex|Kim) at \d+ 64 0/.test(l)), JSON.stringify(agent.whispers))
+    const n = agent.whispers.length
+    t.tick(now + 1500); assert.equal(agent.whispers.length, n)
+    // one down: on to the other
+    t.onPlayerDeath('Alex', { killer: 'Lee' })
+    assert.ok(has(said, /Alex is down, 1 to go|one down/)); assert.ok(t.hunt.active)
+    bot.players.Kim.entity.position = new Vec3(500, 64, 500); bot.players.Kim.entity.isValid = false
+    t.tick(now + 60000)
+    assert.equal(t.hunt.current.target, 'Kim')
+    t.hunt.track('Kim').last.at = Date.now() - 60000 // seen a minute ago
+    // the teammate calls it out: that is where it goes
+    t.overhear('Lee', 'Kim is at 200 64 -100')
+    let lead = t.trail('Kim').leads()[0]
+    assert.deepEqual([lead.how, lead.pos.x, lead.pos.z], ['told', 200, -100])
+    t.overhear('Lee', 'she went west')
+    lead = t.trail('Kim').leads()[0]
+    assert.deepEqual([lead.how, lead.pos.x, lead.pos.z], ['told', 8 - 45, 0], 'west of where Lee is')
+    t.overhear('Kim', 'i am at 900 64 900')
+    assert.equal(t.trail('Kim').leads()[0].how, 'told', 'a friend counts for more than the one who runs')
+    assert.ok(chat('Kim', 'i give up'))
+    assert.equal(t.hunt.active, false)
+    assert.ok(has(said, /everyone|all of you/))
+    // straight after: the other way round
+    assert.ok(chat('Alex', 'ok now you run'))
+    assert.ok(t.hunt.runs); assert.deepEqual([t.hunt.foes(), t.hunt.team()], [['Alex', 'Kim'], ['Lee']])
+  }
+  { // someone who says no isn't hunted
+    const { t, join, chat } = make({ likes: { Alex: 60 } })
+    join('Alex'); join('Kim')
+    assert.ok(chat('Alex', 'hunt me and Kim'))
+    assert.ok(chat('Kim', 'nah'))
+    assert.deepEqual(t.hunt.foes(), ['Alex'])
+    const b = make({ likes: { Alex: 60 } })
+    b.join('Alex'); b.join('Kim')
+    assert.ok(b.chat('Alex', 'help me hunt Kim'))
+    assert.ok(b.chat('Kim', 'no way'))
+    assert.equal(b.t.hunt.active, false)
+    assert.ok(b.t.asking === null)
+    assert.equal(b.chat('Alex', 'lets hunt some cows'), false, 'animals are another matter')
+    assert.equal(b.chat('Alex', 'im gonna hunt you down lol'), false)
+  }
+  { // it is the one who runs: away from a hunter, never in the head start, and out when it dies
+    const { t, agent, bot, said, join, chat } = make({ likes: { Alex: 60 } })
+    join('Alex', 12)
+    agent.brain.fightOrFlight = () => 'flee'
+    assert.ok(chat('Alex', 'can i hunt you? 1 min head start'))
+    assert.ok(t.hunt.runs)
+    assert.equal(t.step(), null)
+    assert.equal(t.fairGame('Alex'), null)
+    let now = Date.now()
+    for (let i = 1; i <= 40; i++) t.tick(now + i * 1000)
+    assert.equal(t.step(now + 40000).action.name, 'explore', 'gone before they start')
+    for (let i = 41; i <= 62; i++) t.tick(now + i * 1000)
+    assert.equal(t.hunt.phase, 'hunting')
+    now += 63000
+    assert.deepEqual([t.step(now).action.name, t.step(now).action.args.entityId], ['retreat', bot.players.Alex.entity.id])
+    assert.equal(t.risk(0.8), 0.3)
+    t.onOwnDeath()
+    assert.equal(t.hunt.active, false)
+    assert.ok(has(said, /gg/))
+    const one = make({ likes: { Alex: 60 } })
+    one.join('Alex'); one.agent.oneLife = () => true
+    assert.ok(one.chat('Alex', 'can i hunt you?')); assert.equal(one.t.hunt.active, false, 'not on one life')
+  }
+  { // a team set before joining, and by command
+    const { t, agent, join } = make({ mode: 'manhunt', play: { manhunt: { role: 'hunter', target: 'Alex, Kim', team: ['Sam'], headStartMinutes: 5, lives: 0, timeLimitMinutes: 0 } } })
+    join('Alex'); t.tick()
+    assert.equal(t.hunt.active, false, 'waits for the other one')
+    join('Kim'); join('Sam'); t.tick()
+    assert.deepEqual([t.hunt.foes(), t.hunt.team()], [['Alex', 'Kim'], ['Sam']])
+    t.command('hunt', ['off'], 'Sam')
+    assert.match(t.command('hunt', ['Kim', 'with', 'me', '3'], 'Sam'), /hunting Kim with Sam, head start 3/)
+    assert.match(t.command('hunt', ['you', '2'], 'Sam'), /running from Sam, head start 2/)
+    assert.ok(t.hunt.isTarget('Sam'))
+    agent.config.behavior.protectedPlayers = ['Kim']
+    assert.match(t.command('hunt', ['Kim'], 'Sam'), /protected/)
   }
   { // duels by chat
     const { t, agent, bot, said, join, chat } = make({ likes: { Alex: 60, Rude: 10 }, hates: ['Rude'] })
