@@ -323,8 +323,11 @@ You can also pin a version with `"server": { "version": "26.1" }`. If you're kic
 | `manhunt.js` / `duel.js` | The hunt (head start, leads, lives, endings); duels with rounds and a score, duel plugins |
 | `trail.js` / `handiwork.js` / `recall.js` | The way it walked; who built or dug what; picking the few memories that fit the moment |
 | `household.js` / `landmarks.js` / `standing.js` | Shared chests and living together; places and deaths in words; requests for later |
+| `barter.js` / `joint.js` | Trading with players by chat; a building planned with someone and built side by side |
+| `logfile.js` / `scripts/log.js` | The log file of each session; `npm run log` finds the newest one |
+| `web/watch.html`, `web/hud.js` | The view-only page, and the hearts, food and hotbar both pages draw |
 | `slang.js` | Player shorthand as plain English, joking or not, how long an answer may take |
-| `together.js` | Wires those six to the bot |
+| `together.js` | Wires all of these to the bot |
 | `trading.js` | Villager trading (read offers, buy, sell) and enchanting at a table |
 | `prep.js` | What a player of its level brings on a trip (food, torches, a fresh pickaxe, blocks) |
 | `farming.js` | Crop fields (seeds from grass, tilling by water, planting), harvesting and replanting its own fields, breeding animals |
@@ -906,6 +909,12 @@ Start it with `npm run viewer` (or `npm start -- --viewer`), or type `!viewer on
 
 **Always behind a key:** with no `viewer.password`, the bot makes one up the first time (kept in `data/viewer-key.txt`) and prints the full link with it, `http://127.0.0.1:3007/?key=…`. Use that link. A tunnel or port forward (playit, ngrok, a router) reaches the viewer from your own PC, so without the key anyone with the address could give the bot owner commands. Share the plain view at most, never the key.
 
+**A link for watching only, without a key** (off by default): `!viewer watch` turns it on for this session, `!viewer watch off` turns it off, `npm run set -- viewer.watch true` keeps it on. It prints a link ending in `/watch` that shows the view with hearts, food, hotbar and what it is doing, and nothing else.
+- **It can't be used to control anything:** no chat, commands, inventory, thoughts, goals or feelings. Those still need the key.
+- **No exact coordinates** are shown or sent. What the bot sees is visible, though: name tags, signs, a base. Someone who knows the world can recognise a place.
+- **In a manhunt or duel the other side could watch it too.** Turn it off for those.
+- At most eight people at a time. It is served by the same address as the viewer, so it goes through a tunnel like playit the same way; share the `/watch` link, not the one with `?key=`.
+
 It only listens on your PC. To watch from another device, set `viewer.host` to `"0.0.0.0"` **and** a `viewer.password`, then open `http://<pc>:3007/?key=<password>`. `viewer.viewDistance` (chunks, default 4) controls how much the browser draws.
 
 ## Talking to it out loud (`voice`)
@@ -969,8 +978,8 @@ Choose before it joins: `npm run play` asks a few questions, saves the answers a
 | `manhunt` | Hunts one player after a head start. |
 | `pvp` | Duels you or your friends, with rounds and a score. |
 
-- **For one session:** `npm start -- --mode manhunt --target <player> --after 10` (also `--lives`, `--opponents a,b`, `--first-to`).
-- **In game:** `!play <mode>`, `!hunt <player> [minutes]`, `!duel <player> [first to]`, `!share`, `!requests`.
+- **For one session:** `npm start -- --mode manhunt --target <player> --after 10` (also `--lives`, `--with a,b`, `--role runner`, `--opponents a,b`, `--first-to`).
+- **In game:** `!play <mode>`, `!hunt <player> [more players] [with <teammate>] [minutes]`, `!hunt you [minutes]`, `!duel <player> [first to]`, `!share`, `!requests`.
 - A mode changes a handful of settings (how it treats its owner, its playstyle). A setting you chose yourself is never changed. Details: [CONFIGURING.md](CONFIGURING.md#how-it-plays-with-you).
 
 ### Manhunt (`manhunt.js`)
@@ -980,7 +989,9 @@ Choose before it joins: `npm run play` asks a few questions, saves the answers a
 - **After a death** it gears up again first (a weapon and food, five minutes at most) and comes back, unless its lives are used up.
 - **It ends** when the target dies, when they beat the dragon, at the time limit, when the bot's lives run out, or when the target or an owner calls it off.
 - **"stop" pauses it at once** and it asks whether you want the hunt off or a break. "i give up" ends it.
-- A player can also ask: "lets do a manhunt, 5 min head start". Only the one who wants to be hunted can start one that way.
+- A player can also ask: "lets do a manhunt, 5 min head start". Nobody is hunted who didn't ask for it or say yes: with others named, it asks them first.
+- **Teams:** several runners, several hunters. "lets do a manhunt, me and Kim vs you and Lee", or `!hunt Alex Kim with Lee 10`. It never hits a teammate, whispers them where it saw a runner ("alex by the river, going north"), and goes to where a teammate calls one out.
+- **The other way round:** "can we hunt you" or `!hunt you 10`. It gets the head start, keeps away from the hunters, eats and gets its gear on the way, fights when it is cornered or likes its chances, and wins by lasting the time or beating the dragon. "swap" after a round changes sides.
 
 ### Duels (`duel.js`)
 
@@ -997,6 +1008,22 @@ Choose before it joins: `npm run play` asks a few questions, saves the answers a
 - **It remembers places in words:** named places ("lets call this rocky point"), who lives where, where it or someone else died ("right by the village", "about 60 blocks north of your base"), where it put its chest or table. With F3 knowledge it adds coordinates.
 - **Requests for later:** "when you get iron make me a sword", "remind me in 20 min", "let me know if you see a village", "keep the chest stocked with bread", "every night close the door". It keeps them over a restart and does them when the moment comes. Whether it says yes depends on how it feels about you and how big the job is. "nvm" takes the last one back, also when it is already on it.
 - **Someone it can't stand** gets a short no that fits what they did, sometimes with what would put it right ("give my stuff back first"). It calls out what smells like a trap, and doesn't say where it is or what it carries.
+
+### Trading with you (`barter.js`, `play.trade`)
+
+- **Say what you want:** "5 iron for a diamond?", "anyone got string? ill give bread", "what do you want for the saddle". It weighs the offer by what things take to get, what it needs right now, how many it has to spare and how much it likes you, then takes it, names another price, or says no.
+- **The swap:** it walks over and both sides throw. It throws first for people it trusts or for small things; otherwise you do. Something wrong or too little thrown is noticed and said; the wrong thing comes back.
+- **Not paying is remembered:** it waits, reminds you once, then trusts you less and says so next time. Paying later puts it right.
+- **It asks too:** when it can't find something it needs and someone it gets on with is close by, it offers a trade.
+- Off with `npm run set -- play.trade.enabled false`; only its own asking with `play.trade.ask false`.
+
+### Building something together (`joint.js`, `play.buildTogether`)
+
+- **Start it:** "lets build a house together", "wanna make a tower by the lake with me", "help me build a storage room here".
+- **Talk it over:** it looks at the spot and answers with a real plan and what it takes ("a 7x7 spruce house with a pointy roof? 130 spruce planks, 24 logs and 50 cobble"). Change what you like: "bigger", "9x7", "birch walls and a stone roof", "flat roof", "no chimney", "taller", "over there" (where you look), "next to my house", "actually make it a tower".
+- **Who gets what:** "ill get the wood, you do the stone". It gets its share and asks for yours when that is what is missing. Meanwhile it builds what goes without it, and gets it itself when nothing comes.
+- **Then "go".** It builds; you can place blocks too, and fitting ones of yours stay. "how much is left" gets an answer, "make the rest birch" changes the rest, "stop" pauses, "continue" goes on, "forget the house" ends it. It carries on after a restart.
+- **What it can't do yet:** more than one floor, basements, pools, balconies. It says so. How big and fancy it gets depends on its building level.
 
 ### Slang and pace (`slang.js`, `chat.pace`)
 
@@ -1360,6 +1387,7 @@ Food that keeps coming, like a player's first farm:
   - furniture that fits the purpose (bed, chests, crafting table, furnaces, torches).
   
   A seeded generator varies the style, proportions, roof, window rhythm, door side, overhang, extras and accent materials using the concept, the site and the bot's name. It names the result too ("Wanderer's Hillside Cabin").
+- **Order:** floor, corner posts, walls, roof. Within each it goes round to the nearest next block, digs a few ahead before switching back to its planks, and hops off a roof it can't walk down from.
 - **Materials:** chosen from what it has, falling back to similar blocks (any planks, any logs, stone-like blocks) when it runs low.
 - **Building it:** `build` places a few dozen blocks per call, supports first, digging out whatever is in the way. If materials run out it says exactly what's missing and how to get it. Plans are saved, so a build continues after a restart. `!build` shows progress.
 
@@ -1542,7 +1570,8 @@ When anyone else types `!stop`, it's treated as normal chat, so the bot just ans
 | `!mind [like\|style\|risk\|curious\|add\|clear …]` | owner | how it thinks |
 | `!hardcore [on\|off\|auto]` | owner | play on one life; without a word: the run so far and how earlier ones ended |
 | `!play [mode]` | owner | how it plays with you: own, companion, server, neutral, rival, manhunt, pvp |
-| `!hunt [player] [minutes] \| off` | owner | start or end a manhunt; without a word: how it stands |
+| `!hunt [player...] [with player...] [minutes] \| you [minutes] \| off` | owner | start or end a manhunt, with teams, or with the bot as the one hunted; without a word: how it stands |
+| `!viewer [on\|off\|watch\|watch off]` | owner | the browser view; `watch`: a view-only link without a key |
 | `!duel [player] [first to] \| off` | admin | challenge someone; without a word: the score |
 | `!share [borrow]` | admin | put out (or restock) the FREE or BORROW chest |
 | `!requests [drop <id> \| clear]` | admin | what it promised for later |
@@ -1568,6 +1597,14 @@ When anyone else types `!stop`, it's treated as normal chat, so the bot just ans
 - **Learning:** `learning.reflect`, `learning.epsilon`
 
 Keys under `trust.`, `pvp.`, `learning.`, `intelligence.` and `mind.`, plus the owner/admin obedience levels, `whoCanInstruct` and the conscience override, are owner-only (`commands.ownerOnlySettings`).
+
+## The log file (`logging`)
+
+Everything the bot's window shows is also saved to a file, one per start, in `data/logs` (or `data/profiles/<name>/logs`). `npm run log` prints where the newest one is and opens its folder; `npm run log -- --last 40` shows its last lines.
+- **It starts with what matters for finding a problem:** model, level, server version, the settings you changed. A `SUM` line every ten minutes and at the end says what it did, how often things failed and how long it thought.
+- **"Everything stood still for N s"** in it means the bot itself froze for that long. Send that log.
+- **Safe to send:** keys, passwords and the viewer key are blacked out, and so is the name in your Windows user folder. Chat and player names are in it, so look through it before you post it in public.
+- `logging.file: false` turns it off. `logging.keepFiles` (10) and `logging.maxFileMb` (20) keep it from growing.
 
 ## Safety switches
 

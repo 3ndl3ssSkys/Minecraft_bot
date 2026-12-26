@@ -105,7 +105,9 @@ node test/tools/vanilla.js --jar C:\path\to\server.jar --eula
 
 - The jar is Mojang's `server.jar` (minecraft.net/download/server). `--eula` writes `eula=true`, which means you accept their EULA. It needs the Java version that release asks for (26.1: Java 25).
 - It makes its own throwaway world in a temporary folder, on port 25590. It never touches your own server or saves.
+- `team` (a hunt with a teammate), `runner` (the bot is hunted), `barter` (a trade, a wrong item, someone who never pays), `together` (a cabin planned by chat and built with someone, about four minutes, run it alone), `chatter` (what one chat line and one look at its options cost), `laying` (seconds per block for a 5x5 cabin with everything in its pockets, with the slowest steps), `rooftop` (down off a roof to the last block at its foot).
 - `--normal --seed 7` makes a natural world instead of a flat one, for the checks that need terrain: `cavern` (into the deepest cave near by and out again), `light` (what it reads as sky light against the open sky), `alone` (left to itself for `--secs 180`, with `--llm <url>` or without a model).
+- `STOOD STILL for up to N s` behind a check means that one piece of work held up the whole bot for that long: a mistake, even when the check passes.
 - `--trace` prints where it stood, what it looked at, which keys it held and what the route planner said, five times a second. `--llm-timeout 400000` gives a model on a slow processor time to answer.
 - The server jar can also print its own lists (blocks, items, sounds): `java -DbundlerMainClass=net.minecraft.data.Main -jar server.jar --reports`. That is how the sound list and tool rules in `libfixes.js` were checked.
 - `--only chest,craft` runs some of the checks, `--list` names them, `--level mediocre` picks the knowledge level, `--verbose` and `--log` show the bot's and the server's lines.

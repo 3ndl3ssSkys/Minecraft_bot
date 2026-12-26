@@ -164,6 +164,14 @@ MIND [curious 5/10] Nobody's around. I'll punch a tree to get started.
 
 **Stop it** with **Ctrl+C** in its window. It saves what it learned first.
 
+**Something looked wrong?** Everything the window showed is also in a log file. This opens the folder with the newest one:
+
+```bat
+npm run log
+```
+
+Send that file. The model, the level and the settings are at the top of it, and keys and passwords are blacked out.
+
 ---
 
 ## What next

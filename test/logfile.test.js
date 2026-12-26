@@ -6,7 +6,7 @@ const assert = require('node:assert/strict')
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
-const { LogFile, Tally, scrubber, secretsOf, hostsOf, isLocal, changed, headerFor, attach, newest, dirFor } = require('../logfile')
+const { LogFile, Tally, scrubber, secretsOf, hostsOf, isLocal, changed, headerFor, attach, newest, dirFor, watchStalls } = require('../logfile')
 
 // --- what never gets into it ---
 const config = {
@@ -108,5 +108,23 @@ try {
 } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 assert.equal(dirFor('/bot', { learning: { file: 'data/profiles/a/brain.json' } }), path.resolve('/bot/data/profiles/a/logs'))
 assert.deepEqual(new Tally().lines().length, 1)
+
+// ---- Standing still ------------------------------------------------------------------------------------------------
+{
+  let t = 0
+  const said = []
+  const w = watchStalls({ warn: (m) => said.push(m) }, { now: () => t, onStall: (ms) => said.push(ms) })
+  t = 260; w.look()
+  t = 700; w.look()
+  assert.deepEqual(said, [], 'a little late is normal')
+  t += 21250; w.look()
+  assert.equal(said[0], 21000)
+  assert.match(said[1], /stood still for 21\.0 s/)
+  t += 3600000; w.look()
+  assert.equal(said.length, 2, 'a PC that slept is not a freeze')
+  w.stop()
+  const tally = new Tally(); tally.still = 21000
+  assert.match(tally.lines()[0], /stood still for up to 21\.0 s/)
+}
 
 console.log('All log file checks passed')

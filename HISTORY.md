@@ -1910,6 +1910,44 @@ So the first session was played for them on the cloud machine: a fresh clone, `n
 - Mining beside a real player.
 - Everything §59 lists as not checked, above all the user's own PC.
 
+## 61. A log file, a link for watching, team hunts, trading, and building together
+
+EndlessSkys: "yes, add the log file. Can you also do all the things that you're waiting to do right now?" That was read as every offer still open: the log file, a viewer link without a key, team manhunts, trading through chat, and planning a build together.
+
+### What was built
+
+| | |
+| --- | --- |
+| **Log file** (`logfile.js`, `npm run log`) | Everything the window shows, one file per start in `data/logs`. Model, level, server version and changed settings at the top; a summary line every ten minutes and at the end. Keys, passwords, server addresses and the name in Windows user folders never reach the file. |
+| **Watching without a key** (`viewer.watch`, `!viewer watch`) | Off by default. `/watch` shows the view, hearts, food, hotbar and what it is doing. No controls, no thoughts, no exact coordinates (positions sent to that page are shifted). At most eight watchers. |
+| **Team manhunts** (`manhunt.js`) | Several runners, several hunters, call-outs between teammates, and the bot as the one hunted (it keeps away, gears up on the way, fights when cornered). `!hunt Alex Kim with Lee 10`, `!hunt you 10`, or by chat. Others named in a hunt are asked first. |
+| **Trading by chat** (`barter.js`) | "5 iron for a diamond?" is weighed by what things take to get, its own needs, how many it has and how much it likes them. It haggles, swaps by hand, hands back what was thrown by mistake, remembers who still owes something, and asks for trades itself. |
+| **Building together** (`joint.js`) | "lets build a tower together": a real plan with real numbers, changed by talking, shared out ("ill get the wood"), then built side by side, with pause, progress and a change of material half way. |
+
+### Seen on Mojang's 26.1 server, and changed
+
+- **A long chat line takes over nine seconds to type.** The other player had answered before the second line came out. Lines in trades and building talks are short now.
+- **It stopped building when the first block missing was one the other player was bringing.** It now puts first what goes in without it (`building.bringForward`).
+- **It crossed the building for every block.** The next block is the nearest one now: 4.0 → 1.4 blocks between two blocks on average. Corner posts go up one at a time instead of a round per layer. With everything in its pockets, a wall block takes 0.3 to 0.6 seconds (0.9 before).
+- **It changed between shovel and planks for every floor block.** It digs a few ahead now.
+- **It never came down from the roof.** With a stack of planks in its pockets the route planner kept weighing bridges in every direction and never said that there is no way. After half a second without a single step it now allows the drop that costs a heart or less.
+- **It thanked someone for dirt it had dug up itself**, and trusted them more for it: dug items popping out next to a player counted as thrown by them. What comes out of a block that just went is nobody's gift now.
+- **A burst of chat lines froze the whole bot for 21 seconds, and the server threw it out ("Timed out").** The new trading code worked out everything the bot could use for every line anyone wrote, and that included looking for an End portal in every chunk around, a search nothing used any more. A chat line costs 0.06 ms now (166 before), and each look at its options 22 ms (158 before), which every decision gains too. The bot now writes any standstill of more than 1.5 s to its log, and the server checks report them.
+- "ill get the stone, you get the wood" also turned the house into a stone one. A line that shares out the work no longer changes the material.
+
+### Checked
+
+- **A whole house with a stand-in friend on Mojang's 26.1 server:** talked over in chat (smaller, flat roof, who gets the wood), the logs asked for and handed over, 113 blocks in 121 seconds; the server confirmed all 23 blocks it was asked about. A second run beside it finished too, with one spot skipped.
+- On the same server: a trade (offered 3 iron for a diamond it asked for 8, and swapped in 7 s; the second time the other player never paid: trust 80 → 64), a hunt with a teammate, a hunt with the bot as the runner.
+- New unit tests: `logfile`, `viewonly`, `barter`, `joint`; more in `manhunt`, `modes`, `together`.
+
+### Not checked
+
+- Real people in any of these: only stand-in players with set lines.
+- Real model wording around them (the talks themselves are by rule and need no model).
+- The watch page through a tunnel such as playit.
+- Bigger houses than 7x6 together, or on sloped ground.
+
 ## Where it stands now
 
 **Next for the user:**
@@ -1918,7 +1956,7 @@ So the first session was played for them on the cloud machine: a fresh clone, `n
 2. Restart Ollama so the `setx` settings apply.
 3. `npm run doctor`, to see the new real timings with the compact prompt.
 4. The local test server is the vanilla 26.1 one (START-HERE step 4: Java 25, Mojang's `server.jar`, EULA, `online-mode=false` on that fresh world only).
-5. `npm start`, then join and talk to it. For §59, ask it what is in a chest, ask for iron when its iron lies in a chest, take it down a cave and say "lead me out". For §58, place something in sight of it and ask "who built that", then say "lead me out" in a cave. For §57, start with `npm run play` instead and pick a mode. For §56, say "stop!", "behind you!", "come here now", and "come here" from out of sight. For §55, watch the `~` lines (what it makes of where it is) and try `!hardcore on`. For §54, watch the first ten minutes (from Advanced up it should go for iron right after the stone pickaxe), and ask it to "dig a 2x1 shaft", "dig a spiral staircase" or "branch mine for diamonds". For §52, watch it meet a zombie and a skeleton without a sword, get chased until it shuts itself in, get past a wall with dirt in its pockets, craft twice in one area, and look at zombies and villagers in the viewer (§53: the view now draws from the game's own files; say what looks off); then send the log and say which model and level it ran with. For §49, watch it tread water, fight (does it hit, does it crit), mine a row of blocks, and say what looks off. For §48, lead it across a lake and ask it to mine something under water; watch it set off, dig and strafe. For §47, watch how it moves: walk with it, stand next to it, talk to it while it works, walk into it, and let it craft at a table (nothing should be left in the grid). Things from §45 worth trying first: put it in a boat and ask it to sail somewhere; give it a spear and spar; ask it to stay under water.
+5. `npm start`, then join and talk to it. For §61, say "lets build a house together" and "3 iron for some bread?"; afterwards `npm run log` opens the folder with the log to send. For §59, ask it what is in a chest, ask for iron when its iron lies in a chest, take it down a cave and say "lead me out". For §58, place something in sight of it and ask "who built that", then say "lead me out" in a cave. For §57, start with `npm run play` instead and pick a mode. For §56, say "stop!", "behind you!", "come here now", and "come here" from out of sight. For §55, watch the `~` lines (what it makes of where it is) and try `!hardcore on`. For §54, watch the first ten minutes (from Advanced up it should go for iron right after the stone pickaxe), and ask it to "dig a 2x1 shaft", "dig a spiral staircase" or "branch mine for diamonds". For §52, watch it meet a zombie and a skeleton without a sword, get chased until it shuts itself in, get past a wall with dirt in its pockets, craft twice in one area, and look at zombies and villagers in the viewer (§53: the view now draws from the game's own files; say what looks off); then send the log and say which model and level it ran with. For §49, watch it tread water, fight (does it hit, does it crit), mine a row of blocks, and say what looks off. For §48, lead it across a lake and ask it to mine something under water; watch it set off, dig and strafe. For §47, watch how it moves: walk with it, stand next to it, talk to it while it works, walk into it, and let it craft at a table (nothing should be left in the grid). Things from §45 worth trying first: put it in a boat and ask it to sail somewhere; give it a spear and spar; ask it to stay under water.
 6. Measure the models you have, with Andy-4-micro for comparison: `ollama pull sweaterdog/andy-4:micro-q8_0`, then `npm run compare-models -- qwen3:4b-instruct qwen3:1.7b sweaterdog/andy-4:micro-q8_0`.
 7. For good training data: `npm run record -- --server localhost:25565 --level advanced`, join `localhost:25566`, play, say `goal: ...` in chat (TRAINING.md). Then `npm run analyze-motion`.
 8. For fights (§50): record a few with a friend on the test server the same way, or with Replay Mod on other servers and `npm run record -- --replay "<file>.mcpr"`. Then `npm run analyze-pvp`, and `npm run set -- behavior.pvpProfile data/training/motion/pvp.json`.

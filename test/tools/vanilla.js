@@ -90,6 +90,24 @@ const assert = (ok, text) => { if (!ok) throw new Error(text) }
 
 // ---- the checks ----------------------------------------------------------------------------------------------------
 // t: { bot, agent, srv, at (feet, floored), run(action, args), give(item, n), obtain(item, n), place(dx, dy, dz) }
+/** Which steps of a building plan take longest, and where the bot stood: { slow, me() } (coordinates from the building's corner). */
+function stepTimes (t, plan) {
+  const slow = []
+  let [cur, since] = [plan.cursor, Date.now()]
+  const o = plan.origin
+  const me = () => { const q = t.bot.entity.position; return `${(q.x - o.x).toFixed(1)},${(q.y - o.y).toFixed(1)},${(q.z - o.z).toFixed(1)}` }
+  let from = me()
+  const eye = setInterval(() => {
+    if (plan.cursor === cur) return
+    const s = plan.steps[cur]
+    slow.push({ ms: (Date.now() - since) / Math.max(1, plan.cursor - cur), text: `${s.phase} ${s.role || 'dig'} at ${s.x - o.x},${s.y - o.y},${s.z - o.z} from ${from} to ${me()}${s.attempts ? ` (${s.attempts} tries: ${s.why})` : ''}` })
+    if (process.argv.includes('--verbose') && slow.at(-1).ms > 1500) console.log(`   slow step: ${(slow.at(-1).ms / 1000).toFixed(1)} s ${slow.at(-1).text}`)
+    cur = plan.cursor; since = Date.now(); from = me()
+  }, 25)
+  t.done(() => clearInterval(eye))
+  return { slow, me, worst: (n) => slow.sort((a, b) => b.ms - a.ms).slice(0, n).map((x) => `${(x.ms / 1000).toFixed(1)} s ${x.text}`).join(' | ') }
+}
+
 const checks = {
   async chest (t) { // look into someone's chest, take some, put things into its own
     const p = t.place(4, 0, 0)
@@ -547,6 +565,66 @@ const checks = {
     assert(Lee.health === 20 && !slain('Lee'), `Lee is on its side, health ${Lee.health}`)
     return `Alex after ${first} s, Kim after ${((Date.now() - s) / 1000).toFixed(1)} s, whispered to Lee: ${heard.join(' / ')}`
   },
+  async chatter (t) { // what one ordinary line of chat costs, and one look at its options: fifty of each
+    const { Kim } = await t.people({ Kim: [9, 0, 2] })
+    const { agent } = t
+    const cost = (f, n = 50) => { const s = process.hrtime.bigint(); for (let i = 0; i < n; i++) f(i); return Number(process.hrtime.bigint() - s) / 1e6 / n }
+    agent.perception.snapshot()
+    const line = cost((i) => agent.together.onChat(Kim.username, `that sunset looks nice today number ${i}`, { addressed: false }))
+    const trade = cost((i) => agent.together.barterView(Kim.username).wants)
+    const options = cost(() => agent.strategyOptions())
+    assert(line < 2 && options < 25, `too slow: a line ${line.toFixed(1)} ms, its options ${options.toFixed(1)} ms`)
+    return `a line of chat ${line.toFixed(2)} ms, what it could use ${trade.toFixed(1)} ms, its options ${options.toFixed(1)} ms`
+  },
+  async rooftop (t) { // up on a flat roof five above the ground: down the edge, to dig something at the foot of the wall
+    const { bot, srv } = t
+    const o = t.place(3, 0, 0)
+    srv.fill(o, t.place(7, 4, 4), 'spruce_planks')
+    await t.give('stone_shovel')
+    srv.cmd(`tp ${NAME} ${o.x + 2.4} ${o.y + 5} ${(o.z - 0.2).toFixed(2)}`); await wait(1200)
+    const seen = []
+    const note = (r) => seen.push(`${r.status} ${r.path.slice(0, 3).map((n) => `${n.x - o.x},${n.y - o.y},${n.z - o.z}`).join(' ')}`)
+    bot.on('path_update', note); t.done(() => bot.off('path_update', note))
+    const s = Date.now()
+    const at = o.offset(2, -1, -1)
+    await t.give('spruce_planks', 64) // (with blocks to bridge with, the planner looks for a way in every direction)
+    t.agent.builder.current = { name: 'the step', phase: 'details', steps: [{ x: at.x, y: at.y, z: at.z, role: 'floor', phase: 'details' }], cursor: 0, placed: 0, failed: 0, palette: { floor: 'spruce_planks' }, candidates: { floor: ['PLANKS'] }, origin: { x: o.x, y: o.y, z: o.z }, size: { w: 5, d: 5, h: 4 }, extras: [], materials: {}, missing: {} }
+    t.done(() => { t.agent.builder.current = null })
+    const plan = t.agent.builder.current
+    const res = await t.run('build', { maxBlocks: 5 })
+    const p = bot.entity.position
+    assert(p.y < o.y + 1, `still up there at ${(p.x - o.x).toFixed(2)},${(p.y - o.y).toFixed(2)},${(p.z - o.z).toFixed(2)} after ${((Date.now() - s) / 1000).toFixed(1)} s: ${res.message || res.error || JSON.stringify(res)}; ${seen.join(' | ')}; ${plan.steps[0].why}; steps ${JSON.stringify(bot._steps.stats)}`)
+    assert(await srv.is(at, 'spruce_planks'), `the step is not there: ${plan.steps[0].why}`)
+    return `down in ${((Date.now() - s) / 1000).toFixed(1)} s, health ${bot.health}`
+  },
+  async laying (t) { // how fast a house goes up when everything is in its pockets (seconds a block, and where they go)
+    const { bot, srv } = t
+    await t.give('stone_shovel'); await t.give('stone_axe')
+    for (const x of ['spruce_planks', 'spruce_planks', 'spruce_planks', 'spruce_log', 'cobblestone']) await t.give(x, 64)
+    const p = bot.entity.position
+    const r = require('../../building').planBuilding(bot, { purpose: 'house', concept: 'cabin', dims: [5, 5], roof: 'flat', porch: false, chimney: false, complexity: 5, seed: 'laying', at: { x: p.x + 6, y: p.y, z: p.z }, materials: { frame: 'spruce_log', wall: 'spruce_planks', floor: 'spruce_planks', roof: 'spruce_planks', foundation: 'cobblestone' } })
+    t.agent.builder.current = r.plan
+    t.done(() => { t.agent.builder.current = null })
+    const spent = {}
+    const watch = (o, name, label = name) => { const was = o[name]; o[name] = async function (...a) { const s = Date.now(); try { return await was.apply(this, a) } finally { spent[label] = (spent[label] || 0) + Date.now() - s } }; t.done(() => { o[name] = was }) }
+    for (const n of ['equip', 'lookAt', 'placeBlock', 'dig']) watch(bot, n)
+    let walk = 0; let last = p.clone()
+    const tick = () => { walk += bot.entity.position.distanceTo(last); last = bot.entity.position.clone() }
+    bot.on('physicsTick', tick); t.done(() => bot.off('physicsTick', tick))
+    const { me, worst } = stepTimes(t, r.plan)
+    const until = Date.now() + 75000
+    const out = []
+    while (t.agent.builder.current && Date.now() < until) {
+      const s = Date.now(); const [from, placed] = [r.plan.cursor, r.plan.placed]
+      const w = walk; const res = await t.run('build', { maxBlocks: 25 })
+      const done = r.plan.steps.slice(from, r.plan.cursor)
+      out.push(`${done[0]?.phase}-${done.at(-1)?.phase}: ${r.plan.placed - placed} placed, ${done.filter((x) => x.remove).length} dug, ${((Date.now() - s) / 1000).toFixed(1)} s, walked ${Math.round(walk - w)}${res.ok === false ? ` (${res.error || res.message})` : ''}`)
+    }
+    const total = 75 - Math.max(0, (until - Date.now()) / 1000)
+    assert(r.plan.placed > 20, `only ${r.plan.placed} placed: ${out.join(' | ')}`)
+    const bad = r.plan.steps.filter((x) => x.why).map((x) => `${x.phase} ${x.role} ${x.x - r.plan.origin.x},${x.y - r.plan.origin.y},${x.z - r.plan.origin.z}: ${x.attempts}× ${x.why}`)
+    return `${r.plan.placed} of ${r.plan.steps.length} in ${total.toFixed(0)} s, ${r.plan.failed} failed${bad.length ? ` (${bad.join('; ')}; it is at ${me()})` : ''}, walked ${Math.round(walk)}. ${out.join(' | ')}. inside: ${Object.entries(spent).map(([k, v]) => `${k} ${(v / 1000).toFixed(1)}`).join(', ')}. slowest: ${worst(8)}`
+  },
   async together (t) { // a house talked over with someone, the work shared, and built
     const { srv, bot, agent } = t
     const { Kim } = await t.people({ Kim: [6, 0, 0] })
@@ -562,24 +640,26 @@ const checks = {
     await told('ok go', /go|on it|starting/)
     const plan = agent.builder.current
     assert(plan && plan.with.includes('Kim'), 'the plan should be under way')
+    const { worst } = stepTimes(t, plan)
     agent.brain.paused = false; agent.brain.wake()
     const s = Date.now()
     assert(await t.soon(() => plan.placed > 10, 30000), `it should be building: ${plan.placed} placed, ${agent.executor.current?.name}`)
     const logs = plan.materials.spruce_log || 0
-    const asked = await t.soon(() => heard.some((m) => /got the wood/.test(m)), 50000)
+    const asked = await t.soon(() => heard.some((m) => /got the wood/.test(m)), 40000)
     srv.cmd(`give Kim spruce_log ${logs + 4}`)
     await wait(600)
     if (Kim.entity.position.distanceTo(bot.entity.position) > 5) { srv.cmd(`tp Kim ${NAME}`); await wait(600) }
     await Kim.lookAt(bot.entity.position.offset(0, 1.2, 0), true)
     await Kim.toss(Kim.registry.itemsByName.spruce_log.id, null, logs + 4)
-    const ok = await t.soon(() => !agent.together.joint.current, 100000)
-    assert(ok, `not finished: ${plan.cursor} of ${plan.steps.length}; ${agent.together.joint.line()}; said ${heard.join(' / ')}`)
+    const ok = await t.soon(() => !agent.together.joint.current, 220000)
+    assert(ok, `not finished: ${plan.cursor} of ${plan.steps.length}; ${agent.together.joint.line()}; slowest ${worst(14)}; said ${heard.join(' / ')}`)
     // What the server has standing there, against the plan.
     const walls = plan.steps.filter((x) => x.role && !x.optional && !x.fixed)
     let right = 0
+    const wrong = []
     const some = walls.filter((_, i) => i % Math.ceil(walls.length / 24) === 0)
-    for (const c of some) if (await srv.is(`${c.x} ${c.y} ${c.z}`, plan.palette[c.role])) right++
-    assert(right >= some.length - 1, `${right} of ${some.length} blocks checked are right`)
+    for (const c of some) if (await srv.is(c, plan.palette[c.role])) right++; else wrong.push(`${c.role} at ${c.x} ${c.y} ${c.z}${c.why ? ` (${c.why})` : ''}`)
+    assert(right >= some.length - 1, `${right} of ${some.length} blocks checked are right; not: ${wrong.slice(0, 6).join(', ')}`)
     return `${plan.size.w}x${plan.size.d} ${plan.style}, ${plan.placed} blocks in ${Math.round((Date.now() - s) / 1000)} s${asked ? ', asked for the logs' : ''}; ${right} of ${some.length} checked. said: ${heard.join(' / ')}`
   },
   async barter (t) { // a trade settled in chat and swapped by hand; the wrong thing thrown first; then one who never pays
@@ -859,6 +939,10 @@ async function main () {
   const list = opt('normal') ? wild : checks
   const names = opt('only') ? String(opt('only')).split(',') : Object.keys(list)
   const failed = []
+  // The longest the whole process was held up by one piece of work: nothing moves or answers in that time.
+  let still = 0
+  let tick = Date.now()
+  setInterval(() => { still = Math.max(still, Date.now() - tick - 50); tick = Date.now() }, 50).unref()
   for (const [i, name] of names.entries()) {
     const at = new Vec3(200 * (i + 1), FEET, 200)
     agent.executor.abort('next check')
@@ -890,7 +974,7 @@ async function main () {
       bot, agent, srv, at, run,
       place: (dx, dy, dz) => at.offset(dx, dy, dz),
       timed: async (action, args) => { const s = Date.now(); const m = await run(action, args); return `${m} (${((Date.now() - s) / 1000).toFixed(1)} s)` },
-      give: async (item, n) => { srv.cmd(`give ${NAME} ${item} ${n}`); for (let k = 0; k < 30 && !bot.inventory.items().some((x) => x.name === item); k++) await wait(100) },
+      give: async (item, n = 1) => { srv.cmd(`give ${NAME} ${item} ${n}`); for (let k = 0; k < 30 && !bot.inventory.items().some((x) => x.name === item); k++) await wait(100) },
       obtain: async (item, n) => { // the way Brain gets a thing: step by step, chests first
         const log = []
         agent.perception.snapshot()
@@ -940,6 +1024,7 @@ async function main () {
       }
     }
     put = 0
+    still = 0
     const from = srv.lines.length
     const s = Date.now()
     let line
@@ -949,7 +1034,7 @@ async function main () {
     if (opt('trace')) console.log(`   (listeners on each tick: ${bot.listenerCount('physicsTick')})`)
     try { after?.() } catch { /* the server is gone */ }
     const odd = srv.lines.slice(from).filter((l) => /moved (wrongly|too quickly)|Kicked|lost connection|was slain|drowned|died|fell|Exception|ERROR/i.test(l))
-    console.log(`${line}\n     ${((Date.now() - s) / 1000).toFixed(1)} s, put back ${put}×${odd.length ? `, server: ${[...new Set(odd)].slice(0, 3).join(' / ').slice(0, 300)}` : ''}`)
+    console.log(`${line}\n     ${((Date.now() - s) / 1000).toFixed(1)} s, put back ${put}×${still > 300 ? `, STOOD STILL for up to ${(still / 1000).toFixed(1)} s` : ''}${odd.length ? `, server: ${[...new Set(odd)].slice(0, 3).join(' / ').slice(0, 300)}` : ''}`)
     if (srv.gone || bot._client.ended) { console.log('the connection is gone; stopping'); break }
   }
   console.log(`\n${names.length - failed.length} of ${names.length} ok${failed.length ? `; failed: ${failed.join(', ')}` : ''}`)

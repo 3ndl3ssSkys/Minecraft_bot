@@ -98,7 +98,7 @@ function commitOf (dir) {
 
 /** Counts for the summary: what it did, what went wrong, how long thinking and answering took. */
 class Tally {
-  constructor (now = Date.now()) { this.since = now; this.acts = {}; this.fails = {}; this.think = []; this.deaths = 0; this.warns = 0 }
+  constructor (now = Date.now()) { this.since = now; this.acts = {}; this.fails = {}; this.think = []; this.deaths = 0; this.warns = 0; this.still = 0 }
 
   action (name, r = {}) {
     const a = this.acts[name] ||= { ok: 0, bad: 0, ms: 0 }
@@ -116,11 +116,29 @@ class Tally {
     const acts = top(this.acts, (a) => a.ok + a.bad)
     const fails = top(this.fails, (n) => n)
     return [
-      `after ${min} min: ${this.deaths} deaths, ${this.warns} warnings, ${t.length} decisions${t.length ? ` (half within ${t[Math.floor(t.length / 2)].toFixed(1)} s, slowest ${t.at(-1).toFixed(1)} s)` : ''}`,
+      `after ${min} min: ${this.deaths} deaths, ${this.warns} warnings, ${this.still ? `stood still for up to ${(this.still / 1000).toFixed(1)} s, ` : ''}${t.length} decisions${t.length ? ` (half within ${t[Math.floor(t.length / 2)].toFixed(1)} s, slowest ${t.at(-1).toFixed(1)} s)` : ''}`,
       acts.length ? `did: ${acts.map(([n, a]) => `${n} ${a.ok}/${a.ok + a.bad} (${(a.ms / (a.ok + a.bad) / 1000).toFixed(0)} s)`).join(', ')}` : '',
       fails.length ? `failed: ${fails.map(([n, c]) => `${n} ${c}x`).join(', ')}` : ''
     ].filter(Boolean)
   }
+}
+
+/**
+ * Say so when the whole bot stands still: one piece of work that takes seconds keeps it from moving, answering and
+ * telling the server that it is there (after 15 s or so it is thrown out). A PC that slept is not that.
+ */
+function watchStalls (log, { min = 1500, every = 250, now = Date.now, onStall } = {}) {
+  let last = now()
+  const look = () => {
+    const late = now() - last - every
+    last = now()
+    if (late < min || late > 120000) return
+    onStall?.(late)
+    log.warn(`Everything stood still for ${(late / 1000).toFixed(1)} s: it could not move or answer. If you see this more than once or twice, please send this log.`)
+  }
+  const timer = setInterval(look, every)
+  timer.unref?.()
+  return { look, stop: () => clearInterval(timer) }
 }
 
 class LogFile {
@@ -234,4 +252,4 @@ function newest (dir) {
   } catch { return null }
 }
 
-module.exports = { LogFile, Tally, scrubber, secretsOf, hostsOf, isLocal, changed, commitOf, dirFor, headerFor, attach, newest }
+module.exports = { LogFile, Tally, scrubber, secretsOf, hostsOf, isLocal, changed, commitOf, dirFor, headerFor, attach, newest, watchStalls }

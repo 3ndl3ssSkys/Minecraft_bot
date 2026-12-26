@@ -536,6 +536,7 @@ async function gotoGoal (ctx, goal, { timeoutMs = 30000, stuckMs = 8000, label =
   const patience = bot.pathfinder.thinkTimeout
   const moves = bot.pathfinder.movements
   const drop = moves?.maxDropDown
+  let lostAt = 0
   let deeper = false
   if (thinkMs) bot.pathfinder.thinkTimeout = Math.min(patience || Infinity, thinkMs)
   // Which of its blocks may go down on the way (spare ones freely, saved ones only when something is after it).
@@ -587,11 +588,18 @@ async function gotoGoal (ctx, goal, { timeoutMs = 30000, stuckMs = 8000, label =
     on('goal_reached', () => { if (!paused) resolve() })
     on('path_update', (r) => {
       if (paused) return
-      if (r.status === 'noPath') {
+      // Not a step found yet. With a stack of blocks in its pockets the planner weighs bridges in every direction off a
+      // roof for as long as it is let, and never says that there is no way.
+      const lost = r.status === 'partial' && !r.path.length
+      if (!lost) lostAt = 0
+      else lostAt ||= Date.now()
+      const mayDrop = !deeper && moves && !ctx.oneLife?.() && (bot.health ?? 20) > 8
+      if (r.status === 'noPath' || (mayDrop && lost && Date.now() - lostAt > 500)) {
         // Up on something with no other way down: a drop that costs half a heart or one is what a player does then.
         // (The library's 4 is a fall of three, the last that costs nothing.)
-        if (!deeper && moves && !ctx.oneLife?.() && (bot.health ?? 20) > 8) {
+        if (mayDrop) {
           deeper = true
+          lostAt = 0
           moves.maxDropDown = Math.max(drop, 6)
           setTimeout(() => { if (!paused && !signal?.aborted && moves.maxDropDown > drop) bot.pathfinder.setGoal(goal, dynamic) }, 0)
         } else reject(new ActionError('NO_PATH', `There is no walkable path to ${label}.`))
@@ -2234,6 +2242,16 @@ const ACTIONS = {
             if (!bot.canDigBlock(cur)) await gotoGoal(ctx, new goals.GoalLookAtBlock(pos, bot.world, { reach: 4 }), { timeoutMs: 20000, label: 'block in the way' })
             await equipToolFor(ctx, cur).catch(() => {})
             await digWithAbort(ctx, bot.blockAt(pos))
+            // With the shovel out anyway: the next few in reach too, then fill them all in. Not the one it stands on.
+            for (const s of plan.steps.slice(plan.cursor + 1, plan.cursor + 6)) {
+              const p = new Vec3(s.x, s.y, s.z)
+              const b = !s.remove && !s.optional && bot.blockAt(p)
+              if (!b || b.boundingBox !== 'block' || !b.diggable || b.name === building.materialFor(plan, s, bot) || building.goodEnough(plan, s, b.name, bot.registry) || /chest|barrel|furnace|bed|shulker/.test(b.name)) break
+              const me = bot.entity.position
+              if ((Math.abs(p.x + 0.5 - me.x) < 0.8 && Math.abs(p.z + 0.5 - me.z) < 0.8 && p.y < me.y) || !bot.canDigBlock(b) || !clickableFace(bot, b, { reach: 4.2 })) break
+              await equipToolFor(ctx, b).catch(() => {})
+              await digWithAbort(ctx, b)
+            }
           }
           const item = bot.inventory.items().find((i) => i.name === material)
           await placeAt(ctx, pos, item)
@@ -2243,6 +2261,7 @@ const ACTIONS = {
         } catch (err) {
           if (err.code === 'ABORTED' || err.code === 'MISSING_MATERIALS' || err.code === 'TOO_FAR') throw err
           step.attempts = (step.attempts || 0) + 1
+          step.why = err.message
           if (step.attempts >= 2) { plan.cursor++; plan.failed++ }
           ctx.log.debug(`build step at ${fmtPos(pos)} failed: ${err.message}`)
         }

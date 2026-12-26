@@ -33,7 +33,6 @@ const RAW = /^(beef|porkchop|mutton|chicken|rabbit|cod|salmon|potato)$/
  *   portalKnown? (a nether portal it knows in this dimension), beenToNether?,
  *   enchantable? (an unenchanted tool, when a table is near and it has lapis and levels), enchantTableKnown?,
  *   stronghold? ({ distance } once the eyes led to the portal room), framesEmpty?, endPortalOpen?, dragonKilled?, dragonNear?,
- *   exitPortalNear? (the fountain's portal is lit, in the End),
  *   mainWeapon? (the weapon it has made its own, e.g. 'spear'), spears? (this version has spears),
  *   trySpear? ({ again } when it wants to try a spear, or is practising and lost its spear),
  *   tools (Set of available action names), goalItem? ({ item, count, anyWood } from the current step),

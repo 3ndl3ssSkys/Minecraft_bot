@@ -466,18 +466,30 @@ function planBuilding (bot, opts = {}, helpers = {}) {
   }
 }
 
-/** Sort steps: by phase; removals top-down; placements only after something solid is next to them. */
+/**
+ * Sort steps: by phase; removals top-down; placements layer by layer, only after something solid is next to them. Within
+ * a layer always the nearest one next, the way a person walks round a wall instead of from one side to the other. The
+ * corner posts go up one after the other, each to its top.
+ */
 function orderSteps (bot, cells) {
   const out = []
   const solid = new Set()
   const k = (c) => `${c.x},${c.y},${c.z}`
   const removed = new Set(cells.filter((c) => c.remove).map(k))
+  const there = new Map() // what the world has, read once
   const isSolid = (x, y, z) => {
     const key = `${x},${y},${z}`
     if (solid.has(key)) return true
     if (removed.has(key)) return false
-    const b = bot.blockAt(new Vec3(x, y, z))
-    return Boolean(b && b.boundingBox === 'block')
+    if (!there.has(key)) there.set(key, bot.blockAt(new Vec3(x, y, z))?.boundingBox === 'block')
+    return there.get(key)
+  }
+  let at = null
+  const nearest = (cells) => {
+    if (!at) return cells[0]
+    let best = cells[0]; let least = Infinity
+    for (const c of cells) { const d = (c.x - at.x) ** 2 + (c.z - at.z) ** 2 + (c.y - at.y) ** 2; if (d < least) { least = d; best = c } }
+    return best
   }
   for (const phase of PHASES) {
     const group = cells.filter((c) => c.phase === phase)
@@ -487,17 +499,32 @@ function orderSteps (bot, cells) {
       const b = bot.blockAt(new Vec3(c.x, c.y, c.z))
       return b && !/^(air|cave_air|void_air)$/.test(b.name)
     }).sort((a, b) => b.y - a.y)
-    out.push(...removals)
-    let pending = group.filter((c) => !c.remove).sort((a, b) => a.y - b.y || a.x - b.x || a.z - b.z)
+    for (let i = 0; i < removals.length;) {
+      const layer = []
+      for (const y = removals[i].y; i < removals.length && removals[i].y === y; i++) layer.push(removals[i])
+      while (layer.length) { at = nearest(layer); layer.splice(layer.indexOf(at), 1); out.push(at) }
+    }
+    const pending = group.filter((c) => !c.remove).sort((a, b) => a.y - b.y || a.x - b.x || a.z - b.z)
+    const supported = (c) => isSolid(c.x, c.y - 1, c.z) || isSolid(c.x + 1, c.y, c.z) || isSolid(c.x - 1, c.y, c.z) ||
+      isSolid(c.x, c.y, c.z + 1) || isSolid(c.x, c.y, c.z - 1) || isSolid(c.x, c.y + 1, c.z)
+    while (phase === 'frame' && pending.length) {
+      const foot = pending.filter((c) => supported(c) && !pending.some((o) => o.x === c.x && o.z === c.z && o.y < c.y))
+      if (!foot.length) break
+      const { x, z } = nearest(foot)
+      for (const c of pending.filter((o) => o.x === x && o.z === z)) { at = c; out.push(c); solid.add(k(c)); pending.splice(pending.indexOf(c), 1) }
+    }
     while (pending.length) {
-      const next = []
-      for (const c of pending) {
-        const supported = isSolid(c.x, c.y - 1, c.z) || isSolid(c.x + 1, c.y, c.z) || isSolid(c.x - 1, c.y, c.z) ||
-          isSolid(c.x, c.y, c.z + 1) || isSolid(c.x, c.y, c.z - 1) || isSolid(c.x, c.y + 1, c.z)
-        if (supported) { out.push(c); solid.add(k(c)) } else next.push(c)
+      // The lowest layer with something to hold on to.
+      let ready = []
+      for (const c of pending) { if (ready.length && c.y !== ready[0].y) break; if (supported(c)) ready.push(c) }
+      if (!ready.length) { out.push(...pending); break } // floating bits: try anyway, last
+      const y = ready[0].y
+      while (ready.length) {
+        at = nearest(ready)
+        out.push(at); solid.add(k(at))
+        pending.splice(pending.indexOf(at), 1)
+        ready = pending.filter((c) => c.y === y && supported(c))
       }
-      if (next.length === pending.length) { out.push(...next); break } // floating bits: try anyway, last
-      pending = next
     }
   }
   return out

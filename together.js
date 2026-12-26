@@ -631,10 +631,12 @@ class Together {
     const { inv, worn } = this.kit()
     const p = agent.social.profile(name)
     const job = agent.brain?.obtain
-    const names = [job?.item, ...(safe(() => agent.strategyOptions()) || []).map((o) => o.action?.args?.itemName)].filter(Boolean)
+    // What it could use right now. Read only when a line really is about a trade: every chat line comes through here.
+    let wants = null
+    const needed = () => barter.needsFrom([job?.item, ...(safe(() => agent.strategyOptions()) || []).map((o) => o.action?.args?.itemName)].filter(Boolean)).filter((n) => !worn.includes(n))
     const tier = safe(() => agent.intelligence.knowledgeTier()) ?? 4
     return {
-      inv, worn, registry: this.bot.registry, tier, wants: barter.needsFrom(names).filter((n) => !worn.includes(n)), count: (n) => inv[n] || 0,
+      inv, worn, registry: this.bot.registry, tier, get wants () { return (wants ||= needed()) }, count: (n) => inv[n] || 0,
       affinity: p.affinity, trust: p.trust, helpful: agent.personality?.helpfulness, trader: agent.config.mind?.playstyle === 'trader',
       near: (this.seen(name)?.distance ?? 99) < 5, enemy: agent.social.isHostile(name) || p.affinity < 20, busy: this.hunt.phase === 'hunting' || this.duel.active || agent.dangerLevel?.() === 'high'
     }

@@ -396,18 +396,23 @@ Set it with `npm run play` (asks, saves, starts), or by hand:
 ```json
 "play": {
   "mode": "server",
-  "manhunt": { "target": "YourName", "headStartMinutes": 10, "lives": 0, "timeLimitMinutes": 0 },
+  "manhunt": { "role": "hunter", "target": "YourName", "team": "", "headStartMinutes": 10, "lives": 0, "timeLimitMinutes": 0 },
   "pvp": { "opponents": [], "firstTo": 3, "until": "low", "countdown": 3, "kit": "" },
   "rival": { "players": [], "attack": "ready" },
-  "server": { "base": "auto", "shareChests": true }
+  "server": { "base": "auto", "shareChests": true },
+  "trade": { "enabled": true, "ask": true },
+  "buildTogether": true
 }
 ```
 
 - **`mode`:** `own`, `companion`, `server`, `neutral`, `rival`, `manhunt` or `pvp`. What each does: [README](README.md#how-it-plays-with-you-play).
-- **`manhunt`:** `target` empty means the first owner. `lives` 0 means the bot may die as often as it takes. `timeLimitMinutes` 0 means no limit; otherwise the target wins by lasting that long after the head start.
+- **`manhunt`:** `role` is `hunter`, or `runner` when the bot is the one hunted (`target` is then who hunts it). `target` and `team` take one name or several (`"Sam, Alex"`); `team` is who is on the bot's side. `target` empty means the first owner. `lives` 0 means the bot may die as often as it takes. `timeLimitMinutes` 0 means no limit; otherwise the target wins by lasting that long after the head start.
 - **`pvp`:** `opponents` empty means anyone may duel it in this mode. `until` is `low` (a round stops at 3 hearts, nobody loses their things) or `death`. `kit` is the kit to pick in a duels plugin's menu.
 - **`rival`:** `attack` is `ready` (when it is geared and likes its chances), `sight` (whenever it sees them) or `never`.
 - **`server`:** `base` is `own`, `join` (with you or the group) or `auto` (its own, unless asked to live with someone). `shareChests` turns the labelled chests on or off.
+
+- **`trade`:** `enabled` lets it trade with players by chat; `ask` lets it offer a trade itself when it can't find something.
+- **`buildTogether`:** "lets build a tower together" is talked over and built side by side. `false` treats it like any other request.
 
 | Mode | Sets, unless you chose it yourself |
 | --- | --- |

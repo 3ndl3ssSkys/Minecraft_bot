@@ -3542,7 +3542,8 @@ class EventReactor {
     this.healthLog = [] // { at, h } — to know health *before* a hit
     this.seenNearbyPlayers = new Map() // username -> last time seen nearby
     this.seenHostiles = new Set()
-    this.drops = new Map() // item entity id -> { player, gift, deathOf, at } (where it came from)
+    this.drops = new Map() // item entity id -> { player, gift, deathOf, at, pos } (where it came from)
+    this.broke = [] // blocks that just went: { pos, at }. What pops out of them nobody threw.
     this.deathSpots = [] // { player, pos, at }: players' items spill here when they die
     this.pendingDeathCause = null
     this.pendingKiller = null
@@ -3662,9 +3663,19 @@ class EventReactor {
 
     // Remember where each dropped item came from: tossed to us (a gift), dropped by a player for themselves,
     // or spilled where someone died. That decides whether picking it up is fine (pickup.js).
+    // The item can arrive a moment before or after the news that its block is gone: both ways round are looked at.
+    const outOf = (b, pos, at) => Math.abs(b.at - at) < 700 && b.pos.distanceTo(pos) < 1.3
+    bot.on('blockUpdate', (was, is) => {
+      if (!was || !is || /^(?:air|cave_air|void_air|water|lava)$/.test(was.name) || !/^(?:air|cave_air|water)$/.test(is.name)) return
+      const b = { pos: is.position.offset(0.5, 0.5, 0.5), at: Date.now() }
+      this.broke.push(b)
+      if (this.broke.length > 30) this.broke.shift()
+      for (const [id, d] of this.drops) if (d.player && d.pos && outOf(b, d.pos, d.at)) this.drops.delete(id)
+    })
     bot.on('entitySpawn', (entity) => {
       if (entity.name !== 'item') return
       const now = Date.now()
+      if (this.broke.some((b) => outOf(b, entity.position, now))) return
       const death = this.deathSpots.find((d) => now - d.at < 3000 && d.pos && d.pos.distanceTo(entity.position) < 4)
       const thrower = Object.values(bot.players)
         .map((p) => p.entity)
@@ -3676,7 +3687,7 @@ class EventReactor {
         const toMe = me && me.minus(thrower.position)
         const facing = toMe && Math.abs(angleDiff(Math.atan2(-toMe.x, -toMe.z), thrower.yaw)) < 0.6
         const gift = Boolean(me && facing && toMe.norm() < 8)
-        this.drops.set(entity.id, { player: thrower.username, gift, at: now })
+        this.drops.set(entity.id, { player: thrower.username, gift, at: now, pos: entity.position.clone() })
       }
       if (this.drops.size > 200) for (const [id, d] of this.drops) if (now - d.at > 300000) this.drops.delete(id)
     })
@@ -6555,7 +6566,6 @@ class Agent {
       framesEmpty: this.places?.framesEmpty ?? null,
       dragonKilled: Boolean(this.places?.dragonKilled),
       dragonNear: Boolean(safe(() => Object.values(bot.entities).some((e) => e.name === 'ender_dragon'))),
-      exitPortalNear: Boolean(safe(() => { const id = bot.registry.blocksByName.end_portal?.id; return id !== undefined && bot.findBlock({ matching: id, maxDistance: 96 }) })),
       riding: safe(() => (bot.vehicle ? require('./riding').vehicleKind(bot.vehicle) : null)) || null,
       household: safe(() => this.together?.view()) || null, // shared chests, a room, a group base (household.js)
       // The best unenchanted tool to enchant, when there's a table close by and it has lapis and levels to spend.
@@ -7503,6 +7513,7 @@ function main () {
   }
   const log = createLogger(config.logging.level)
   const file = openLogFile(config, log)
+  logfile.watchStalls(log, { onStall: (ms) => { if (log.tally) log.tally.still = Math.max(log.tally.still, ms) } })
   const agent = new Agent(config, log)
 
   process.on('SIGINT', () => agent.shutdown())

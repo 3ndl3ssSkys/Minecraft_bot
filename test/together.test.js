@@ -46,6 +46,8 @@ function make ({ mode = 'own', play = {}, saved = {}, likes = {}, hates = [], in
   return { t, agent, bot, said, accepted, join, chat: (n, m) => t.onChat(n, plain(m)), hear: (n, m) => t.hear(n, plain(m), { message: m }) }
 }
 const has = (said, re) => said.some((l) => re.test(l))
+/** As if a hunt were on (or not any more). */
+const hunting = (t, on) => (on ? Object.defineProperty(t.hunt, 'phase', { value: 'hunting', configurable: true }) : delete t.hunt.phase)
 
 ;(async () => {
   { // a hunt set before joining: starts when they're there, no fighting in the head start, then after them
@@ -281,6 +283,49 @@ const has = (said, re) => said.some((l) => re.test(l))
     assert.equal(t.fairGame('Sam'), 'rival')
     assert.equal(t.fairGame('Alex'), null)
     assert.equal(t.step(), null, 'bare hands: not now')
+  }
+  { // a trade by chat: an offer, the answer, then the hand-over is the next step; a hunt comes before it
+    const inv = [{ name: 'diamond', count: 6 }, { name: 'bread', count: 8 }]
+    const { t, join, said, hear } = make({ inv, likes: { Alex: 80 } })
+    join('Alex', 3)
+    assert.ok(await hear('Alex', 'ill give you 20 iron ingots for a diamond?') || t.onChat('Alex', plain('ill give you 20 iron ingots for a diamond?')))
+    assert.ok(has(said, /6 iron/), `far too much for a friend: it names a fair price: ${said.join(' / ')}`)
+    assert.equal(t.step().action.name, 'wait', 'it stays for the answer')
+    assert.ok(t.onChat('Alex', plain('ok deal'), {}))
+    const s = t.step()
+    assert.ok(s && ['giveItem', 'awaitTrade'].includes(s.action.name), `the swap is next: ${JSON.stringify(s?.action)} after "${said.join(' / ')}"`)
+    hunting(t, true)
+    assert.equal(t.barterStep(), null, 'not in the middle of a hunt')
+    hunting(t, false)
+    assert.ok(t.toJSON().barter, 'what is owed is kept over a restart')
+  }
+  { // switched off: it's a line like any other
+    const { t, join } = make({ inv: [{ name: 'diamond', count: 6 }], play: { trade: { enabled: false, ask: false }, buildTogether: false } })
+    join('Alex', 3)
+    assert.ok(!t.onChat('Alex', plain('20 iron ingots for a diamond?'), {}))
+    assert.ok(!t.onChat('Alex', plain('lets build a house together'), {}))
+    assert.equal(t.joint.current, null)
+  }
+  { // building together: talked over, "go", then the building is the next step; not in the middle of a hunt; "stop" pauses
+    const { t, agent, bot, join, said } = make({ inv: [{ name: 'spruce_planks', count: 300 }, { name: 'spruce_log', count: 40 }], likes: { Alex: 70 } })
+    agent.builder = { current: null, history: [], owner: 'Bot' }
+    const block = (name) => ({ ...registry.blocksByName[name], name, boundingBox: name === 'air' ? 'empty' : 'block' })
+    bot.blockAt = (p) => block(p.y < 64 ? 'grass_block' : 'air') // flat ground all round
+    join('Alex', 3)
+    assert.ok(t.onChat('Alex', plain('lets build a house together'), {}), 'an invitation')
+    assert.ok(t.joint.isWith('Alex'))
+    assert.equal(t.step().action.name, 'wait', 'it stays for the answer')
+    assert.ok(t.onChat('Alex', plain('ok go'), {}))
+    assert.ok(agent.builder.current, `the plan is under way: ${said.join(' / ')}`)
+    assert.equal(t.joint.working, true)
+    assert.equal(t.jointStep().action.name, 'build', 'everything is there: it builds')
+    const again = make({ saved: JSON.parse(JSON.stringify(t.toJSON())) })
+    assert.equal(again.t.joint.current.with, 'Alex', 'a restart keeps it')
+    hunting(t, true)
+    assert.equal(t.jointStep(), null)
+    hunting(t, false)
+    t.joint.pause?.()
+    assert.equal(t.joint.working, false)
   }
   assert.ok(new Duel())
   console.log('playing together tests passed')
